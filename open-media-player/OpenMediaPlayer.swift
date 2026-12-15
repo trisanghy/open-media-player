@@ -976,14 +976,82 @@ private enum OMPCoverExchange {
     }
     static func prompt(vietnamese:Bool)->String{
         if vietnamese{return """
-        OPEN MEDIA PLAYER — LÀM NÉT TOÀN BỘ ẢNH BÌA
-        Mở ZIP đính kèm và xử lý tất cả ảnh trong covers/ bằng công cụ phục hồi ảnh thực sự. Tăng độ nét tự nhiên, giảm nhiễu và artefact JPEG, phục hồi chi tiết, nâng độ phân giải khi cần (ưu tiên cạnh dài 1600–2048 px). Giữ nguyên tỷ lệ, bố cục, màu sắc, khuôn mặt, logo và chữ; không vẽ lại, không đổi nội dung, không thêm watermark hoặc cắt ảnh. Không làm nét quá mức. Không ghép ảnh.
-        BẮT BUỘC giữ nguyên mã 64 ký tự trong tên từng ảnh; ưu tiên giữ nguyên cả tên .jpg. Mỗi ảnh đầu vào phải có đúng một ảnh đầu ra. Giữ thư mục covers/ và manifest.json, đóng ZIP kết quả tên OMP-Covers-Sharpened.zip để nhập trực tiếp vào OMP. Kiểm tra ảnh mở được, không thiếu, không trùng mã. Nếu công cụ không xử lý được ảnh nào, ghi rõ tên và lý do, không giả vờ đã làm. Trả file ZIP thực tế.
+        OPEN MEDIA PLAYER — PROFESSIONAL COVER RESTORATION V3
+        
+        1. NHIỆM VỤ
+        Thực hiện phục hồi chuyên sâu toàn bộ ảnh bìa âm nhạc trong ZIP đính kèm, đặc biệt là cover nhạc đời cũ có độ phân giải thấp, mờ, vỡ hình, mất chi tiết hoặc nén JPEG nhiều lần. Đây là nhiệm vụ thực thi trực tiếp, không chỉ tư vấn, viết mã hoặc hướng dẫn. Mục tiêu: ảnh rõ trên Retina, màn hình 4K và chế độ toàn màn hình, giữ nguyên bản sắc ảnh gốc.
+        
+        2. PHÂN TÍCH 100% ẢNH ĐẦU VÀO
+        Giải nén ZIP, lập danh sách, phân tích riêng từng ảnh: kích thước pixel thực tế, độ phân giải hữu dụng và dấu hiệu từng bị phóng to; mức nhòe, mất nét, vỡ hình; nhiễu JPEG, răng cưa, quầng viền; khuôn mặt, tóc, chữ, logo, typography; texture quần áo, vật thể, hậu cảnh; vùng sáng/tối, chuyển màu và hiệu ứng nghệ thuật có chủ đích. Không đánh giá chỉ theo số pixel: ảnh 2000 × 2000 phóng từ 200 × 200 vẫn là ảnh chất lượng thấp.
+        
+        3. ƯU TIÊN TÌM ẢNH GỐC HD
+        Nếu có Internet, tìm phiên bản gốc chất lượng cao hơn qua Apple Music, iTunes, Deezer, Spotify, YouTube Music, MusicBrainz, Cover Art Archive, website chính thức nghệ sĩ/nhà phát hành hoặc tìm kiếm hình ảnh tương đồng. Có thể đọc chữ trên cover để xác định album, bài hát và nghệ sĩ. Chỉ sử dụng nguồn được phép truy cập và sử dụng. Xác minh bằng hình ảnh thực tế, không chỉ dựa vào tên bài hát: nhiều bài dùng cover tuyển tập hoặc phiên bản phát hành khác. Chỉ thay thế khi cùng thiết kế, nội dung, phiên bản và chất lượng thực sự tốt hơn. Không kéo dài tìm kiếm vô ích; nếu không có bản phù hợp, phục hồi ảnh hiện có.
+        
+        4. PHỤC HỒI CHUYÊN SÂU BẰNG AI
+        Kiểm tra công cụ, thư viện, mô hình thực tế khả dụng. Ưu tiên Real-ESRGAN, SwinIR, HAT, CodeFormer, GFPGAN hoặc mô hình Super Resolution/phục hồi tương đương; không bắt buộc một mô hình. Chọn phương pháp và cường độ riêng cho từng ảnh. Quy trình: giảm artefact JPEG, khử nhiễu có kiểm soát, phục hồi nhòe, Super Resolution, phục hồi riêng vùng quan trọng, làm nét thích ứng cuối cùng, kiểm tra toàn bộ ảnh. Không lặp bộ lọc làm nét gây ảnh giòn, quầng viền hoặc texture giả. Nếu không có AI chuyên dụng, dùng xử lý truyền thống thực tế (nội suy chất lượng cao, giảm nhiễu thích ứng, tương phản cục bộ, làm nét có kiểm soát); không gọi thuật toán thường là AI.
+        
+        5. PHỤC HỒI RIÊNG KHUÔN MẶT
+        Chú trọng chân dung ca sĩ đời cũ: phục hồi độ rõ của mắt, lông mày, tóc, môi, đường nét khuôn mặt; giữ đúng danh tính, độ tuổi, biểu cảm, góc chụp và kết cấu da tự nhiên. Không làm đẹp, trang điểm, thay đổi hình dáng, tạo da nhựa hoặc thêm chi tiết vô căn cứ. Nếu dùng CodeFormer, ưu tiên thử fidelity 0.7–1.0 và chọn kết quả trung thực nhất. Nếu biến dạng, giảm cường độ hoặc giữ phiên bản trung thực hơn.
+        
+        6. PHỤC HỒI CHỮ VÀ LOGO
+        Xử lý vùng chữ nhỏ, mảnh, viết tay, bị nhòe độc lập với chân dung khi cần. Làm rõ cạnh, khử răng cưa, phục hồi nét mảnh. Giữ nguyên font, độ đậm, khoảng cách, vị trí, chính tả, dấu và nội dung của mọi ngôn ngữ (kể cả tiếng Việt và tiếng Anh). Không chuyển chữ nghệ thuật thành font thông thường hay tự sáng tạo ký tự. Chỉ dựng lại nét chữ khi xác minh đầy đủ nội dung và hình dáng từ ảnh gốc. Không đoán chữ không đọc được; giữ phần chưa xác minh.
+        
+        7. PHỤC HỒI TEXTURE VÀ HẬU CẢNH
+        Tóc: giữ sợi tự nhiên, không tạo mảng nhựa. Áo da: giữ bóng, nếp gấp, đường may. Vải: giữ thớ vải và chất liệu. Cỏ/lá: phục hồi có kiểm soát, không tạo hoa văn giả. Tường, đường phố, công trình: giữ hình học. Nền trơn: giảm artefact, giữ chuyển màu mượt. Ảnh đen trắng: không tô màu. Ảnh vintage: bảo toàn màu và hạt phim có chủ đích. Không biến mọi cover thành ảnh kỹ thuật số hiện đại.
+        
+        8. AI GENERATIVE RESTORATION
+        Chỉ dùng tái tạo chi tiết có điều kiện khi Super Resolution thông thường không đủ. Lấy ảnh gốc làm tham chiếu chính, ưu tiên biến đổi thấp và phục hồi cục bộ. Không thiết kế cover mới; không thay đổi khuôn mặt, trang phục, tư thế, nội dung, bố cục, màu chủ đạo, logo, chữ, góc chụp hoặc hậu cảnh. Chi tiết đã mất hoàn toàn chỉ có thể được ước lượng; không coi chi tiết tạo mới là chi tiết gốc đã khôi phục. Không thêm/xóa vật thể.
+        
+        9. TIÊU CHUẨN ĐẦU RA
+        Ưu tiên cạnh dài 2048 px; 3072 hoặc 4096 px chỉ nếu chất lượng thực tế tốt hơn. Không bắt buộc 4K nếu chỉ tăng dung lượng. Không giảm độ phân giải ảnh gốc chất lượng cao. Giữ tỷ lệ, không cắt, kéo méo, thêm viền hay bo góc, watermark hoặc ghép ảnh. sRGB; JPEG chất lượng cao (ưu tiên 98%) hoặc PNG. Tránh nén JPEG nhiều lần. Ảnh phải rõ hơn thực sự ở toàn màn hình, không chỉ nhiều pixel hơn.
+        
+        10. KIỂM ĐỊNH VÀ TỰ SỬA LỖI
+        So sánh từng ảnh trước/sau ở thumbnail, kích thước thông thường, 100% và 200% tại vùng quan trọng nếu công cụ hỗ trợ. Kiểm tra khuôn mặt, chữ, texture, màu, quầng viền và artefact mới. Khi cần thử nhiều cường độ và chọn tốt nhất. Nếu chỉ sắc cạnh hơn nhưng không đẹp hơn, xử lý lại. Loại kết quả sai nội dung hoặc biến dạng. Nếu không cải thiện đáng tin cậy, giữ ảnh tốt nhất hiện có. Không tuyên bố đã kiểm tra trực quan nếu không thực sự làm được.
+        
+        11. TƯƠNG THÍCH OMP — BẮT BUỘC
+        Giữ chính xác mã định danh 64 ký tự của mỗi ảnh; ưu tiên nguyên tên tệp JPG. Không thêm hậu tố HD, 4K, AI, restored, enhanced. Mỗi ảnh đầu vào có đúng một ảnh đầu ra; không đổi mã, không ghép, không thiếu, không trùng. Giữ thư mục covers/ và manifest.json. Nếu đổi định dạng, cập nhật tên tệp trong manifest, không đổi mã. Không đưa ảnh xem trước hoặc ảnh thử vào thư mục covers/.
+        
+        12. ĐÓNG GÓI KẾT QUẢ
+        Tạo tệp ZIP thực tế tên OMP-Covers-Sharpened.zip. Kiểm tra ZIP giải nén được, mọi ảnh giải mã bình thường, số lượng và mã định danh chính xác. Bàn giao liên kết tải tệp thực tế. Báo cáo ngắn: tổng ảnh, số tìm được bản gốc HD, phục hồi AI, xử lý thường, giữ nguyên, lỗi và giới hạn thực tế; nêu công cụ thực tế đã dùng. Nếu ảnh không thể cải thiện, giữ nguyên ảnh trong ZIP và ghi lý do; không giả vờ xử lý hay tạo liên kết tải giả. Tự thực hiện toàn bộ quy trình, ưu tiên chất lượng thực tế và độ trung thực cao nhất.
         """}
         return """
-        OPEN MEDIA PLAYER — RESTORE ALL COVER ART
-        Open the attached ZIP and process every image in covers/ with actual image restoration tools. Improve natural sharpness, reduce noise and JPEG artifacts, restore details and upscale when useful (prefer a 1600–2048 px long edge). Preserve aspect ratio, composition, colors, faces, logos and lettering. Do not redraw, change content, watermark, crop, oversharpen or combine images.
-        REQUIRED: preserve each 64-character filename ID, preferably the entire .jpg filename. Return exactly one image per input. Preserve covers/ and manifest.json, then package the results as OMP-Covers-Sharpened.zip for direct import into OMP. Verify every image opens and IDs are unique and complete. Report any unprocessed images by filename and reason; never claim work not performed. Return the actual ZIP file.
+        OPEN MEDIA PLAYER — PROFESSIONAL COVER RESTORATION V3
+        
+        1. TASK
+        Perform deep restoration of every music cover image in the attached ZIP, especially older artwork with low resolution, blur, pixelation, lost details or repeated JPEG compression. This is an execution task, not merely advice, code or instructions. Aim for clear artwork on Retina, 4K and fullscreen displays while preserving the original visual identity.
+        
+        2. ANALYZE 100% OF INPUT IMAGES
+        Unpack the ZIP, inventory every image and assess each independently: actual pixel dimensions, effective resolution and previous upscaling; blur, lost detail and pixelation; JPEG artifacts, aliasing, halos; faces, hair, text, logos and typography; clothing, object and background textures; highlights, shadows, gradients and intentional artistic effects. Do not judge quality by pixel count alone: a 2000 × 2000 image enlarged from 200 × 200 is still low quality.
+        
+        3. PRIORITIZE ORIGINAL HD ARTWORK
+        If internet access is available, look for a higher-quality version of the exact artwork via Apple Music, iTunes, Deezer, Spotify, YouTube Music, MusicBrainz, Cover Art Archive, official artist/publisher sites or visual similarity search. Read visible cover text to identify album, track and artist where useful. Use only sources you are permitted to access and use. Verify the actual artwork, not just the song title: tracks may use compilation or alternate-release covers. Replace only when design, content and release match and quality is genuinely better. Do not prolong unsuccessful searches; restore the existing image instead.
+        
+        4. DEEP AI RESTORATION
+        Check which tools, libraries and models are actually available. Prefer suitable Real-ESRGAN, SwinIR, HAT, CodeFormer, GFPGAN or equivalent restoration/super-resolution models; no single model is mandatory. Select the method and strength for each image individually. Suggested pipeline: reduce JPEG artifacts, controlled denoising, deblurring, super-resolution, selective regional restoration, adaptive final sharpening, then full-image inspection. Avoid repeated sharpening that produces brittle edges, halos or fake textures. If specialized AI is unavailable, use actual conventional processing (high-quality interpolation, adaptive denoising, local contrast and controlled sharpening); never describe conventional processing as AI.
+        
+        5. SELECTIVE FACE RESTORATION
+        Pay particular attention to older artist portraits. Restore clarity of eyes, eyebrows, hair, lips and facial contours while preserving identity, age, expression, pose and natural skin texture. No beautification, makeup, facial reshaping, plastic skin or unsupported facial details. If using CodeFormer, preferably test high fidelity around 0.7–1.0 and select the most faithful result. Reduce strength or retain a more faithful version if faces become distorted.
+        
+        6. TEXT AND LOGO RESTORATION
+        Process small, thin, handwritten and blurry lettering separately from portraits where appropriate. Clarify edges, reduce aliasing and recover thin strokes. Preserve original typeface, weight, spacing, position, spelling, diacritics and wording in every language, including English and Vietnamese. Do not replace artistic lettering with generic fonts or invent characters. Reconstruct strokes only when their content and shape can be verified against the original. Do not guess unreadable text; preserve uncertain areas.
+        
+        7. TEXTURE AND BACKGROUND RESTORATION
+        Hair: retain natural strands, not plastic blocks. Leather: retain sheen, folds and stitching. Fabric: retain weave and material details. Grass and foliage: restore conservatively without invented patterns. Walls, streets and buildings: preserve geometry. Smooth backgrounds: reduce artifacts while maintaining gradients. Black-and-white artwork: do not colorize. Vintage artwork: preserve intentional color grading and film grain. Do not turn every cover into a modern digital photograph.
+        
+        8. CONDITIONAL GENERATIVE RESTORATION
+        Use generative detail restoration only when conventional super-resolution is insufficient. Use the original as the primary reference, favor low transformation strength and localized restoration. Never redesign the cover or change faces, clothing, poses, content, layout, dominant colors, logos, text, camera angle or background. Fully lost details can only be estimated; do not claim generated details are recovered originals. Do not add or remove objects.
+        
+        9. OUTPUT STANDARDS
+        Prefer a 2048 px long edge; use 3072 or 4096 px only when genuine quality improves. Do not force 4K merely to increase file size. Never downscale a high-quality original. Preserve aspect ratio; no cropping, stretching, added borders, rounded corners, watermarks or composites. Use sRGB and high-quality JPEG (prefer 98%) or PNG. Avoid repeated JPEG encoding. Results must actually look clearer in fullscreen, not merely contain more pixels.
+        
+        10. QUALITY CONTROL AND SELF-CORRECTION
+        Compare every before/after pair at thumbnail size, normal display size, 100% and 200% on important areas when tools support this. Inspect faces, text, textures, colors, halos and new artifacts. Try different strengths when needed and select the best result. Reprocess if the result is merely harsher rather than better. Reject altered content or distorted details. If reliable improvement is impossible, retain the best existing image. Never claim visual inspection that was not performed.
+        
+        11. OMP COMPATIBILITY — REQUIRED
+        Preserve every exact 64-character filename ID; preferably keep the entire JPG filename. Do not add suffixes such as HD, 4K, AI, restored or enhanced. Exactly one output per input: no changed IDs, composites, omissions or duplicate IDs. Preserve the covers/ directory and manifest.json. If format changes, update filenames in the manifest but never change IDs. Do not include previews or intermediate variants in covers/.
+        
+        12. PACKAGE AND DELIVER
+        Create the actual OMP-Covers-Sharpened.zip file. Verify that the ZIP extracts, all images decode, and counts and IDs match. Deliver a real downloadable file link. Briefly report total images, original HD replacements, AI restorations, conventional processing, unchanged images, failures and actual limitations; list tools genuinely used. If an image cannot be improved, keep it unchanged in the ZIP and explain why. Do not fake processing, checks or download links. Execute the complete workflow, prioritizing actual restoration quality and fidelity to the original.
         """
     }
 }
