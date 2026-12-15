@@ -840,7 +840,7 @@ private enum OMPSongArt {
 private enum OMPCoverExchange {
     static let limit=32*1024*1024
     static let extensions:Set<String>=["jpg","jpeg","png","webp","heic","tiff","tif"]
-    struct Result {let count:Int;let skipped:Int}
+    struct Result {let count:Int;let skipped:Int;let manifest:Data?}
     struct Candidate {
         let key:String
         let url:URL
@@ -911,6 +911,7 @@ private enum OMPCoverExchange {
         let folder=work.appendingPathComponent("covers",isDirectory:true)
         try fm.createDirectory(at:folder,withIntermediateDirectories:true)
         var names:[String]=[]
+        var tracks:[[String:Any]]=[]
         for item in entries{
             try Task.checkCancellation()
             guard let art=await cover(item) else{continue}
@@ -921,9 +922,17 @@ private enum OMPCoverExchange {
                 guard CGImageDestinationFinalize(destination) else{throw CocoaError(.fileWriteUnknown)}
             }
             names.append(name)
+            let tags=(try? await AVURLAsset(url:item.url).load(.commonMetadata)) ?? []
+            var title=item.title ?? "",artist="",album=""
+            for tag in tags{
+                if tag.commonKey == .commonKeyTitle,let value=try? await tag.load(.stringValue),!value.isEmpty{title=value}
+                if tag.commonKey == .commonKeyArtist{artist=(try? await tag.load(.stringValue)) ?? ""}
+                if tag.commonKey == .commonKeyAlbumName{album=(try? await tag.load(.stringValue)) ?? ""}
+            }
+            tracks.append(["id":key(item.id),"file":name,"title":title,"artist":artist,"album":album,"filenameHint":item.url.deletingPathExtension().lastPathComponent,"width":art.width,"height":art.height])
         }
-        guard !names.isEmpty else{return Result(count:0,skipped:entries.count)}
-        let manifest=try JSONSerialization.data(withJSONObject:["format":"OMP-cover-exchange-v1","files":names.sorted()],options:[.prettyPrinted,.sortedKeys])
+        guard !names.isEmpty else{return Result(count:0,skipped:entries.count,manifest:nil)}
+        let manifest=try JSONSerialization.data(withJSONObject:["format":"OMP-cover-exchange-v1","files":names.sorted(),"tracks":tracks],options:[.prettyPrinted,.sortedKeys])
         try manifest.write(to:work.appendingPathComponent("manifest.json"),options:.atomic)
         let archive=work.appendingPathComponent("package.zip")
         _=try process("/usr/bin/zip",["-q","-r",archive.path,"covers","manifest.json"],directory:work)
@@ -933,7 +942,7 @@ private enum OMPCoverExchange {
         try fm.copyItem(at:archive,to:sibling)
         if fm.fileExists(atPath:output.path){_=try fm.replaceItemAt(output,withItemAt:sibling)}
         else{try fm.moveItem(at:sibling,to:output)}
-        return Result(count:names.count,skipped:entries.count-names.count)
+        return Result(count:names.count,skipped:entries.count-names.count,manifest:manifest)
     }
     static func safeMember(_ member:String)->Bool{
         let parts=member.split(separator:"/",omittingEmptySubsequences:false)
@@ -978,6 +987,9 @@ private enum OMPCoverExchange {
         if vietnamese{return """
         OPEN MEDIA PLAYER — PROFESSIONAL COVER RESTORATION V3
         
+        0. THỨ TỰ THỰC THI — HD FIRST
+        Đọc OMP-Cover-Manifest.json đính kèm (hoặc manifest.json trong ZIP) ngay cả khi không thể giải nén ảnh. Dùng title, artist, album và filenameHint để tìm ảnh gốc HD trước cho từng mã id; trường rỗng là chưa biết, không tự bịa. Chỉ phục hồi ảnh hiện có khi không tìm được bản HD phù hợp. Nếu không xem được ảnh gốc, đánh dấu ứng viên HD chưa đối chiếu, không khẳng định trùng thiết kế. Không dừng toàn bộ nhiệm vụ vì thiếu sandbox, ZIP hoặc mô hình AI. Nếu không thể xuất ZIP, trả về ảnh thực tế hoặc JSON ánh xạ id, filename, imageURL, sourceURL, status và lý do; phân biệt URL ảnh trực tiếp đã xác minh với ứng viên chưa xác minh. Không báo hoàn thành nếu chưa xử lý. Không cần xin xác nhận để thực hiện phần khả thi.
+        
         1. NHIỆM VỤ
         Thực hiện phục hồi chuyên sâu toàn bộ ảnh bìa âm nhạc trong ZIP đính kèm, đặc biệt là cover nhạc đời cũ có độ phân giải thấp, mờ, vỡ hình, mất chi tiết hoặc nén JPEG nhiều lần. Đây là nhiệm vụ thực thi trực tiếp, không chỉ tư vấn, viết mã hoặc hướng dẫn. Mục tiêu: ảnh rõ trên Retina, màn hình 4K và chế độ toàn màn hình, giữ nguyên bản sắc ảnh gốc.
         
@@ -1016,6 +1028,9 @@ private enum OMPCoverExchange {
         """}
         return """
         OPEN MEDIA PLAYER — PROFESSIONAL COVER RESTORATION V3
+        
+        0. EXECUTION ORDER — HD FIRST
+        Read the attached OMP-Cover-Manifest.json (or manifest.json inside the ZIP) even if image extraction is unavailable. Use title, artist, album and filenameHint to search for original HD artwork for each id first; empty fields are unknown, never invent them. Restore existing artwork only when no suitable HD original is found. If the original cannot be viewed, mark HD candidates as visually unverified; do not claim an exact design match. Do not stop the entire task because a sandbox, ZIP access or AI model is unavailable. If ZIP output is impossible, return actual images or a JSON mapping of id, filename, imageURL, sourceURL, status and reason; distinguish verified direct image URLs from unverified candidates. Never claim completion without execution. Proceed with feasible work without asking for confirmation.
         
         1. TASK
         Perform deep restoration of every music cover image in the attached ZIP, especially older artwork with low resolution, blur, pixelation, lost details or repeated JPEG compression. This is an execution task, not merely advice, code or instructions. Aim for clear artwork on Retina, 4K and fullscreen displays while preserving the original visual identity.
@@ -20575,11 +20590,12 @@ struct PlayerView: View {
     @OMPState private var coverExchangeMessage=""
     @OMPState private var lastCoverZIP:URL?
     @OMPState private var lastCoverPromptTXT:URL?
+    @OMPState private var lastCoverManifest:URL?
     @MainActor private func copyCoverRestorationCommand(){
-        let command=I18n.viewTranslations(uiLanguage).text("Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.")
+        let command=I18n.viewTranslations(uiLanguage).text("Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.")
         NSPasteboard.general.clearContents()
         if NSPasteboard.general.setString(command,forType:.string){
-            coverExchangeMessage=I18n.text("Short command copied. Paste it after attaching both files.")
+            coverExchangeMessage=I18n.text("Short command copied. Paste it after attaching the package files.")
         }else{coverExchangeMessage=I18n.text("Could not copy cover package.")}
     }
     @MainActor private func exportAllCovers(copyPrompt:Bool){
@@ -20599,7 +20615,7 @@ struct PlayerView: View {
         }
         coverExchangeBusy=true;coverExchangeMessage=I18n.text("Exporting cover artwork…")
         let prompt=OMPCoverExchange.prompt(vietnamese:uiLanguage=="vi")
-        let command=I18n.viewTranslations(uiLanguage).text("Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.")
+        let command=I18n.viewTranslations(uiLanguage).text("Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.")
         Task { @MainActor in
             defer{coverExchangeBusy=false}
             do{
@@ -20607,12 +20623,17 @@ struct PlayerView: View {
                 guard result.count>0 else{coverExchangeMessage=I18n.text("No cover artwork found.");return}
                 lastCoverZIP=url
                 lastCoverPromptTXT=nil
+                lastCoverManifest=nil
                 coverExchangeMessage=I18n.text("Exported {0} covers; {1} tracks without artwork.",String(result.count),String(result.skipped))
                 if copyPrompt{
                     let promptURL=url.deletingLastPathComponent().appendingPathComponent("OMP-Cover-Prompt.txt")
                     try prompt.write(to:promptURL,atomically:true,encoding:.utf8)
                     lastCoverPromptTXT=promptURL
-                    let items:[NSPasteboardItem]=[url,promptURL].enumerated().map{index,file in
+                    let manifestURL=url.deletingLastPathComponent().appendingPathComponent("OMP-Cover-Manifest.json")
+                    guard let manifest=result.manifest else{throw CocoaError(.fileWriteUnknown)}
+                    try manifest.write(to:manifestURL,options:.atomic)
+                    lastCoverManifest=manifestURL
+                    let items:[NSPasteboardItem]=[url,promptURL,manifestURL].enumerated().map{index,file in
                         let item=NSPasteboardItem()
                         item.setString(file.absoluteString,forType:.fileURL)
                         if index==0{item.setString(command,forType:.string)}
@@ -20620,7 +20641,7 @@ struct PlayerView: View {
                     }
                     NSPasteboard.general.clearContents()
                     if NSPasteboard.general.writeObjects(items){
-                        coverExchangeMessage+="\n"+I18n.text("ZIP, TXT and AI command copied. Paste into chat. If the chat accepts only files, use Copy short AI command; attach missing files from Finder.")
+                        coverExchangeMessage+="\n"+I18n.text("ZIP, manifest, TXT and AI command copied. Paste into chat. If the chat accepts only files, use Copy short AI command; attach missing files from Finder.")
                     }else{coverExchangeMessage+="\n"+I18n.text("Could not copy cover package.")}
                 }
             }catch{coverExchangeMessage=error.localizedDescription}
@@ -20688,7 +20709,7 @@ struct PlayerView: View {
             Divider()
             VStack(alignment:.leading,spacing:10){
                 Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
-                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + prompt TXT + AI command"),systemImage:"doc.on.doc")}
+                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + manifest + prompt + AI command"),systemImage:"doc.on.doc")}
                 Button{copyCoverRestorationCommand()}label:{Label(strings.text("Copy short AI command"),systemImage:"text.badge.plus")}
                 Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
                 Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}
@@ -20697,9 +20718,10 @@ struct PlayerView: View {
             if coverExchangeBusy{ProgressView().controlSize(.small)}
             if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
             if let lastCoverZIP{
-                Button(strings.text(lastCoverPromptTXT == nil ? "Show exported ZIP" : "Show ZIP and prompt TXT")){
+                Button(strings.text(lastCoverPromptTXT == nil ? "Show exported ZIP" : "Show cover package files")){
                     var files=[lastCoverZIP]
                     if let lastCoverPromptTXT{files.append(lastCoverPromptTXT)}
+                    if let lastCoverManifest{files.append(lastCoverManifest)}
                     NSWorkspace.shared.activateFileViewerSelecting(files)
                 }.buttonStyle(.borderless)
             }
