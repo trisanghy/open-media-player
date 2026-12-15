@@ -749,7 +749,8 @@ def run(root,folder):
                         if update_seen or (folder/'update-pending').exists() or update_worker_running(root):
                             files.reply(owner,'Đang cập nhật ASO2; chưa nhận file.')
                         else:
-                            try:files.background(owner,'put','',files.incoming(owner),doc[0])
+                            try:
+                                files.background(owner,'put','',files.incoming(owner),doc[0])
                             except (OSError,ValueError,TypeError):files.reply(owner,'Bật Nhận file vào Downloads trên Mac trước.')
                         continue
                     event=normalize(u,name)

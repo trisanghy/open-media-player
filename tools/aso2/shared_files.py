@@ -17,12 +17,37 @@ def document_message(u,owner,name):
     sender=m.get('from',{});chat=m.get('chat',{})
     if sender.get('id')!=owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=owner:return None
     if not isinstance(m.get('date'),(int,float)) or abs(time.time()-m['date'])>120:return None
-    doc=m.get('document');caption=m.get('caption','')
-    if not isinstance(doc,dict) or not isinstance(caption,str):return None
+    caption=m.get('caption','')
+    if not isinstance(caption,str):return None
     match=re.fullmatch(r'/put(?:@([A-Za-z0-9_]+))?(?:\s+(.+))?',caption.strip())
     if match and match[1] and match[1].lower()!=name.lower():return None
-    # Plain documents are received without a command; destination is always Downloads.
+    # Telegram sends compressed photos as PhotoSize arrays, not as documents.
+    # Preserve the original filename when available, otherwise assign a unique name.
+    kind='document';doc=m.get(kind)
+    if not isinstance(doc,dict):
+        photos=m.get('photo')
+        if isinstance(photos,list) and photos:
+            valid=[p for p in photos if isinstance(p,dict) and isinstance(p.get('file_id'),str)]
+            if not valid:return None
+            def area(p):
+                w,h=p.get('width',0),p.get('height',0)
+                return w*h if type(w) is int and type(h) is int else 0
+            doc=max(valid,key=area);kind='photo'
+        else:
+            for k in ('video','animation','audio','voice','video_note'):
+                if isinstance(m.get(k),dict):
+                    kind=k;doc=m[k];break
+    if not isinstance(doc,dict):return None
+    doc=dict(doc)
+    if not doc.get('file_name'):
+        ext={'photo':'.jpg','video':'.mp4','animation':'.mp4','audio':'.mp3','voice':'.ogg','video_note':'.mp4'}.get(kind,'.bin')
+        mime=doc.get('mime_type')
+        ext={'audio/mpeg':'.mp3','audio/mp4':'.m4a','audio/ogg':'.ogg','audio/wav':'.wav','audio/flac':'.flac','image/gif':'.gif','video/quicktime':'.mov','video/webm':'.webm'}.get(mime,ext) if isinstance(mime,str) else ext
+        mid=m.get('message_id',0)
+        if type(mid) is not int:mid=0
+        doc['file_name']='Telegram_'+kind+'_'+time.strftime('%Y%m%d_%H%M%S',time.localtime(m['date']))+'_'+str(mid)+ext
     return doc,''
+
 class SharedFiles:
     def __init__(self,root,folder,token,api,opener,read,write,alive,home=None):
         self.root=root;self.folder=folder;self.token=token;self.api=api;self.opener=opener;self.read=read;self.write=write;self.alive=alive
@@ -124,7 +149,7 @@ class SharedFiles:
     def receiving_help(self,uid):
         try:
             self.incoming(uid)
-            self.reply(uid,'Gửi một hoặc nhiều tài liệu trực tiếp vào chat này. ASO2 tự tải theo lô vào Downloads, không cần chú thích. Tối đa 20 MB/file.')
+            self.reply(uid,'Gửi ảnh, video, âm thanh hoặc tài liệu trực tiếp vào chat này. ASO2 tự tải theo lô vào Downloads, không cần chú thích. Tối đa 20 MB/file.')
         except ValueError:self.reply(uid,'Bật Nhận file vào Downloads trên Mac một lần.')
     def background(self,uid,op,rel,selection,doc=None):
         return self.enqueue(uid,[(op,rel,selection,doc)])
@@ -142,7 +167,7 @@ class SharedFiles:
             self.thread=threading.Thread(target=self.work_queue,daemon=True);self.thread.start()
         return True
     def work_queue(self):
-        ok=failed=0;uid=None
+        ok=failed=0;uid=None;saved_names=[];reasons=set()
         while True:
             time.sleep(.1)
             with self.batch_lock:
@@ -157,11 +182,24 @@ class SharedFiles:
             try:
                 if generation!=self.cancel_generation:raise ValueError('cancelled')
                 if op=='get':self.get(uid,rel,selection)
-                else:self.put(uid,rel,selection,doc)
+                else:
+                    saved=self.put(uid,rel,selection,doc)
+                    if isinstance(saved,str) and len(saved_names)<8:saved_names.append(saved)
                 ok+=1
-            except Exception:failed+=1
+            except PermissionError:
+                failed+=1;reasons.add('macOS chưa cho phép truy cập thư mục.')
+            except FileNotFoundError:
+                failed+=1;reasons.add('Không tìm thấy thư mục hoặc file.')
+            except ValueError as exc:
+                failed+=1
+                reasons.add({'size':'File vượt 20 MB hoặc dung lượng không khớp.','consent':'Quyền chia sẻ đã tắt hoặc đang cập nhật.','revoked':'Quyền nhận file đã thay đổi.','document':'Thông tin hoặc tên file không hợp lệ.'}.get(str(exc),'File không hợp lệ hoặc phiên đã hủy.'))
+            except Exception:
+                failed+=1;reasons.add('Lỗi kết nối Telegram hoặc ghi file.')
         if uid is not None:
-            with contextlib.suppress(Exception):self.reply(uid,'Lô file hoàn tất: '+str(ok)+' thành công, '+str(failed)+' lỗi hoặc đã hủy.')
+            summary='Lô file hoàn tất: '+str(ok)+' thành công, '+str(failed)+' lỗi hoặc đã hủy.'
+            if saved_names:summary+='\nĐã lưu vào Downloads:\n'+'\n'.join(saved_names)
+            if reasons:summary+='\n'+'\n'.join(sorted(reasons))
+            with contextlib.suppress(Exception):self.reply(uid,summary)
     def cancel(self):
         with self.batch_lock:
             self.cancel_generation+=1;self.queue.clear()
@@ -184,9 +222,16 @@ class SharedFiles:
         if not result.get('ok'):raise ValueError('upload')
     def put(self,uid,rel,selection,doc):
         name=doc.get('file_name','');fid=doc.get('file_id','');size=doc.get('file_size')
-        if len(parts(name))!=1 or not isinstance(fid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,512}',fid) or type(size) is not int or not 0<=size<=MAX:raise ValueError('document')
+        if len(parts(name))!=1 or not isinstance(fid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,512}',fid):raise ValueError('document')
+        if size is not None and (type(size) is not int or not 0<=size<=MAX):raise ValueError('size')
         with self.receive_directory(uid) as (fd,chosen):
-            info=self.api('getFile',{'file_id':fid});remote=info.get('file_path','')
+            info=self.api('getFile',{'file_id':fid})
+            if not isinstance(info,dict):raise ValueError('getFile')
+            remote=info.get('file_path','')
+            actual_size=info.get('file_size',size)
+            if actual_size is not None and (type(actual_size) is not int or not 0<=actual_size<=MAX):raise ValueError('size')
+            if size is not None and actual_size is not None and size!=actual_size:raise ValueError('size')
+            size=actual_size
             if not isinstance(remote,str) or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*',remote) or any(x in ('.','..') for x in remote.split('/')):raise ValueError('remote')
             tmp='.aso2-'+secrets.token_hex(16)
             dest=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
@@ -200,9 +245,9 @@ class SharedFiles:
                             chunk=response.read(65536)
                             if not chunk:break
                             n+=len(chunk)
-                            if n>MAX or n>size:raise ValueError('size')
+                            if n>MAX or (size is not None and n>size):raise ValueError('size')
                             out.write(chunk)
-                        if n!=size:raise ValueError('size')
+                        if size is not None and n!=size:raise ValueError('size')
                 if self.incoming(uid)!=chosen:raise ValueError('revoked')
                 stem,suffix=os.path.splitext(name)
                 for i in range(1000):
@@ -213,7 +258,7 @@ class SharedFiles:
                 else:raise ValueError('duplicate')
             finally:
                 with contextlib.suppress(FileNotFoundError):os.unlink(tmp,dir_fd=fd)
-        # Batch summary is sent once, not once per document.
+        return saved
     def command(self,uid,text):
         m=re.fullmatch(r'/(files|get|mkdir|put)(?:\s+(.+))?',text)
         if not m:return False
@@ -308,10 +353,34 @@ def selftest():
         try:m.selected(8);raise AssertionError('revocation')
         except ValueError:pass
         u={'message':{'from':{'id':8},'chat':{'type':'private','id':8},'date':time.time(),'document':{},'caption':'/put new'}}
-        assert document_message(u,8,'bot')==({},'') and document_message(u,9,'bot') is None
+        assert document_message(u,8,'bot')[0]['file_name'].endswith('.bin') and document_message(u,9,'bot') is None
         u['message'].pop('caption')
-        assert document_message(u,8,'bot')==({},'')
+        assert document_message(u,8,'bot')[0]['file_name'].endswith('.bin')
         assert m.incoming(8)==('Downloads',)
+        u['message'].pop('document')
+        u['message']['message_id']=42
+        u['message']['photo']=[{'file_id':'small','width':90,'height':90,'file_size':2},{'file_id':'large','width':1280,'height':720,'file_size':4}]
+        photo,_=document_message(u,8,'bot')
+        assert photo['file_id']=='large' and photo['file_name'].endswith('_42.jpg')
+        assert document_message(u,9,'bot') is None
+        u['message'].pop('photo')
+        for kind,ext in [('video','.mp4'),('audio','.mp3'),('voice','.ogg'),('animation','.mp4'),('video_note','.mp4')]:
+            u['message'][kind]={'file_id':'media','file_size':4}
+            assert document_message(u,8,'bot')[0]['file_name'].endswith(ext)
+            u['message'].pop(kind)
+        # Test the actual getFile/download/write path with synthetic network data.
+        import io
+        class FakeOpener:
+            def open(self,request,timeout):return io.BytesIO(b'test')
+        m.opener=FakeOpener()
+        m.api=lambda method,params: {'file_path':'photos/file_42.jpg','file_size':4} if method=='getFile' else calls.append((method,params))
+        saved=m.put(8,'',('Downloads',),photo)
+        assert (home/'Downloads'/saved).read_bytes()==b'test'
+        saved2=m.put(8,'',('Downloads',),photo)
+        assert saved2!=saved and (home/'Downloads'/saved2).read_bytes()==b'test'
+        missing=dict(photo,file_name='missing-size.jpg');missing.pop('file_size')
+        assert m.put(8,'',('Downloads',),missing)=='missing-size.jpg'
+        print('ASO2_PHOTO_VIDEO_DOWNLOAD_PASS',flush=True)
         received=[]
         m.put=lambda uid,rel,selection,doc:received.append(doc['file_name'])
         assert m.enqueue(8,[('put','',('Downloads',),{'file_name':'1.pdf'}),('put','',('Downloads',),{'file_name':'2.pdf'})])

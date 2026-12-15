@@ -32,3 +32,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.19: Finder-style file favorites limited to six locally approved personal folders; Applications opens existing app browser; no Users or system browsing. Preserve Downloads inbox and batch selection within a folder.
 
 1.0.20: compact native dark dashboard based on approved mockup, grouped Live/Telegram/permissions/tools cards, separate advanced settings panel, scroll-safe layout, independent RTMP and bot saves. Retain permissions and existing functionality.
+
+1.0.21: receive Telegram photo arrays (largest resolution), video, animation, audio, voice and documents into Downloads; generate missing filenames, handle optional file size with bounded streaming, report batch outcomes and test actual file writing using mocked network. Existing paired-owner and local consent checks retained.
