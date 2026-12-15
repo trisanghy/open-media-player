@@ -62,7 +62,7 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo '[1/5] Kiểm tra bản ASO2 mới nhất... (installer r4 · hiển thị tiến trình)'
+echo '[1/5] Kiểm tra bản ASO2 mới nhất... (installer r5 · sửa nhận diện bản cũ)'
 version=""
 source=release
 download_base=""
@@ -189,26 +189,41 @@ echo "    Đang xác minh chữ ký ứng dụng..."
 checkapp "$stage/ASO2.app" || fail 'Chữ ký hoặc định danh không hợp lệ.'
 [[ "$(plist "$stage/ASO2.app" CFBundleShortVersionString)" == "$version" ]] || fail 'Phiên bản DMG không khớp.'
 file "$stage/ASO2.app/Contents/MacOS/ASO2" | grep -q "$arch" || fail 'DMG không đúng kiến trúc.'
-echo '[4/5] Tự thoát ASO2 cũ và thay thế...'
-/usr/bin/osascript -l JavaScript <<'JXA'
-ObjC.import('AppKit')
-function run(){
-    var id='com.trisanghy.aso2'
-    function apps(){return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id)}
-    var a=apps()
-    for(var i=0;i<a.count;i++) a.objectAtIndex(i).terminate
-    for(var t=0;t<80;t++){
-        if(apps().count===0)return
-        $.NSThread.sleepForTimeInterval(0.25)
+echo '[4/5] Cài đặt hoặc thay thế ASO2...'
+if [[ -d "$target" ]]; then
+    # Match the installed executable path exactly, not an app registration or a name.
+    running_pids(){
+        /bin/ps -axww -o pid= -o comm= | /usr/bin/awk -v exe="$target/Contents/MacOS/ASO2" '
+            { pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); if ($0==exe) print pid }
+        '
     }
-    throw Error('ASO2 cũ chưa thoát sau 20 giây; không thay thế khi app còn chạy.')
+    pids="$(running_pids)"
+    if [[ -n "$pids" ]]; then
+        echo '    Đang yêu cầu ASO2 cũ thoát...'
+        # Request a normal AppKit quit for only the matching process IDs.
+        /usr/bin/osascript -l JavaScript - $pids <<'JXA'
+ObjC.import('AppKit')
+function run(argv) {
+    argv.forEach(function(pid) {
+        var app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid))
+        if (app && ObjC.unwrap(app.bundleIdentifier)==='com.trisanghy.aso2') app.terminate
+    })
 }
 JXA
-old_stopped=1
-echo "    ASO2 cũ đã thoát. Đang thay thế ứng dụng..."
-if [[ -d "$target" ]]; then
+        for ((i=0;i<80;i++)); do
+            [[ -z "$(running_pids)" ]] && break
+            sleep 0.25
+        done
+        [[ -z "$(running_pids)" ]] || fail 'Tiến trình ASO2 cũ vẫn chạy; không ghi đè.'
+        old_stopped=1
+        echo '    ASO2 cũ đã thoát.'
+    else
+        echo '    ASO2 cũ không chạy; bỏ qua bước thoát.'
+    fi
     backup="$stage/old.app"
     mv "$target" "$backup"
+else
+    echo '    Cài lần đầu; không cần thoát ứng dụng cũ.'
 fi
 mv "$stage/ASO2.app" "$target"
 echo '[5/5] Mở ASO2 mới...'
