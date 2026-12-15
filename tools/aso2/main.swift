@@ -743,12 +743,20 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static func statusItemVisible(preference:Bool,sharing:Bool)->Bool {
         preference || sharing
     }
+    private static func statusItemTitle(sharing:Bool)->String {
+        sharing ? "●" : "ASO2"
+    }
     private func refreshStatusItemVisibility() {
         let photo=botFolder.map{read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true} ?? false
         let streaming=process?.isRunning == true
         let active=photo || streaming
         item?.isVisible=Self.statusItemVisible(preference:Self.menuBarPreference(config),sharing:active)
-        item?.button?.title=photo ? "● ASO2 · Ảnh/video" : (streaming ? "● ASO2 · RTMP" : "ASO2")
+        if let button=item?.button {
+            let description=photo && streaming ? "ASO2 · Đang chia sẻ ảnh/video và RTMP" : (photo ? "ASO2 · Đang chia sẻ ảnh/video" : (streaming ? "ASO2 · Đang phát RTMP" : "ASO2"))
+            button.title=Self.statusItemTitle(sharing:active)
+            button.toolTip=description
+            button.setAccessibilityLabel(description)
+        }
     }
     private func applyBackgroundActivationPolicy() {
         // Accessory activation avoids a Dock icon while keeping the app reopenable.
@@ -772,7 +780,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         !menuBarPreference(["menuBarVisible":false]) &&
         statusItemVisible(preference:false,sharing:true) &&
         !statusItemVisible(preference:false,sharing:false) &&
-        statusItemVisible(preference:true,sharing:false)
+        statusItemVisible(preference:true,sharing:false) &&
+        statusItemTitle(sharing:true) == "●" &&
+        statusItemTitle(sharing:false) == "ASO2"
     }
     @objc func showWindow() {
         let wasVisible=window.isVisible
