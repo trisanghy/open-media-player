@@ -32,6 +32,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var offset: Int64 = 0
     private var botBusy = false
     private var botActive = false
+    private var botReady = false
+    private var botUsername = ""
+    private let botConnection = NSTextField(wrappingLabelWithString: "Bot chưa kết nối.")
     private var pairExpiry = Date.distantPast
     private var botProcess: Process?
     private var botFolder: URL?
@@ -110,7 +113,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { showWindow() }
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 640), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 710), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
         window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
@@ -127,11 +130,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),ownerLabel,button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
     }
     // Native responder-chain editing shortcuts for the field editor.
@@ -270,11 +273,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func updatePairLabel() {
-        ownerLabel.stringValue = botOwner == nil ? (pairCode.isEmpty ? "Bot chưa ghép đôi." : "Trong chat riêng với bot: /pair "+pairCode) : "Bot đã ghép đôi với chủ sở hữu."
+        ownerLabel.stringValue = botOwner == nil ? (pairCode.isEmpty ? "Bot chưa ghép đôi." : "Trong chat @"+botUsername+": /pair "+pairCode) : "Bot đã ghép đôi với chủ sở hữu."
+    }
+    @objc private func openBotChat() {
+        guard textMatch(botUsername, #"^[A-Za-z0-9_]{5,32}$"#), let url = URL(string:"https://t.me/"+botUsername) else { setStatus("Chưa xác định được bot. Lưu Token và kiểm tra kết nối."); return }
+        NSWorkspace.shared.open(url)
     }
     @objc private func pair() {
         guard remote.state == .on, save(), validToken(botToken) else { setStatus("Bật điều khiển từ xa và nhập token bot riêng trước."); return }
+        guard botReady, !botUsername.isEmpty else { setStatus("Bot chưa sẵn sàng nhận lệnh. Kiểm tra dòng kết nối bên dưới Token."); return }
         botOwner = nil; config.removeValue(forKey:"owner"); pairCode = String(format:"%06d",Int.random(in:0...999999)); pairExpiry = Date().addingTimeInterval(300); try? write(config,"settings.json"); updatePairLabel()
+        openBotChat()
     }
     private func botAPI(_ method: String, params: [String:Any], completion: @escaping (Any?) -> Void) {
         guard method == "sendMessage", botActive, let folder = botFolder else { completion(nil); return }
@@ -286,7 +295,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         catch { completion(nil) }
     }
     private func stopBot() {
-        botActive = false
+        botActive = false; botReady = false; botUsername = ""
+        botConnection.stringValue = "Bot chưa kết nối."
         if let p = botProcess, p.isRunning { p.terminate() }
         botProcess = nil
         if let folder = botFolder { try? fm.removeItem(at:folder) }
@@ -304,11 +314,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             p.arguments = ["telegram",root.path,folder.path]
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
             try p.run(); botFolder = folder; botProcess = p; botActive = true
+            botConnection.stringValue = "Đang kiểm tra Token và kết nối Telegram..."
         } catch { try? fm.removeItem(at:folder); setStatus("Không khởi động được module Telegram.") }
     }
     private func tickBot() {
         guard let folder = botFolder, let p = botProcess else { return }
         let state = read(folder.appendingPathComponent("state.json"))
+        let name = state["username"] as? String ?? ""
+        if textMatch(name, #"^[A-Za-z0-9_]{5,32}$"#) { botUsername = name }
+        botReady = state["ready"] as? Bool == true
+        if let s = state["status"] as? String {
+            botConnection.stringValue = botUsername.isEmpty || s.contains("@"+botUsername) ? s : "@"+botUsername+" · "+s
+        }
         if let s = state["status"] as? String, s != lastBotState {
             lastBotState = s
             if process == nil { setStatus(s) }
@@ -323,6 +340,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard remote.state == .on, let m = u["message"] as? [String:Any], let chat = m["chat"] as? [String:Any], let sender = m["from"] as? [String:Any], chat["type"] as? String == "private", sender["is_bot"] as? Bool != true, let uid = (sender["id"] as? NSNumber)?.int64Value, (chat["id"] as? NSNumber)?.int64Value == uid, let text = m["text"] as? String, let date = m["date"] as? NSNumber, abs(Date().timeIntervalSince1970-date.doubleValue) < 120 else { return }
         func reply(_ s:String) { botAPI("sendMessage",params:["chat_id":uid,"text":s]) { _ in } }
         if botOwner == nil {
+            if ["/start","/help","/pair"].contains(text) { reply("Đây là ASO2. Tạo mã trong ứng dụng Mac, rồi gửi /pair kèm mã 6 số tại đây."); return }
             if !pairCode.isEmpty && Date() < pairExpiry && text == "/pair "+pairCode {
                 botOwner = uid; pairCode = ""; config["owner"] = uid; try? write(config,"settings.json"); updatePairLabel(); reply("Đã ghép đôi ASO2.")
             }; return
