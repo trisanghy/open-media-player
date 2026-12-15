@@ -84,7 +84,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let fm = FileManager.default
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ASO2", isDirectory: true)
     private var window: NSWindow!
-    private let accent = NSColor(calibratedRed:0.53,green:0.32,blue:0.94,alpha:1)
+    private let accent = NSColor(calibratedRed:0.73,green:0.61,blue:1,alpha:1)
+    private let canvas = NSColor(calibratedRed:21/255.0,green:23/255.0,blue:30/255.0,alpha:1)
+    private let surfaceColor = NSColor(calibratedRed:36/255.0,green:40/255.0,blue:51/255.0,alpha:1)
     private let pageHost=NSView()
     private var pages:[String:NSView]=[:]
     private var navButtons:[String:NSButton]=[:]
@@ -159,21 +161,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let item=autoDelay.itemArray.first(where:{($0.representedObject as? String)==String(sender.tag)}) {autoDelay.select(item)}
         refreshAutoDelayGrid()
     }
-    private func autoTelegramPanel(_ uid:Int64) {
+    private func autoTelegramPanel(_ uid:Int64, messageID:Int?=nil, notice:String="") {
         let d=autoConfig(),delay=d["delay"] as? Int ?? 30
         let enabled=autoEnabled(d) && autoScreenshot.state == .on && mediaConsent.state == .on
         let label=delay<60 ? "\(delay) giây":"\(delay/60) phút"
         let remoteEdit=enabled && d["remoteDelay"] as? Bool == true
         var rows=[[[String:String]]]()
-        for i in stride(from:0,to:Self.autoDelays.count,by:4) {
-            rows.append(Self.autoDelays[i..<min(i+4,Self.autoDelays.count)].map{n in
-                ["text":(n==delay ? "✓ ":"")+(n<60 ? "\(n)s":"\(n/60) phút"),"callback_data":"a2auto:"+String(n)]
-            })
+        if remoteEdit {
+            for i in stride(from:0,to:Self.autoDelays.count,by:3) {
+                rows.append(Self.autoDelays[i..<min(i+3,Self.autoDelays.count)].map{n in
+                    ["text":(n==delay ? "✓ ":"")+(n<60 ? "\(n)s":"\(n/60)p"),"callback_data":"a2auto:"+String(n)]
+                })
+            }
         }
         rows.append([["text":"Tắt ảnh tự động","callback_data":"a2auto:off"]])
         rows.append([["text":"↻ Làm mới","callback_data":"a2auto:status"]])
         let text="Tự gửi ảnh khi khởi động / thức dậy\nTrạng thái: "+(enabled ? "Bật":"Tắt / chưa xác nhận")+"\nThời gian chờ: "+label+(autoPending != nil ? "\nĐang chờ gửi ảnh.":"")+(remoteEdit ? "\nChọn thời gian cho lần tiếp theo.":"\nBật quyền đổi thời gian từ Telegram trong Cài đặt ASO2 trên Mac.")
-        botAPI("sendMessage",params:["chat_id":uid,"text":text,"reply_markup":["inline_keyboard":rows]]){_ in}
+        var params:[String:Any]=["chat_id":uid,"text":text+(notice.isEmpty ? "":"\n"+notice),"reply_markup":["inline_keyboard":rows]]
+        if let id=messageID,id>0 {params["_aso2_edit_message"]=id}
+        botAPI("sendMessage",params:params){_ in}
     }
     private let autoScreenshotStatus=NSTextField(wrappingLabelWithString:"Tự gửi ảnh: tắt.")
     private var autoPending:(owner:Int64,kind:String,id:String,expires:Date,due:Date?)?
@@ -203,8 +209,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         autoScreenshot.target=self;autoScreenshot.action=#selector(saveAutoCapture)
         autoDelay.target=self;autoDelay.action=#selector(saveAutoCapture)
         autoRemoteDelay.state=(autoEnabled(d) && d["remoteDelay"] as? Bool == true) ? .on : .off
+        autoRemoteDelay.target=self;autoRemoteDelay.action=#selector(saveAutoRemoteDelay)
         refreshAutoDelayGrid()
         autoScreenshotStatus.stringValue=autoEnabled(d) ? "Bật · một ảnh sau khởi động hoặc thức dậy." : (d.isEmpty ? "Mặc định chọn Bật · cần xác nhận quyền trên Mac trước khi tự gửi." : "Tự gửi ảnh: tắt.")
+    }
+    @objc private func saveAutoRemoteDelay() {
+        var d=autoConfig()
+        guard autoEnabled(d), autoScreenshot.state == .on, remote.state == .on, mediaConsent.state == .on else {
+            autoRemoteDelay.state = .off
+            autoScreenshotStatus.stringValue="Bật và xác nhận tự gửi ảnh trên Mac trước khi cho phép đổi thời gian từ Telegram."
+            return
+        }
+        d["remoteDelay"]=autoRemoteDelay.state == .on
+        do {
+            try write(d,"auto-capture.json")
+            autoScreenshotStatus.stringValue=autoRemoteDelay.state == .on ? "Đã lưu quyền đổi thời gian từ Telegram." : "Đã tắt quyền đổi thời gian từ Telegram."
+        } catch {loadAutoCapture();autoScreenshotStatus.stringValue="Không lưu được quyền đổi thời gian."}
     }
     @objc private func disableAutoCapture() {
         autoScreenshot.state = .off
@@ -588,7 +608,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let symbol=symbol,let image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil) {
             b.image=image;b.imagePosition = .imageLeading
         }
-        if primary {b.bezelColor=accent}
+        b.bezelColor=primary ? accent : surfaceColor
         b.heightAnchor.constraint(greaterThanOrEqualToConstant:32).isActive=true
         return b
     }
@@ -603,7 +623,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func card(_ title:String,_ symbol:String,_ views:[NSView]) -> NSView {
         let panel=NSView();panel.wantsLayer=true
-        panel.layer?.backgroundColor=NSColor(calibratedRed:0.115,green:0.118,blue:0.155,alpha:1).cgColor
+        panel.layer?.backgroundColor=surfaceColor.cgColor
         panel.layer?.cornerRadius=12;panel.layer?.borderWidth=0
         let stack=vertical([sectionTitle(title,symbol)]+views,spacing:9)
         stack.translatesAutoresizingMaskIntoConstraints=false;panel.addSubview(stack)
@@ -636,7 +656,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func surface(_ content:NSView,inset:CGFloat=16) -> NSView {
         let view=NSView();view.wantsLayer=true
-        view.layer?.backgroundColor=NSColor(calibratedRed:0.115,green:0.118,blue:0.155,alpha:1).cgColor
+        view.layer?.backgroundColor=surfaceColor.cgColor
         view.layer?.cornerRadius=14;view.layer?.borderWidth=0
         content.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(content)
         NSLayoutConstraint.activate([
@@ -694,8 +714,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if name=="settings" {refreshAIModels()}
         for (key,page) in pages {page.isHidden = key != name}
         for (key,button) in navButtons {
-            button.layer?.backgroundColor=(key==name ? accent : NSColor.clear).cgColor
-            button.contentTintColor=key==name ? .white : .secondaryLabelColor
+            button.layer?.backgroundColor=(key==name ? accent.withAlphaComponent(0.20) : surfaceColor.withAlphaComponent(0.50)).cgColor
+            button.contentTintColor=key==name ? accent : .secondaryLabelColor
         }
     }
     @objc private func navigate(_ sender:NSButton) {
@@ -757,7 +777,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Native traffic lights and resize remain; no separate opaque title bar.
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent=true
-        window.isMovableByWindowBackground=false
+        window.isMovableByWindowBackground=true
+        window.backgroundColor=canvas
+        window.titlebarSeparatorStyle = .none
         for field in [server,key,watch,token] {field.isEditable=true;field.isSelectable=true;field.controlSize = .regular}
         server.placeholderString="rtmps://…rtmp.t.me/s/"
         watch.placeholderString="https://t.me/c/…/… (tùy chọn)"
@@ -768,10 +790,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         botConnection.font = .systemFont(ofSize:14,weight:.medium)
         ownerLabel.lineBreakMode = .byTruncatingTail
         let content=NSView();content.wantsLayer=true
-        content.layer?.backgroundColor=NSColor(calibratedRed:0.067,green:0.071,blue:0.10,alpha:1).cgColor
+        content.layer?.backgroundColor=canvas.cgColor
         window.contentView=content
         let sidebar=NSView();sidebar.wantsLayer=true
-        sidebar.layer?.backgroundColor=NSColor(calibratedRed:0.096,green:0.099,blue:0.135,alpha:1).cgColor
+        sidebar.layer?.backgroundColor=canvas.cgColor
         let logo=horizontal([symbol("play.circle.fill",size:34,color:accent),vertical([heading("ASO2",size:25),detail("Mac ↔ Telegram")],spacing:3)],spacing:9)
         homeReady.font = .systemFont(ofSize:12);homeReady.textColor = .secondaryLabelColor
         let nav=vertical([logo,navButton("home","Trang chủ","house"),navButton("live","Live","play.circle"),navButton("files","File","folder"),navButton("apps","Ứng dụng","square.grid.2x2"),navButton("settings","Cài đặt","gearshape"),spacerView(),homeReady],spacing:13)
@@ -785,11 +807,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             sidebar.widthAnchor.constraint(equalToConstant:184),
             nav.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:12),
             nav.trailingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:-12),
-            nav.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:45),
+            nav.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:37),
             nav.bottomAnchor.constraint(equalTo:sidebar.bottomAnchor,constant:-18),
             pageHost.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),
             pageHost.trailingAnchor.constraint(equalTo:content.trailingAnchor),
-            pageHost.topAnchor.constraint(equalTo:content.topAnchor,constant:30),
+            pageHost.topAnchor.constraint(equalTo:content.topAnchor,constant:0),
             pageHost.bottomAnchor.constraint(equalTo:content.bottomAnchor)
         ])
         addPage("home",buildHomePage())
@@ -1647,22 +1669,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+awakeSummary()+"\n"+updateStatus.stringValue); return
         }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
-        if text == "/autocapturestatus" {autoTelegramPanel(uid);return}
-        if text == "/autocaptureoff" {disableAutoCapture();reply(autoScreenshotStatus.stringValue);autoTelegramPanel(uid);return}
+        let autoMessageID=(u["_aso2_auto_message_id"] as? NSNumber)?.intValue
+        if text == "/autocapturestatus" {autoTelegramPanel(uid,messageID:autoMessageID);return}
+        if text == "/autocaptureoff" {disableAutoCapture();autoTelegramPanel(uid,messageID:autoMessageID,notice:autoScreenshotStatus.stringValue);return}
         if text.hasPrefix("/autocapturedelay ") {
             guard let n=Int(text.dropFirst("/autocapturedelay ".count)),Self.autoDelays.contains(n) else{return}
             var d=autoConfig()
             guard autoEnabled(d),autoScreenshot.state == .on,mediaConsent.state == .on,d["remoteDelay"] as? Bool == true else {
-                reply("Chưa cho phép đổi thời gian từ Telegram. Bật tùy chọn này và Lưu trên Mac.");autoTelegramPanel(uid);return
+                autoTelegramPanel(uid,messageID:autoMessageID,notice:"Chưa cấp quyền đổi thời gian. Bật tùy chọn trên Mac rồi bấm Làm mới.");return
             }
+            if d["delay"] as? Int == n {autoTelegramPanel(uid,messageID:autoMessageID);return}
             d["delay"]=n;d["id"]=UUID().uuidString
             do {
                 try write(d,"auto-capture.json");cancelAutoCapture()
                 if let item=autoDelay.itemArray.first(where:{($0.representedObject as? String)==String(n)}) {autoDelay.select(item)}
                 refreshAutoDelayGrid()
                 autoScreenshotStatus.stringValue="Đã lưu thời gian cho lần khởi động/thức dậy tiếp theo."
-                autoTelegramPanel(uid)
-            } catch {reply("Không lưu được thời gian.")}
+                autoTelegramPanel(uid,messageID:autoMessageID,notice:autoScreenshotStatus.stringValue)
+            } catch {autoTelegramPanel(uid,messageID:autoMessageID,notice:"Không lưu được thời gian.")}
             return
         }
         if text == "/settings" {

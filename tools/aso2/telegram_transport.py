@@ -569,6 +569,7 @@ def http_reason529(error):
     if 'message is too long' in d:return 'message too long'
     if 'webhook' in d:return 'webhook conflict'
     if 'message text is empty' in d:return 'empty message'
+    if 'message is not modified' in d:return 'message not modified'
     return ''
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -753,6 +754,13 @@ def run(root,folder):
                         if d.get('_aso2_menu') is True:
                             if d['chat_id']==read(root/'settings.json').get('owner'):
                                 api('sendMessage',launcher_menu(launcher,d['chat_id'],d['text'],settings=read(root/'settings.json')))
+                        elif '_aso2_edit_message' in d:
+                            message_id=d.pop('_aso2_edit_message')
+                            settings=read(root/'settings.json')
+                            if type(message_id) is int and message_id>0 and d['chat_id']==settings.get('owner') and settings.get('remote') is True and settings.get('token')==token:
+                                try:api('editMessageText',dict(d,message_id=message_id))
+                                except BotHTTP529 as e:
+                                    if e.code!=400:raise
                         else:
                             api('sendMessage',d)
                 updates=api('getUpdates',{'offset':offset,'timeout':2,'allowed_updates':['message','callback_query']}) or []
@@ -777,7 +785,10 @@ def run(root,folder):
                                 if not busy and len(list((folder/'in').glob('*.json')))<128:
                                     uid=settings['owner']
                                     event=normalize({'update_id':u['update_id'],'message':{'chat':{'type':'private','id':uid},'from':{'id':uid},'date':int(time.time()),'text':command}},name)
-                                    if event:write(folder/'in'/('%020d.json'%u['update_id']),event)
+                                    if event:
+                                        mid=u['callback_query'].get('message',{}).get('message_id')
+                                        if type(mid) is int and mid>0:event['_aso2_auto_message_id']=mid
+                                        write(folder/'in'/('%020d.json'%u['update_id']),event)
                             continue
                         if isinstance(data,str) and data.startswith('a2rt:'):
                             settings=read(root/'settings.json')
