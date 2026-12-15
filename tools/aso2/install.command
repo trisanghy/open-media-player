@@ -66,7 +66,66 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo 'ASO2 installer r8 — % tải thực tế + % tổng theo các bước hoàn thành'
+# Retain the exact existing signing identity when its private key is available.
+# Only use an explicit identity or the certificate of a known installed app.
+# Never import trust, create certificates, or modify macOS privacy settings.
+identity=""
+previous_requirement=""
+existing_adhoc=0
+certificate_fingerprint(){
+    local app="$1" tmp="$work/cert-$(uuidgen)"
+    mkdir "$tmp"
+    /usr/bin/codesign -d --extract-certificates="$tmp/cert-" "$app" >/dev/null 2>&1 || true
+    if [[ ! -s "$tmp/cert-0" ]]; then
+        (cd "$tmp" && /usr/bin/codesign -d --extract-certificates "$app") >/dev/null 2>&1 || true
+        [[ -s "$tmp/cert0" ]] && mv "$tmp/cert0" "$tmp/cert-0"
+    fi
+    [[ -s "$tmp/cert-0" ]] || return 1
+    /usr/bin/shasum -a 1 "$tmp/cert-0" | awk '{print toupper($1)}'
+}
+identity_available(){
+    [[ "$1" =~ ^[A-F0-9]{40}$ ]] &&
+        /usr/bin/security find-identity -v -p codesigning 2>/dev/null | awk -v wanted="$1" '$2==wanted{found=1} END{exit !found}'
+}
+requested="$(printf '%s' "${ASO2_SIGN_IDENTITY:-}" | tr '[:lower:]' '[:upper:]')"
+if [[ -n "$requested" ]]; then
+    identity_available "$requested" || fail 'Chứng chỉ ASO2_SIGN_IDENTITY không khả dụng trong Keychain.'
+fi
+if [[ -d "$target" ]]; then
+    if checkapp "$target"; then
+        identity="$(certificate_fingerprint "$target" || true)"
+        if [[ -n "$identity" ]]; then
+            identity_available "$identity" || fail 'Không tìm thấy khóa ký của ASO2 đang cài. Giữ nguyên ứng dụng và quyền hiện tại.'
+            [[ -z "$requested" || "$requested" == "$identity" ]] || fail 'Không tự đổi chứng chỉ của ASO2 đang cài.'
+            previous_requirement="$(/usr/bin/codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')"
+            [[ -n "$previous_requirement" ]] || fail 'Không đọc được định danh chữ ký cũ.'
+        elif /usr/bin/codesign -dv "$target" 2>&1 | grep -q 'Signature=adhoc'; then
+            existing_adhoc=1
+        else
+            fail 'Không xác định được chữ ký ASO2 đang cài; giữ nguyên ứng dụng.'
+        fi
+    else
+        fail 'Chữ ký ASO2 đang cài không hợp lệ; không tự thay thế.'
+    fi
+fi
+if [[ -z "$identity" && -n "$requested" ]]; then identity="$requested"; fi
+if [[ -z "$identity" ]]; then
+    # ASO uses this same local Keychain certificate on the user's own Mac.
+    # Verify the source app before reading its public certificate.
+    for refapp in "$HOME/Applications/All Self Web.app" "/Applications/All Self Web.app" "$HOME/Applications/Open Media Player.app" "/Applications/Open Media Player.app"; do
+        [[ -d "$refapp" && ! -L "$refapp" ]] || continue
+        /usr/bin/codesign --verify --strict "$refapp" >/dev/null 2>&1 || continue
+        candidate="$(certificate_fingerprint "$refapp" || true)"
+        if identity_available "$candidate"; then identity="$candidate"; break; fi
+    done
+fi
+if [[ -n "$identity" ]]; then
+    echo 'Chữ ký: sử dụng chứng chỉ ổn định có sẵn trong Keychain.'
+    if [[ "$existing_adhoc" == 1 ]]; then echo 'Chuyển từ ad-hoc: macOS có thể cần cấp quyền lại một lần.'; fi
+else
+    echo 'CẢNH BÁO: Không có chứng chỉ ký ổn định khả dụng. Dùng chữ ký CI ad-hoc; macOS có thể hỏi lại quyền khi cập nhật.'
+fi
+echo 'ASO2 installer r9 — % tải thực tế + % tổng theo các bước hoàn thành'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -130,8 +189,10 @@ if [[ -d "$target" ]]; then
         IFS=. read -r a b c <<<"$installed"
         IFS=. read -r x y z <<<"$version"
         if (( 10#$a > 10#$x || (10#$a == 10#$x && 10#$b > 10#$y) || (10#$a == 10#$x && 10#$b == 10#$y && 10#$c >= 10#$z) )); then
-            if checkapp "$target"; then open "$target"; progress 100 "ASO2 $installed đã là bản mới nhất và đã gửi lệnh mở."; exit 0; fi
-            [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
+            if [[ "$installed" != "$version" || "$existing_adhoc" != 1 || -z "$identity" ]]; then
+                if checkapp "$target"; then open "$target"; progress 100 "ASO2 $installed đã là bản mới nhất và đã gửi lệnh mở."; exit 0; fi
+                [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
+            fi
         fi
     fi
 fi
@@ -194,6 +255,16 @@ progress 85 'Đã sao chép. Đang xác minh chữ ký ứng dụng...'
 checkapp "$stage/ASO2.app" || fail 'Chữ ký hoặc định danh không hợp lệ.'
 [[ "$(plist "$stage/ASO2.app" CFBundleShortVersionString)" == "$version" ]] || fail 'Phiên bản DMG không khớp.'
 file "$stage/ASO2.app/Contents/MacOS/ASO2" | grep -q "$arch" || fail 'DMG không đúng kiến trúc.'
+if [[ -n "$identity" ]]; then
+    progress 87 'Đang ký ứng dụng bằng chứng chỉ ổn định của máy Mac...'
+    /usr/bin/codesign --force --deep --sign "$identity" "$stage/ASO2.app" || fail 'Không ký được bằng chứng chỉ đã chọn; giữ nguyên bản cũ.'
+    checkapp "$stage/ASO2.app" || fail 'Chữ ký sau khi ký lại không hợp lệ.'
+    [[ "$(certificate_fingerprint "$stage/ASO2.app" || true)" == "$identity" ]] || fail 'Chứng chỉ mới không đúng định danh đã chọn.'
+    if [[ -n "$previous_requirement" ]]; then
+        /usr/bin/codesign --verify --strict -R="$previous_requirement" "$stage/ASO2.app" || fail 'Bản mới không thỏa định danh chữ ký cũ; không thay thế.'
+        echo 'Định danh chữ ký cũ đã được xác minh.'
+    fi
+fi
 progress 90 'Ứng dụng hợp lệ. Đang cài đặt hoặc thay thế ASO2...'
 if [[ -d "$target" ]]; then
     # Match the installed executable path exactly, not an app registration or a name.

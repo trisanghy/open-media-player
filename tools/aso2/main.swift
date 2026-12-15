@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import ServiceManagement
 import Foundation
 
@@ -20,6 +21,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let login = NSButton(checkboxWithTitle: "Mở cùng hệ thống", target: nil, action: nil)
     private let hidden = NSButton(checkboxWithTitle: "Ẩn cửa sổ khi mở ứng dụng", target: nil, action: nil)
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
+    private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
+    private var lastScreenPermission: Bool?
     private let mediaConsent = NSButton(checkboxWithTitle: "Cho phép chụp/quay và Live ảnh qua bot", target: nil, action: nil)
     private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
     private var updateProcess: Process?
@@ -113,6 +116,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hidden.target = self; hidden.action = #selector(savePreferences)
         remote.target = self; remote.action = #selector(savePreferences)
         buildMainMenu(); buildWindow(); buildMenu()
+        refreshScreenPermission()
         updatePairLabel()
         timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
         if remote.state == .on { startBot() }
@@ -120,7 +124,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { showWindow() }
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 850), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 900), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
         window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
@@ -137,11 +141,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === screenPermission || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
     }
     // Native responder-chain editing shortcuts for the field editor.
@@ -197,6 +201,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setStatus(SMAppService.mainApp.status == .requiresApproval ? "Cần cho phép ASO2 trong System Settings → Login Items." : "Đã cập nhật tùy chọn mở cùng hệ thống.")
         } catch { setStatus("Không thay đổi được Login Items. Kiểm tra System Settings.") }
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+    }
+    private func refreshScreenPermission() {
+        let allowed = CGPreflightScreenCaptureAccess()
+        if lastScreenPermission != allowed {
+            lastScreenPermission = allowed
+            screenPermission.stringValue = allowed ? "Quyền ghi màn hình ASO2: đã cấp." : "Quyền ghi màn hình ASO2: chưa cấp hoặc cần mở lại ứng dụng."
+        }
+    }
+    @objc private func requestScreenPermission() {
+        refreshScreenPermission()
+        if lastScreenPermission != true {
+            _ = CGRequestScreenCaptureAccess()
+            refreshScreenPermission()
+            if lastScreenPermission != true {
+                if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+                setStatus("Bật quyền cho ASO2 trong Cài đặt hệ thống, rồi thoát và mở lại ASO2 nếu macOS yêu cầu.")
+            }
+        } else { setStatus("macOS xác nhận ASO2 đã có quyền ghi màn hình.") }
     }
     @objc private func changeMediaConsent() {
         do {
@@ -281,6 +305,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func tick() {
         tickBot()
         tickUpdate()
+        refreshScreenPermission()
         if stopping, let started = stopStarted, Date().timeIntervalSince(started) > 20, let p = process, p.isRunning {
             // Repeat the scoped request, never kill unrelated FFmpeg processes.
             p.terminate()
@@ -449,7 +474,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
         if text == "/status" {
             let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
-            reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+updateStatus.stringValue); return
+            reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+updateStatus.stringValue); return
         }
         if ["/updateaso","/updateaso2"].contains(text) { requestUpdate(uid); return }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }

@@ -14,3 +14,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.9: local and Telegram app update, separate launcher 1.1.2, global Live stop, no WebRTC or Control Center menu. ARM64 only.
 
 1.0.10: supported-only ASO-style launcher, exhaustive callback routing tests, mocked capture/record/live/stop and interruptible RTMP probes.
+
+1.0.11: installer reuses the exact valid installed Keychain signing identity (or a verified local ASO/OMP identity for ad-hoc migration), checks prior designated requirement before replacement, and exposes native screen recording permission status/request. No TCC modification; ad-hoc fallback explicitly warns; one-time reauthorization may be necessary.

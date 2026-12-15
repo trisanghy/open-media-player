@@ -11,7 +11,7 @@ work=""; result=0
 finish(){
     rc=$?
     trap - EXIT
-    if [[ "$rc" == 0 && "$result" == 1 ]];then message='Đã chạy cập nhật ASO2 thành công hoặc đang ở bản mới nhất.'
+    if [[ "$rc" == 0 && "$result" == 1 ]];then message='Đã chạy cập nhật ASO2 thành công hoặc đang ở bản mới nhất. Xem /status để kiểm tra quyền ghi màn hình.'
     else message='Cập nhật ASO2 chưa thành công. Xem nhật ký update-worker.log trên Mac.';fi
     tmp=$(mktemp "$root/.update-result.XXXXXX")
     printf '{"owner":%s,"message":"%s"}\n' "$owner" "$message" > "$tmp"
