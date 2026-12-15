@@ -604,8 +604,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func card(_ title:String,_ symbol:String,_ views:[NSView]) -> NSView {
         let panel=NSView();panel.wantsLayer=true
         panel.layer?.backgroundColor=NSColor(calibratedRed:0.115,green:0.118,blue:0.155,alpha:1).cgColor
-        panel.layer?.cornerRadius=12;panel.layer?.borderWidth=1
-        panel.layer?.borderColor=NSColor(calibratedRed:0.23,green:0.23,blue:0.29,alpha:1).cgColor
+        panel.layer?.cornerRadius=12;panel.layer?.borderWidth=0
         let stack=vertical([sectionTitle(title,symbol)]+views,spacing:9)
         stack.translatesAutoresizingMaskIntoConstraints=false;panel.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -638,8 +637,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func surface(_ content:NSView,inset:CGFloat=16) -> NSView {
         let view=NSView();view.wantsLayer=true
         view.layer?.backgroundColor=NSColor(calibratedRed:0.115,green:0.118,blue:0.155,alpha:1).cgColor
-        view.layer?.borderColor=NSColor(calibratedRed:0.23,green:0.23,blue:0.29,alpha:1).cgColor
-        view.layer?.cornerRadius=14;view.layer?.borderWidth=1
+        view.layer?.cornerRadius=14;view.layer?.borderWidth=0
         content.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(content)
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo:view.leadingAnchor,constant:inset),
@@ -752,10 +750,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let visible=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1000,height:760)
         let width=min(880,max(820,visible.width-50))
         let height=min(550,max(490,visible.height-50))
-        window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.title="ASO2 "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?")
         window.contentMinSize=NSSize(width:820,height:490);window.isReleasedWhenClosed=false;window.delegate=self
         window.appearance=NSAppearance(named:.darkAqua)
+        // Native traffic lights and resize remain; no separate opaque title bar.
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent=true
+        window.isMovableByWindowBackground=false
         for field in [server,key,watch,token] {field.isEditable=true;field.isSelectable=true;field.controlSize = .regular}
         server.placeholderString="rtmps://…rtmp.t.me/s/"
         watch.placeholderString="https://t.me/c/…/… (tùy chọn)"
@@ -783,11 +785,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             sidebar.widthAnchor.constraint(equalToConstant:184),
             nav.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:12),
             nav.trailingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:-12),
-            nav.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:25),
+            nav.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:45),
             nav.bottomAnchor.constraint(equalTo:sidebar.bottomAnchor,constant:-18),
             pageHost.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),
             pageHost.trailingAnchor.constraint(equalTo:content.trailingAnchor),
-            pageHost.topAnchor.constraint(equalTo:content.topAnchor),
+            pageHost.topAnchor.constraint(equalTo:content.topAnchor,constant:30),
             pageHost.bottomAnchor.constraint(equalTo:content.bottomAnchor)
         ])
         addPage("home",buildHomePage())

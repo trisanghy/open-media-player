@@ -98,3 +98,5 @@ Windows 1.0.46-win.1: merge Mac Telegram launcher changes and add paired-owner s
 Windows 1.0.46-win.2: assert and consume the earlier pairing event in the regression test before checking automatic screenshot disable event. No change to capture authorization.
 
 Windows 1.0.47-win.1: actual 11-button delay grid in local settings and Telegram; changing future delays remotely requires explicit local permission and an already authorized capture feature. No remote enabling. Delay edits cancel pending capture. Merge Mac 1.0.47 and test owner scope and permission.
+
+Windows 1.0.48-win.1: merge Mac borderless UI; remove native caption on main window, preserve normal resize/system controls/taskbar and provide compact custom close/minimize/maximize and drag header. Fall back to native caption if styling fails. Native auxiliary dialogs unchanged. GUI smoke verifies window style; isolate permission test fixture and assert rejected delay produces no event plus rejection message. No change to automatic capture permissions.

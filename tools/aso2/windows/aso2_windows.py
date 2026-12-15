@@ -13,8 +13,8 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.47-win.1"
-MAC_CHECKPOINT = "ef12d78bf9c3cf7d20b90aa1e331d4b9b39af66b"
+VERSION = "1.0.48-win.1"
+MAC_CHECKPOINT = "f271d1736aaeaec2700e3ac51f6f26575d5e8fd6"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -555,6 +555,17 @@ class App:
         self.ai_config={"provider":saved if saved in ("chatgpt","gemini_cli") else "off","openai_model":self.cfg.get("openai_model",""),"gemini_model":self.cfg.get("gemini_model","")}
         self.ai_window=None;self.ai_task=None
         self.auto_config=self.cfg.get("auto_capture",{});self.auto_pending=None;self.auto_banner=None;self.auto_thread=None;self.auto_result=queue.Queue();self.sleep_sample=sleep_offset()
+        self.window_handle=None;self.native_window_style=None
+        self.title_strip=tk.Frame(root,bg=BG,height=34)
+        self.title_strip.pack(side="top",fill="x");self.title_strip.pack_propagate(False)
+        self.window_label=tk.Label(self.title_strip,text="ASO2",bg=BG,fg="#a69cb7",font=("Segoe UI",10))
+        self.window_label.pack(side="left",padx=13)
+        for widget in (self.title_strip,self.window_label):
+            widget.bind("<ButtonPress-1>",self.drag_window)
+            widget.bind("<Double-Button-1>",self.toggle_maximize)
+        for title,command,description in (("×",self.close,"Đóng"),("□",self.toggle_maximize,"Phóng to / khôi phục"),("−",root.iconify,"Thu nhỏ")):
+            control=tk.Button(self.title_strip,text=title,command=command,bg=BG,fg=FG,activebackground=PANEL,activeforeground=FG,bd=0,highlightthickness=0,width=5,font=("Segoe UI",12),takefocus=True)
+            control.pack(side="right",fill="y")
         self.sidebar=tk.Frame(root,bg=PANEL,width=185); self.sidebar.pack(side="left",fill="y"); self.sidebar.pack_propagate(False)
         tk.Label(self.sidebar,text="ASO2",font=("Segoe UI",23,"bold"),bg=PANEL,fg=FG).pack(anchor="w",padx=20,pady=(24,5))
         tk.Label(self.sidebar,text="WINDOWS",bg=PANEL,fg="#b4a3df").pack(anchor="w",padx=22,pady=(0,20))
@@ -564,6 +575,36 @@ class App:
         tk.Label(self.sidebar,text=VERSION,bg=PANEL,fg="#a69cb7").pack(side="bottom",pady=15)
         self.show("Trang chủ"); root.after(200,self.tick); root.protocol("WM_DELETE_WINDOW",self.close)
         root.after(100,self.resume_auto)
+        self.apply_borderless()
+    def apply_borderless(self):
+        # Remove only the native caption. Keep the real resizable top-level
+        # window, system menu, taskbar, Alt-Tab and keyboard window controls.
+        try:
+            import win32gui,win32con
+            self.root.update_idletasks()
+            hwnd=win32gui.GetAncestor(self.root.winfo_id(),2)
+            if not hwnd:raise RuntimeError("No top-level window")
+            style=win32gui.GetWindowLong(hwnd,win32con.GWL_STYLE)
+            self.window_handle=hwnd;self.native_window_style=style
+            win32gui.SetWindowLong(hwnd,win32con.GWL_STYLE,(style & ~win32con.WS_CAPTION)|win32con.WS_THICKFRAME|win32con.WS_SYSMENU|win32con.WS_MINIMIZEBOX|win32con.WS_MAXIMIZEBOX)
+            win32gui.SetWindowPos(hwnd,0,0,0,0,0,win32con.SWP_NOMOVE|win32con.SWP_NOSIZE|win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE|win32con.SWP_FRAMECHANGED)
+        except Exception:
+            # If the host rejects the styling, retain a usable native window.
+            if self.window_handle and self.native_window_style is not None:
+                with contextlib.suppress(Exception):
+                    win32gui.SetWindowLong(self.window_handle,win32con.GWL_STYLE,self.native_window_style)
+                    win32gui.SetWindowPos(self.window_handle,0,0,0,0,0,win32con.SWP_NOMOVE|win32con.SWP_NOSIZE|win32con.SWP_NOZORDER|win32con.SWP_FRAMECHANGED)
+            self.window_handle=None;self.title_strip.pack_forget()
+    def drag_window(self,event):
+        if self.window_handle:
+            try:
+                import win32gui,win32con
+                win32gui.ReleaseCapture()
+                point=(event.x_root & 0xffff)|((event.y_root & 0xffff)<<16)
+                win32gui.SendMessage(self.window_handle,win32con.WM_NCLBUTTONDOWN,win32con.HTCAPTION,point)
+            except Exception:pass
+    def toggle_maximize(self,event=None):
+        self.root.state("normal" if self.root.state()=="zoomed" else "zoomed")
     def label(self,text,**kw):
         tk.Label(self.body,text=text,bg=BG,fg=FG,anchor="w",font=("Segoe UI",11),**kw).pack(fill="x",pady=6)
     def button(self,text,cmd):
@@ -1038,8 +1079,11 @@ def selftest():
     assert "Bật" in bot.auto_status()
     panel=bot.menu_payload(1,"autocapture")
     assert sum(b["callback_data"].startswith("wmenu:autodelay") for row in panel["reply_markup"]["inline_keyboard"] for b in row)==11
+    # Isolate the authorization scenario from previous pairing/file events.
+    bot.events=queue.Queue();blocked=[];bot.api=lambda *a:blocked.append(a)
+    assert bot.auto_config.get("remoteDelay") is not True
     bot.dispatch(msg("/autocapturedelay 3600"))
-    assert bot.events.empty()
+    assert bot.events.empty() and blocked and "Chưa cho phép" in blocked[-1][1]["text"]
     bot.auto_config=dict(bot.auto_config,remoteDelay=True)
     bot.dispatch(msg("/autocapturedelay 3600"))
     assert bot.events.get_nowait()==("autocapturedelay",(bot,1,3600))
@@ -1056,6 +1100,12 @@ if __name__=="__main__":
     elif "--gui-smoke" in sys.argv:
         if os.name!="nt":raise SystemExit("Windows only")
         root=tk.Tk();ui=App(root)
+        root.update()
+        import win32gui,win32con
+        assert ui.window_handle and ui.title_strip.winfo_ismapped()
+        style=win32gui.GetWindowLong(ui.window_handle,win32con.GWL_STYLE)
+        assert not (style & win32con.WS_CAPTION) and style & win32con.WS_THICKFRAME and style & win32con.WS_SYSMENU
+        print("ASO2_WINDOWS_BORDERLESS_STYLE_PASS")
         for page in ("Trang chủ","Live","File","Ứng dụng","Cài đặt"):
             ui.show(page);root.update_idletasks();root.update()
         ui.choose_drives();root.update()
