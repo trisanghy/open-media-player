@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.1.3",
+  "version": "1.2.0",
   "commands": [
     {
       "command": "start",
@@ -36,7 +36,7 @@
     },
     {
       "command": "rtmp",
-      "description": "Bắt đầu phát RTMP"
+      "description": "Phát RTMP không giới hạn"
     },
     {
       "command": "rtmp5",
@@ -63,15 +63,15 @@
       "description": "Mở kênh LIVE"
     },
     {
-      "command": "rtmp480",
+      "command": "rtmpp480",
       "description": "Phát 480p"
     },
     {
-      "command": "rtmp720",
+      "command": "rtmpp720",
       "description": "Phát 720p"
     },
     {
-      "command": "rtmp1080",
+      "command": "rtmpp1080",
       "description": "Phát 1080p"
     },
     {
@@ -124,7 +124,7 @@
     },
     {
       "command": "live",
-      "description": "Bật Live ảnh"
+      "description": "Live ảnh không giới hạn"
     },
     {
       "command": "liveoff",
@@ -135,27 +135,27 @@
       "description": "Trạng thái Live ảnh"
     },
     {
-      "command": "live1",
+      "command": "livei1",
       "description": "Live ảnh mỗi giây"
     },
     {
-      "command": "live2",
+      "command": "livei2",
       "description": "Live ảnh mỗi 2 giây"
     },
     {
-      "command": "live5",
+      "command": "livei5",
       "description": "Live ảnh mỗi 5 giây"
     },
     {
-      "command": "live480",
+      "command": "livep480",
       "description": "Live ảnh 480p"
     },
     {
-      "command": "live720",
+      "command": "livep720",
       "description": "Live ảnh 720p"
     },
     {
-      "command": "live1080",
+      "command": "livep1080",
       "description": "Live ảnh 1080p"
     },
     {
@@ -241,6 +241,42 @@
     {
       "command": "stoplive",
       "description": "Dừng toàn bộ Live ASO2"
+    },
+    {
+      "command": "live1",
+      "description": "Live ảnh 1 phút"
+    },
+    {
+      "command": "live2",
+      "description": "Live ảnh 2 phút"
+    },
+    {
+      "command": "live5",
+      "description": "Live ảnh 5 phút"
+    },
+    {
+      "command": "live10",
+      "description": "Live ảnh 10 phút"
+    },
+    {
+      "command": "live30",
+      "description": "Live ảnh 30 phút"
+    },
+    {
+      "command": "live60",
+      "description": "Live ảnh 60 phút"
+    },
+    {
+      "command": "livem5",
+      "description": "Live ảnh 5 phút"
+    },
+    {
+      "command": "livem10",
+      "description": "Live ảnh 10 phút"
+    },
+    {
+      "command": "livem30",
+      "description": "Live ảnh 30 phút"
     }
   ],
   "groups": {
@@ -333,7 +369,7 @@
     "photo": [
       [
         [
-          "Bật Live",
+          "Không giới hạn",
           "live"
         ],
         [
@@ -347,30 +383,44 @@
       ],
       [
         [
+          "5 phút",
+          "livem5"
+        ],
+        [
+          "10 phút",
+          "livem10"
+        ],
+        [
+          "30 phút",
+          "livem30"
+        ]
+      ],
+      [
+        [
           "1 giây",
-          "live1"
+          "livei1"
         ],
         [
           "2 giây",
-          "live2"
+          "livei2"
         ],
         [
           "5 giây",
-          "live5"
+          "livei5"
         ]
       ],
       [
         [
           "480p",
-          "live480"
+          "livep480"
         ],
         [
           "720p",
-          "live720"
+          "livep720"
         ],
         [
           "1080p",
-          "live1080"
+          "livep1080"
         ]
       ],
       [
@@ -397,7 +447,7 @@
     "rtmpmenu": [
       [
         [
-          "Bật RTMP",
+          "Không giới hạn",
           "rtmp"
         ],
         [
@@ -412,15 +462,15 @@
       [
         [
           "480p",
-          "rtmp480"
+          "rtmpp480"
         ],
         [
           "720p",
-          "rtmp720"
+          "rtmpp720"
         ],
         [
           "1080p",
-          "rtmp1080"
+          "rtmpp1080"
         ]
       ],
       [
