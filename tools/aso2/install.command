@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-command ASO2 install/update; only published ASO2 releases, never OMP/ASO.
+# One-command ASO2 install/update; published releases or the pinned verified CI artifact, never OMP/ASO.
 set -euo pipefail
 umask 077
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
@@ -59,8 +59,9 @@ if [[ -e "$target" || -L "$target" ]]; then
 fi
 echo '[1/5] Kiểm tra bản ASO2 mới nhất...'
 version=""
+source=release
 for page in $(seq 1 10); do
-    curl_get "https://api.github.com/repos/$repo/releases?per_page=100&page=$page" "$work/releases.json"
+    curl_get "https://api.github.com/repos/$repo/releases?per_page=100&page=$page" "$work/releases.json" || break
     version="$(/usr/bin/osascript -l JavaScript - "$work/releases.json" <<'JXA'
 ObjC.import('Foundation')
 function run(argv) {
@@ -82,7 +83,11 @@ JXA
 )"
     [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && break
 done
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Chưa có bản phát hành ASO2 đủ hai DMG đã kiểm thử.'
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    version=1.0.1
+    source=artifact
+    echo 'Release chưa công bố; dùng đúng bản CI 1.0.1 đã vượt kiểm thử.'
+fi
 if [[ -d "$target" ]]; then
     installed="$(plist "$target" CFBundleShortVersionString || true)"
     if [[ "$installed" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -97,8 +102,33 @@ fi
 name="ASO2-$version-$arch.dmg"
 base="https://github.com/$repo/releases/download/aso2-v$version"
 echo "[2/5] Tải DMG $version ($arch)..."
-curl_get "$base/SHA256SUMS" "$work/SHA256SUMS"
-curl_get "$base/$name" "$work/$name"
+if [[ "$source" == release ]]; then
+    curl_get "$base/SHA256SUMS" "$work/SHA256SUMS"
+    curl_get "$base/$name" "$work/$name"
+else
+    if [[ "$arch" == arm64 ]]; then
+        artifact=16840926551
+        zipsha=68da57783d17be06b0f57187ff224bf4c421c214fa5103fbd0f5585fb63b14d0
+    else
+        artifact=16841250947
+        zipsha=f8ef44e2706ffdee175805821376b47c32a5fe0c3a4f28480fde2fffde03e18f
+    fi
+    if command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then
+        gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$work/artifact.zip"
+    else
+        # A release may have appeared during discovery. Try the public exact tag.
+        if curl_get "$base/SHA256SUMS" "$work/SHA256SUMS" && curl_get "$base/$name" "$work/$name"; then
+            source=release
+        else
+            fail 'Release công khai chưa có; GitHub yêu cầu đăng nhập để tải artifact CI. Không tải từ nguồn không xác minh.'
+        fi
+    fi
+    if [[ "$source" == artifact ]]; then
+        [[ "$(shasum -a 256 "$work/artifact.zip" | awk '{print $1}')" == "$zipsha" ]] || fail 'Checksum artifact CI không khớp.'
+        unzip -p "$work/artifact.zip" SHA256SUMS > "$work/SHA256SUMS"
+        unzip -p "$work/artifact.zip" "$name" > "$work/$name"
+    fi
+fi
 expected="$(awk -v n="$name" '$2==n {print $1}' "$work/SHA256SUMS")"
 [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Thiếu checksum hợp lệ.'
 actual="$(shasum -a 256 "$work/$name" | awk '{print $1}')"
