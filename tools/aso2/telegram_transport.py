@@ -7,6 +7,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 COMMANDS = [
     ('start','Mở ASO2'), ('pair','Ghép đôi với Mac'), ('menu','Hiện bàn phím điều khiển'),
+    ('launcher','Cập nhật menu Telegram riêng'),
     ('help','Hướng dẫn các lệnh'), ('h','Hướng dẫn nhanh'),
     ('status','Trạng thái ASO2'), ('s','Trạng thái nhanh'),
     ('rtmp','Bắt đầu phát RTMP'), ('rtmp5','Phát 5 phút'), ('rtmp10','Phát 10 phút'),
@@ -17,8 +18,72 @@ COMMANDS = [
     ('rtmpsw','Phát bằng CPU'), ('rtmphw','Phát bằng GPU'), ('rtmpdiag','Chẩn đoán RTMP'),
     ('version','Phiên bản ASO2'), ('hide','Ẩn bàn phím điều khiển'),
 ]
-def command_payload():
-    return {'commands':[{'command':c,'description':d} for c,d in COMMANDS]}
+DEFAULT_LAUNCHER = {
+    'abi':1, 'version':'1.0.0',
+    'commands':[{'command':c,'description':d} for c,d in COMMANDS],
+    'keyboard':[
+        ['/s','/h','/launcher'],
+        ['/rtmp','/rtmp5','/rtmpoff'],
+        ['/rtmpstatus','/rtmptest','/rtmpview'],
+        ['/rtmp480','/rtmp720','/rtmp1080'],
+        ['/rtmpfps15','/rtmpfps30','/rtmpfps60'],
+        ['/rtmpsw','/rtmphw','/rtmpdiag'],
+        ['/menu','/hide']
+    ]
+}
+ALLOWED_COMMANDS = frozenset(c for c,_ in COMMANDS)
+def launcher_version(v):
+    if not isinstance(v,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',v):
+        raise ValueError('launcher version')
+    return tuple(map(int,v.split('.')))
+def validate_launcher(d):
+    if not isinstance(d,dict) or type(d.get('abi')) is not int or d['abi']!=1:
+        raise ValueError('launcher ABI')
+    launcher_version(d.get('version'))
+    commands=d.get('commands'); rows=d.get('keyboard')
+    if not isinstance(commands,list) or not 1<=len(commands)<=100 or not isinstance(rows,list) or not 1<=len(rows)<=12:
+        raise ValueError('launcher layout')
+    clean=[]; seen=set()
+    for c in commands:
+        if not isinstance(c,dict):raise ValueError('command')
+        name=c.get('command');desc=c.get('description')
+        if not isinstance(name,str) or name not in ALLOWED_COMMANDS or name in seen or not isinstance(desc,str) or not 1<=len(desc)<=256:
+            raise ValueError('command')
+        clean.append({'command':name,'description':desc});seen.add(name)
+    if not {'start','pair','menu','launcher','hide','rtmpoff'}<=seen:raise ValueError('required commands')
+    keys=[]
+    for row in rows:
+        if not isinstance(row,list) or not 1<=len(row)<=4:raise ValueError('row')
+        if any(not isinstance(k,str) or not k.startswith('/') or k[1:] not in seen for k in row):raise ValueError('key')
+        keys.append(list(row))
+    if '/launcher' not in {k for row in keys for k in row}:raise ValueError('launcher key')
+    return {'abi':1,'version':d['version'],'commands':clean,'keyboard':keys}
+def command_payload(d=None):
+    return {'commands':(d or DEFAULT_LAUNCHER)['commands']}
+def launcher_menu(d,uid,prefix='ASO2 · Điều khiển RTMP'):
+    return {'chat_id':uid,'text':prefix+'\nLauncher '+d['version']+'\nChọn lệnh để điều khiển. /rtmpoff để dừng.',
+            'reply_markup':{'keyboard':[[{'text':k} for k in row] for row in d['keyboard']],
+                            'resize_keyboard':True,'is_persistent':True}}
+def load_launcher(root):
+    try:
+        d=validate_launcher(read(root/'launcher.json'))
+        if launcher_version(d['version'])>=launcher_version(DEFAULT_LAUNCHER['version']):return d
+    except (ValueError,TypeError):pass
+    return validate_launcher(DEFAULT_LAUNCHER)
+def remote_launcher():
+    # Only HTTPS JSON from the exact remote Git commit. No executable content.
+    repo='trisanghy/open-media-player'
+    def fetch(url):
+        req=urllib.request.Request(url,headers={'User-Agent':'ASO2-Telegram-Launcher','Accept':'application/json','Cache-Control':'no-cache'})
+        with OPENER.open(req,timeout=12) as response:
+            data=response.read(65537)
+        if len(data)>65536:raise ValueError('launcher size')
+        return json.loads(data)
+    ref=fetch('https://api.github.com/repos/'+repo+'/git/ref/heads/tools/aso2-launcher?ts='+str(int(time.time())))
+    obj=ref.get('object',{});sha=obj.get('sha','')
+    if ref.get('ref')!='refs/heads/tools/aso2-launcher' or obj.get('type')!='commit' or not re.fullmatch(r'[0-9a-f]{40}',sha):
+        raise ValueError('launcher ref')
+    return validate_launcher(fetch('https://raw.githubusercontent.com/'+repo+'/'+sha+'/launcher.json'))
 
 class BotError(Exception): pass
 class BotHTTP529(BotError):
@@ -135,6 +200,7 @@ def run(root,folder):
         if not alive():return
         api=Transport(read(root/'settings.json').get('token','')).api
         offset=None
+        launcher=load_launcher(root)
         commands_ready=False; commands_retry=0.0
         while alive():
             try:
@@ -151,20 +217,42 @@ def run(root,folder):
                     # Consume once before dispatch to avoid duplicate sends after ambiguous HTTP results.
                     p.unlink()
                     if isinstance(d.get('chat_id'),int) and isinstance(d.get('text'),str):
-                        api('sendMessage',d)
+                        if d.get('_aso2_menu') is True:
+                            if d['chat_id']==read(root/'settings.json').get('owner'):
+                                api('sendMessage',launcher_menu(launcher,d['chat_id'],d['text']))
+                        else:
+                            api('sendMessage',d)
                 updates=api('getUpdates',{'offset':offset,'timeout':2,'allowed_updates':['message']}) or []
                 for u in updates:
                     offset=max(offset,u['update_id']+1)
                     event=normalize(u,name)
-                    if event is not None and len(list((folder/'in').glob('*.json')))<128:
-                        write(folder/'in'/('%020d.json'%u['update_id']),event)
+                    if event is not None:
+                        m=event['message']; uid=m['from']['id']
+                        owner=read(root/'settings.json').get('owner')
+                        if type(owner) is int and uid==owner and m['text']=='/launcher':
+                            try:
+                                candidate=remote_launcher()
+                                if launcher_version(candidate['version'])<launcher_version(launcher['version']):
+                                    raise ValueError('launcher downgrade')
+                                if candidate['version']==launcher['version'] and candidate!=launcher:
+                                    raise ValueError('launcher version unchanged')
+                                if not api('setMyCommands',command_payload(candidate)):
+                                    raise BotError('menu registration failed')
+                                write(root/'launcher.json',candidate)
+                                launcher=candidate;commands_ready=True
+                                api('sendMessage',launcher_menu(launcher,uid,'Đã cập nhật menu Telegram riêng.'))
+                            except (OSError,ValueError,TypeError,AttributeError,BotError):
+                                api('sendMessage',{'chat_id':uid,'text':'Chưa cập nhật được Launcher; giữ menu hiện tại '+launcher['version']+'. Thử /launcher lại.'})
+                            continue
+                        if len(list((folder/'in').glob('*.json')))<128:
+                            write(folder/'in'/('%020d.json'%u['update_id']),event)
                 status('Bot @'+name+' · đã kết nối',ready=True)
                 # Menu registration is independent of receiving/sending messages.
                 # Retry on failure without interrupting the polling loop.
                 if not commands_ready and time.monotonic() >= commands_retry:
                     commands_retry=time.monotonic()+60
                     try:
-                        commands_ready=bool(api('setMyCommands',command_payload()))
+                        commands_ready=bool(api('setMyCommands',command_payload(launcher)))
                     except BotError:
                         pass
             except BotError as e:
@@ -172,7 +260,14 @@ def run(root,folder):
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
 def selftest():
-    commands=command_payload()['commands']
+    d=validate_launcher(DEFAULT_LAUNCHER)
+    assert launcher_menu(d,8)['reply_markup']['keyboard'][0][2]['text']=='/launcher'
+    assert launcher_version('1.10.0')>launcher_version('1.2.0')
+    bad=dict(d,keyboard=[['/exec','/launcher']])
+    try:validate_launcher(bad)
+    except ValueError:pass
+    else:raise AssertionError('unsupported command accepted')
+    commands=command_payload(d)['commands']
     assert len(commands)==len({c['command'] for c in commands}) and len(commands)<=100
     assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
     assert {'menu','s','h','rtmp','rtmpoff','rtmptest','rtmpview'} <= {c['command'] for c in commands}
