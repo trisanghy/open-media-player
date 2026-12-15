@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "commands": [
     {
       "command": "start",
@@ -32,7 +32,7 @@
     },
     {
       "command": "s",
-      "description": "Trạng thái nhanh"
+      "description": "Chụp màn hình Mac"
     },
     {
       "command": "rtmp",
@@ -105,6 +105,138 @@
     {
       "command": "hide",
       "description": "Ẩn bàn phím"
+    },
+    {
+      "command": "r5",
+      "description": "Quay màn hình 5 giây"
+    },
+    {
+      "command": "r15",
+      "description": "Quay màn hình 15 giây"
+    },
+    {
+      "command": "r30",
+      "description": "Quay màn hình 30 giây"
+    },
+    {
+      "command": "r60",
+      "description": "Quay màn hình 60 giây"
+    },
+    {
+      "command": "live",
+      "description": "Bật Live ảnh"
+    },
+    {
+      "command": "liveoff",
+      "description": "Tắt Live ảnh"
+    },
+    {
+      "command": "livestatus",
+      "description": "Trạng thái Live ảnh"
+    },
+    {
+      "command": "live1",
+      "description": "Live ảnh mỗi giây"
+    },
+    {
+      "command": "live2",
+      "description": "Live ảnh mỗi 2 giây"
+    },
+    {
+      "command": "live5",
+      "description": "Live ảnh mỗi 5 giây"
+    },
+    {
+      "command": "live480",
+      "description": "Live ảnh 480p"
+    },
+    {
+      "command": "live720",
+      "description": "Live ảnh 720p"
+    },
+    {
+      "command": "live1080",
+      "description": "Live ảnh 1080p"
+    },
+    {
+      "command": "liveq45",
+      "description": "JPEG 45%"
+    },
+    {
+      "command": "liveq65",
+      "description": "JPEG 65%"
+    },
+    {
+      "command": "liveq85",
+      "description": "JPEG 85%"
+    },
+    {
+      "command": "liveinfo",
+      "description": "Bật tắt thông tin Live ảnh"
+    },
+    {
+      "command": "loginon",
+      "description": "Mở cùng hệ thống"
+    },
+    {
+      "command": "loginoff",
+      "description": "Tắt mở cùng hệ thống"
+    },
+    {
+      "command": "hiddenon",
+      "description": "Mở ẩn"
+    },
+    {
+      "command": "hiddenoff",
+      "description": "Hiện cửa sổ khi khởi động"
+    },
+    {
+      "command": "settings",
+      "description": "Xem cài đặt"
+    },
+    {
+      "command": "updateaso",
+      "description": "Cập nhật ASO2"
+    },
+    {
+      "command": "updateaso2",
+      "description": "Cập nhật toàn bộ ASO2"
+    },
+    {
+      "command": "reload",
+      "description": "Nạp lại menu Telegram"
+    },
+    {
+      "command": "log",
+      "description": "Xem chẩn đoán ASO2"
+    },
+    {
+      "command": "quiet",
+      "description": "Tắt thông báo tiến độ"
+    },
+    {
+      "command": "unquiet",
+      "description": "Bật thông báo tiến độ"
+    },
+    {
+      "command": "rtmpauto",
+      "description": "Encoder GPU tự động"
+    },
+    {
+      "command": "rtmp1",
+      "description": "Phát RTMP 1 phút"
+    },
+    {
+      "command": "rtmp30",
+      "description": "Phát RTMP 30 phút"
+    },
+    {
+      "command": "rtmp60",
+      "description": "Phát RTMP 60 phút"
+    },
+    {
+      "command": "rtmp120",
+      "description": "Phát RTMP 120 phút"
     }
   ],
   "groups": {
