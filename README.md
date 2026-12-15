@@ -44,3 +44,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.25: 100 installed applications per logical Telegram page, split into 50-button messages, reusable short-lived owner-bound launch buttons. Existing enabled app/file sharing migrates to all installed standard apps and six basic folders; explicit off or missing consent remains off. One local enable-all control for each. Stable branch only.
 
 1.0.26: local persistent menu-bar visibility toggle with Dock/Applications reopen; canonical 14 Telegram slash commands in requested order, expanded help and legacy aliases retained. Launcher 1.2.6 requires the updated app validator.
+
+1.0.27: optional owner-only text AI chat with OpenAI Responses or Gemini generateContent; local API keys stored in permission-restricted ai-chat.json, independent configuration, bounded in-memory conversation history, /newchat, background queue, no tools or command execution. API usage billed independently. Default off. Stable branch only.

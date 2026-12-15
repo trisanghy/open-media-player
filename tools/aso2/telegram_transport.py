@@ -4,6 +4,7 @@ import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile,
 import certifi
 from media import Media, MEDIA_COMMANDS, live_minutes
 from shared_files import SharedFiles, document_message
+from ai_chat import AIChat, plain_text
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
@@ -684,6 +685,7 @@ def run(root,folder):
         api=Transport(token).api
         media=Media(root,folder,token,api,OPENER,read,write,alive)
         files=SharedFiles(root,folder,token,api,OPENER,read,write,alive)
+        ai=AIChat(root,folder,token,api,read,alive,ssl.create_default_context(cafile=certifi.where()),lambda:(folder/'update-pending').exists() or update_worker_running(root))
         offset=None
         launcher=load_launcher(root)
         commands_ready=False; commands_retry=0.0; lifecycle_retry=0.0
@@ -765,6 +767,12 @@ def run(root,folder):
                                 files.background(owner,'put','',files.incoming(owner),doc[0])
                             except (OSError,ValueError,TypeError):files.reply(owner,'Bật Nhận file vào Downloads trên Mac trước.')
                         continue
+                    normal=plain_text(u,owner)
+                    if normal is not None:
+                        if update_seen:
+                            api('sendMessage',{'chat_id':owner,'text':'Đang cập nhật ASO2; chưa gửi tin nhắn tới AI.'})
+                        else:ai.submit(owner,normal)
+                        continue
                     event=normalize(u,name)
                     if event is not None:
                         m=event['message']; uid=m['from']['id']
@@ -774,6 +782,8 @@ def run(root,folder):
                             busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
                             if direct_menu(event,read(root/'settings.json'),token,launcher,api,busy):
                                 continue
+                            if command=='/newchat':
+                                ai.reset(uid);continue
                             if busy and command not in UPDATE_ALLOWED:
                                 api('sendMessage',{'chat_id':uid,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
                                 continue
@@ -827,6 +837,8 @@ def run(root,folder):
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
 def selftest():
+    from ai_chat import selftest as ai_selftest
+    ai_selftest()
     from media import selftest as media_selftest
     media_selftest()
     from shared_files import selftest as files_selftest

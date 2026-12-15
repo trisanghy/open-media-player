@@ -46,6 +46,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let login = NSButton(checkboxWithTitle: "Mở cùng hệ thống", target: nil, action: nil)
     private let hidden = NSButton(checkboxWithTitle: "Ẩn cửa sổ khi mở ứng dụng", target: nil, action: nil)
     private let menuBarVisible = NSSwitch()
+    private let aiProvider=NSPopUpButton()
+    private let openAIKey=NSSecureTextField(string:"")
+    private let geminiKey=NSSecureTextField(string:"")
+    private let openAIModel=NSTextField(string:"")
+    private let geminiModel=NSTextField(string:"")
+    private let aiStatus=NSTextField(wrappingLabelWithString:"AI đang tắt.")
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
     private var lastScreenPermission: Bool?
@@ -126,6 +132,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item?.button?.title = process != nil && !stopping ? "● ASO2" : "ASO2"
     }
     private func selectedInt(_ p: NSPopUpButton, fallback: Int) -> Int { Int(p.selectedItem?.representedObject as? String ?? "") ?? fallback }
+    private func loadAISettings() {
+        let d=read(root.appendingPathComponent("ai-chat.json"))
+        fill(aiProvider,[("Tắt","off"),("ChatGPT","openai"),("Gemini","gemini")],selected:d["provider"] as? String ?? "off")
+        openAIModel.stringValue=d["openai_model"] as? String ?? "gpt-4.1-mini"
+        geminiModel.stringValue=d["gemini_model"] as? String ?? "gemini-3.6-flash"
+        for (field,name) in [(openAIKey,"openai_key"),(geminiKey,"gemini_key")] {
+            field.stringValue="";field.placeholderString=(d[name] as? String ?? "").isEmpty ? "Nhập API key" : "Đã lưu · để trống giữ key"
+        }
+        aiStatus.stringValue="AI: "+(aiProvider.titleOfSelectedItem ?? "Tắt")+" · Chưa kiểm tra API."
+    }
+    @objc private func saveAISettings() {
+        let old=read(root.appendingPathComponent("ai-chat.json"))
+        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off"
+        let oa=trim(openAIKey.stringValue),ge=trim(geminiKey.stringValue)
+        let k1=oa.isEmpty ? old["openai_key"] as? String ?? "" : oa
+        let k2=ge.isEmpty ? old["gemini_key"] as? String ?? "" : ge
+        let m1=trim(openAIModel.stringValue),m2=trim(geminiModel.stringValue)
+        guard [k1,k2].allSatisfy({$0.isEmpty || textMatch($0,#"^[!-~]{12,512}$"#)}),
+              [m1,m2].allSatisfy({textMatch($0,#"^[A-Za-z0-9._-]{1,100}$"#)}),
+              (provider != "openai" || !k1.isEmpty),(provider != "gemini" || !k2.isEmpty)
+        else {aiStatus.stringValue="Kiểm tra API key và tên model trước khi lưu.";return}
+        do {
+            try write(["provider":provider,"openai_key":k1,"gemini_key":k2,"openai_model":m1,"gemini_model":m2],"ai-chat.json")
+            loadAISettings()
+            aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã lưu AI. Gửi tin nhắn thường vào bot để thử."
+        } catch {aiStatus.stringValue="Không lưu được cài đặt AI."}
+    }
+    @objc private func clearAISettings() {
+        let alert=NSAlert();alert.messageText="Xóa cả hai API key?"
+        alert.addButton(withTitle:"Xóa");alert.addButton(withTitle:"Hủy")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        do {try write(["provider":"off"],"ai-chat.json");loadAISettings();aiStatus.stringValue="Đã xóa key và tắt AI."}
+        catch {aiStatus.stringValue="Không xóa được key."}
+    }
     private func fill(_ popup: NSPopUpButton, _ values: [(String,String)], selected: String) {
         popup.removeAllItems()
         for (title, value) in values {
@@ -142,6 +182,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hidden.state = (config["hidden"] as? Bool == true) ? .on : .off
         menuBarVisible.state = Self.menuBarPreference(config) ? .on : .off
         menuBarVisible.target=self;menuBarVisible.action=#selector(changeMenuBarVisibility)
+        loadAISettings()
         remote.state = (config["remote"] as? Bool == true) ? .on : .off
         mediaConsent.state = read(root.appendingPathComponent("media-consent.json"))["enabled"] as? Bool == true ? .on : .off
         mediaConsent.target = self; mediaConsent.action = #selector(changeMediaConsent)
@@ -423,6 +464,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         addPage("settings",vertical([
             heading("Cài đặt",size:27),
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
+            card("Chat AI","bubble.left.and.bubble.right",[
+                settingRow("AI đang sử dụng",aiProvider),
+                row("ChatGPT API key",openAIKey),row("Model ChatGPT",openAIModel),
+                row("Gemini API key",geminiKey),row("Model Gemini",geminiModel),
+                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Xóa API key",#selector(clearAISettings))],equal:true),
+                aiStatus,detail("Tin nhắn thường của chủ bot sẽ được gửi tới AI đã chọn. API có thể phát sinh phí. AI không điều khiển Mac. Key chỉ lưu cục bộ.")
+            ]),
             card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("Khi ẩn biểu tượng, vẫn mở ASO2 từ Dock hoặc Applications. Bot và Live tiếp tục hoạt động.")]),
             card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
             card("Cập nhật ASO2","arrow.clockwise",[dashboardButton("Kiểm tra và cập nhật",#selector(updateFromUI),"arrow.down.circle",primary:true),updateStatus,advancedStatus])
@@ -1201,6 +1249,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             /update · cập nhật ASO2
             /launcher · cập nhật riêng menu Telegram
             /help · hướng dẫn
+            /newchat · xóa ngữ cảnh chat AI
+            Tin nhắn thường · chat với AI đã chọn trong Cài đặt
 
             LIVE ẢNH & CHỤP/QUAY
             /live · không giới hạn
