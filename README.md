@@ -28,3 +28,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.17: browse installed macOS applications and remotely open locally approved apps through paired-owner Telegram buttons. No shell commands, arbitrary paths or wake/power-on. ARM64 only.
 
 1.0.18: native IOKit display idle-sleep assertion, timed 1–1440 minutes or indefinite while ASO2 runs, local and paired-owner Telegram controls; release on expiry or exit. Does not modify lock-screen or system sleep settings.
+
+1.0.19: Finder-style file favorites limited to six locally approved personal folders; Applications opens existing app browser; no Users or system browsing. Preserve Downloads inbox and batch selection within a folder.

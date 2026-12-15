@@ -153,7 +153,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),appsStatus,NSStackView(views:[button("Chọn app được mở từ xa",#selector(chooseRemoteApps)),button("Tắt mở app từ xa",#selector(disableRemoteApps))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),NSStackView(views:[button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),button("Giữ màn hình sáng",#selector(configureAwake))]),updateStatus,privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Thư mục cơ bản",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),appsStatus,NSStackView(views:[button("Chọn app được mở từ xa",#selector(chooseRemoteApps)),button("Tắt mở app từ xa",#selector(disableRemoteApps))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),NSStackView(views:[button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),button("Giữ màn hình sáng",#selector(configureAwake))]),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
@@ -306,9 +306,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
     }
+    private let basicFileFolders = ["Downloads","Desktop","Documents","Pictures","Movies","Music"]
+    private func approvedFileFolders(_ d:[String:Any]) -> [String] {
+        guard d["enabled"] as? Bool == true else {return []}
+        if let roots=d["favorites"] as? [String] {return basicFileFolders.filter{roots.contains($0)}}
+        let home=fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+        return basicFileFolders.filter{d["path"] as? String == home.appendingPathComponent($0).path}
+    }
     private func refreshFileSharing() {
         let d = read(root.appendingPathComponent("file-share.json"))
-        fileStatus.stringValue = (d["enabled"] as? Bool == true ? "Chia sẻ file: "+(d["path"] as? String ?? "") : "Chia sẻ file: tắt") + "\nNhận file vào Downloads: " + (d["receive_downloads"] as? Bool == true ? "bật" : "tắt")
+        let roots=approvedFileFolders(d)
+        fileStatus.stringValue = (roots.isEmpty ? "Chia sẻ file: tắt" : "Chia sẻ: "+roots.joined(separator:", ")) + "\nNhận file vào Downloads: " + (d["receive_downloads"] as? Bool == true ? "bật" : "tắt")
     }
     @objc private func enableDownloads() {
         var d = read(root.appendingPathComponent("file-share.json"))
@@ -323,18 +331,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         catch { setStatus("Không lưu được quyền nhận file.") }
     }
     @objc private func chooseFileFolder() {
-        guard !updateBusy else { setStatus("Đang cập nhật ASO2."); return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true; panel.message = "Chọn một thư mục riêng cho phép chủ bot duyệt, tải về và gửi file vào."
-        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
-        let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
-        guard url.path.hasPrefix(home+"/") else { setStatus("Chọn thư mục con trong thư mục người dùng."); return }
-        let rel = String(url.path.dropFirst(home.count+1)).split(separator:"/")
-        guard !rel.isEmpty, rel.first != "Library", !rel.contains(where:{$0.hasPrefix(".")}) else { setStatus("Không chia sẻ thư mục hệ thống hoặc thư mục ẩn."); return }
-        var d = read(root.appendingPathComponent("file-share.json")); d["enabled"] = true; d["path"] = url.path
-        do { try write(d,"file-share.json"); refreshFileSharing() }
-        catch { setStatus("Không lưu được thư mục chia sẻ.") }
+        guard !updateBusy else {setStatus("Đang cập nhật ASO2.");return}
+        var d=read(root.appendingPathComponent("file-share.json"))
+        let previous=approvedFileFolders(d)
+        let alert=NSAlert()
+        alert.messageText="Thư mục cơ bản"
+        alert.informativeText="Chọn các thư mục cho phép chủ bot duyệt và tải file. Không chia sẻ toàn bộ thư mục người dùng."
+        let boxes=basicFileFolders.map { name -> NSButton in
+            let button=NSButton(checkboxWithTitle:name,target:nil,action:nil)
+            button.state=previous.contains(name) ? .on : .off
+            return button
+        }
+        let stack=NSStackView(views:boxes)
+        stack.orientation = .vertical;stack.alignment = .leading;stack.spacing=6
+        stack.frame=NSRect(x:0,y:0,width:270,height:156)
+        alert.accessoryView=stack
+        alert.addButton(withTitle:"Lưu");alert.addButton(withTitle:"Hủy")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        let chosen=zip(basicFileFolders,boxes).filter{$0.1.state == .on}.map{$0.0}
+        d["favorites"]=chosen;d["enabled"]=(!chosen.isEmpty);d.removeValue(forKey:"path")
+        do {try write(d,"file-share.json");refreshFileSharing()}
+        catch {setStatus("Không lưu được quyền thư mục.")}
     }
     @objc private func disableFileSharing() {
         var d = read(root.appendingPathComponent("file-share.json")); d["enabled"] = false

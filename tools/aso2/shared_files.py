@@ -2,6 +2,7 @@
 import contextlib, json, os, pathlib, re, secrets, stat, tempfile, threading, time, urllib.request
 from collections import deque
 MAX=20*1024*1024
+FAVORITES=('Downloads','Desktop','Documents','Pictures','Movies','Music')
 DIR=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
 def parts(path):
     if path in ('','.'):return []
@@ -39,18 +40,38 @@ class SharedFiles:
             try:yield fd,('Downloads',)
             finally:os.close(fd)
         finally:os.close(homefd)
-    def selected(self,uid):
+    def favorites(self,uid):
         settings=self.read(self.root/'settings.json');cfg=self.read(self.root/'file-share.json')
-        if not self.alive() or (self.folder/'update-pending').exists() or settings.get('remote') is not True or settings.get('owner')!=uid or settings.get('token')!=self.token or cfg.get('enabled') is not True:raise ValueError('consent')
-        path=pathlib.Path(cfg.get('path',''))
-        rel=path.relative_to(self.home)
-        components=parts(rel.as_posix())
-        if not components or components[0]=='Library':raise ValueError('folder')
-        return tuple(components)
+        if not self.alive() or (self.folder/'update-pending').exists() or settings.get('remote') is not True or settings.get('owner')!=uid or settings.get('token')!=self.token:raise ValueError('consent')
+        if cfg.get('enabled') is not True:return ()
+        roots=cfg.get('favorites')
+        if not isinstance(roots,list):
+            # Migrate only an explicitly shared standard folder, never expand prior consent.
+            roots=[name for name in FAVORITES if cfg.get('path')==str(self.home/name)]
+        return tuple(name for name in FAVORITES if name in roots)
+    def selected(self,uid,selection=None):
+        roots=self.favorites(uid)
+        if selection is None:
+            if not roots:raise ValueError('consent')
+            return (roots[0],)
+        if not isinstance(selection,tuple) or len(selection)!=1 or selection[0] not in roots:raise ValueError('consent')
+        return selection
+    def home_menu(self,uid,mid=None):
+        roots=self.favorites(uid)
+        rows=[]
+        for name in FAVORITES:
+            rows.append([self.button(name if name in roots else name+' · chưa cấp quyền','list' if name in roots else 'locked','',(name,))])
+        rows.append([{'text':'Applications · Ứng dụng Mac','callback_data':'a2:main:apps'}])
+        rows.append([self.button('Nhận file vào Downloads','receive','',()),{'text':'Menu chính','callback_data':'a2:main:main'}])
+        text='Quản lý file · Thư mục cơ bản\nChọn thư mục để xem. Chỉ các thư mục được bật trên Mac mới truy cập được.'
+        params={'chat_id':uid,'text':text,'reply_markup':{'inline_keyboard':rows}}
+        if mid is not None:
+            try:self.api('editMessageText',dict(params,message_id=mid));return
+            except Exception:pass
+        self.reply(uid,text,reply_markup=params['reply_markup'])
     @contextlib.contextmanager
     def directory(self,uid,rel,selection=None):
-        root=self.selected(uid)
-        if selection is not None and selection!=root:raise ValueError('folder changed')
+        root=self.selected(uid,selection)
         fd=os.open(self.home,DIR)
         try:
             for name in list(root)+parts(rel):
@@ -81,6 +102,7 @@ class SharedFiles:
             entries.sort(key=lambda x:(x[0],x[1].casefold()))
             page=max(0,min(page,max(0,(len(entries)-1)//15)))
             rows=[]
+            rows.append([self.button('← Thư mục cơ bản','home','',())])
             if rel:rows.append([self.button('↑ Thư mục trên','list','/'.join(parts(rel)[:-1]),chosen)])
             for kind,name in entries[page*15:page*15+15]:
                 path='/'.join(parts(rel)+[name])
@@ -93,7 +115,7 @@ class SharedFiles:
             rows.append([self.button('Tải đã chọn ('+str(len(self.selected_files))+')','batch',rel,chosen,page),self.button('Bỏ chọn','clear',rel,chosen,page)])
             rows.append([self.button('Làm mới','list',rel,chosen,page),self.button('Nhận file','receive',rel,chosen,page)])
             rows.append([self.button('Tạo thư mục mới','mkdir',rel,chosen,page),self.button('Dừng chuyển file','cancel',rel,chosen,page)])
-            text='File chia sẻ /'+rel+'\nTrang '+str(page+1)+' · tối đa 20 MB/file.\nChạm để chọn nhiều file, rồi bấm Tải đã chọn.'
+            text=chosen[0]+'/'+rel+'\nTrang '+str(page+1)+' · tối đa 20 MB/file.\nChạm để chọn nhiều file, rồi bấm Tải đã chọn.'
             params={'chat_id':uid,'text':text,'reply_markup':{'inline_keyboard':rows}}
             if mid is not None:
                 try:self.api('editMessageText',dict(params,message_id=mid));return
@@ -111,7 +133,7 @@ class SharedFiles:
             if len(self.queue)+len(items)>100:
                 self.reply(uid,'Hàng đợi đầy (100 file). Thử lại sau.');return False
             for op,rel,selection,doc in items:
-                if op=='get':self.selected(uid)
+                if op=='get':self.selected(uid,selection)
                 else:self.incoming(uid)
                 self.queue.append((uid,op,rel,selection,doc,self.cancel_generation))
             self.last_enqueue=time.monotonic()
@@ -152,7 +174,7 @@ class SharedFiles:
                 st=os.fstat(stream.fileno())
                 if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>MAX:raise ValueError('file')
                 data=stream.read(MAX+1)
-        if len(data)>MAX or self.selected(uid)!=chosen:raise ValueError('file')
+        if len(data)>MAX or self.selected(uid,chosen)!=chosen:raise ValueError('file')
         boundary='aso2-'+secrets.token_hex(16)
         # Safe ASCII header; filename is encoded separately via RFC 5987 not needed for Telegram.
         filename=re.sub(r'[^A-Za-z0-9._ -]','_',p[-1])[:120] or 'file'
@@ -198,7 +220,10 @@ class SharedFiles:
         op,rel=m[1],m[2] or ''
         try:
             if op=='put':self.receiving_help(uid);return True
-            chosen=self.selected(uid)
+            if op=='files' and not rel:self.home_menu(uid);return True
+            p=parts(rel)
+            if not p:raise ValueError('folder')
+            chosen=self.selected(uid,(p[0],));rel='/'.join(p[1:])
             if op=='files':self.listing(uid,rel,selection=chosen)
             elif op=='get':self.background(uid,'get',rel,chosen)
             elif op=='mkdir':
@@ -222,8 +247,11 @@ class SharedFiles:
             entry=self.actions.get(data[3:])
             if not entry or entry[0]<time.monotonic():raise ValueError('expired')
             _,op,rel,selection,page=entry
-            if self.selected(owner)!=selection:raise ValueError('revoked')
             mid=q.get('message',{}).get('message_id')
+            if op=='home':self.home_menu(owner,mid);return True
+            if op=='receive':self.receiving_help(owner);return True
+            if op=='locked':self.reply(owner,'Bật thư mục này trong mục Thư mục cơ bản trên Mac.');return True
+            self.selected(owner,selection)
             if op=='list':self.listing(owner,rel,page,selection,mid)
             elif op=='toggle':
                 if rel in self.selected_files:self.selected_files.remove(rel)
@@ -252,12 +280,16 @@ class SharedFiles:
         return True
 def selftest():
     with tempfile.TemporaryDirectory() as td:
-        home=pathlib.Path(td).resolve();share=home/'Share';share.mkdir();(home/'Downloads').mkdir();(share/'a.txt').write_text('test')
+        home=pathlib.Path(td).resolve();share=home/'Documents';share.mkdir();(home/'Downloads').mkdir();(share/'a.txt').write_text('test')
         (share/'link').symlink_to(home)
         cfg={'settings.json':{'owner':8,'token':'test','remote':True},'file-share.json':{'enabled':True,'path':str(share),'receive_downloads':True}}
         calls=[]
         m=SharedFiles(home,home,'test',lambda a,b:calls.append((a,b)),None,lambda p:cfg.get(p.name,{}),lambda *a:None,lambda:True,home)
         assert m.command(8,'/files')
+        homebuttons=calls[-1][1]['reply_markup']['inline_keyboard']
+        assert any(b['text']=='Documents' for row in homebuttons for b in row)
+        assert any('Downloads · chưa cấp quyền'==b['text'] for row in homebuttons for b in row)
+        assert m.command(8,'/files Documents')
         buttons=calls[-1][1]['reply_markup']['inline_keyboard']
         assert any('a.txt' in b['text'] for row in buttons for b in row)
         assert not any('link' in b['text'] for row in buttons for b in row)
@@ -265,8 +297,13 @@ def selftest():
             try:
                 with m.directory(8,bad):raise AssertionError('escape')
             except (OSError,ValueError):pass
-        assert m.command(8,'/mkdir new') and (share/'new').is_dir()
-        assert m.command(9,'/mkdir bad') and not (share/'bad').exists()
+        assert m.command(8,'/mkdir Documents/new') and (share/'new').is_dir()
+        assert m.command(9,'/mkdir Documents/bad') and not (share/'bad').exists()
+        cfg['file-share.json']['favorites']=['Documents','Downloads','Library','..']
+        assert m.selected(8,('Downloads',))==('Downloads',)
+        for denied in (('Library',),('..',),('Desktop',)):
+            try:m.selected(8,denied);raise AssertionError('unapproved root')
+            except ValueError:pass
         cfg['file-share.json']['enabled']=False
         try:m.selected(8);raise AssertionError('revocation')
         except ValueError:pass
