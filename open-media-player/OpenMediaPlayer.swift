@@ -9,6 +9,7 @@ import AVFoundation
 import Accelerate
 import MediaPlayer
 import CoreAudio
+import AudioToolbox
 import QuickLookThumbnailing
 import CryptoKit
 import ImageIO
@@ -2269,9 +2270,234 @@ private struct OMPAlbumCoverReader:View,Equatable{
             .onReceive(model.images){next in if image !== next{image=next}}
     }
 }
-// Volume changes need only invalidate the transport controls, not the
-// library, artwork, lyrics or video presentation. Every writer still goes
-// through PlayerState.volume for persistence and immediate decoder gain.
+// System volume follows the current macOS output, using the same HAL
+// virtual-main/master/stereo routes and readback policy as UE BOOM Control.
+// All device I/O is serialized off the UI thread. Only the displayed volume
+// is published, so keyboard/Control Center changes do not rebuild the player.
+private final class OMPSystemVolumeLink {
+    private struct Endpoint:Equatable {
+        let id:AudioDeviceID
+        let uid:String
+    }
+    private struct Route {
+        let selector:AudioObjectPropertySelector
+        let elements:[AudioObjectPropertyElement]
+    }
+    private struct Snapshot {
+        let endpoint:Endpoint
+        let volume:Double
+        let muted:Bool
+        var effective:Double{muted ? 0 : volume}
+    }
+    private let io=DispatchQueue(label:"org.openprojects.mediaplayer.system-volume",qos:.userInitiated)
+    private var onChange:((Double?)->Void)?
+    private var snapshot:Snapshot?
+    private var pending:Double?
+    private var inFlight=false
+    private var reading=false
+    private var debounce:DispatchWorkItem?
+    private var timer:Timer?
+    // Listener registration and removal are serialized on io.
+    private var listener:AudioObjectPropertyListenerBlock?
+    private var registered:[(AudioObjectID,AudioObjectPropertyAddress)]=[]
+    private var observed:Endpoint?
+    private static let system=AudioObjectID(kAudioObjectSystemObject)
+    private static func address(_ selector:AudioObjectPropertySelector,scope:AudioObjectPropertyScope=kAudioObjectPropertyScopeOutput,element:AudioObjectPropertyElement=kAudioObjectPropertyElementMain)->AudioObjectPropertyAddress{
+        AudioObjectPropertyAddress(mSelector:selector,mScope:scope,mElement:element)
+    }
+    private static func endpoint()->Endpoint?{
+        var id:AudioDeviceID=0,size=UInt32(MemoryLayout<AudioDeviceID>.size)
+        var a=address(kAudioHardwarePropertyDefaultOutputDevice,scope:kAudioObjectPropertyScopeGlobal)
+        guard AudioObjectGetPropertyData(system,&a,0,nil,&size,&id)==noErr,id != 0 else{return nil}
+        var uid="" as CFString
+        size=UInt32(MemoryLayout<CFString>.size)
+        a=address(kAudioDevicePropertyDeviceUID,scope:kAudioObjectPropertyScopeGlobal)
+        guard AudioObjectGetPropertyData(id,&a,0,nil,&size,&uid)==noErr,!(uid as String).isEmpty else{return nil}
+        return Endpoint(id:id,uid:uid as String)
+    }
+    private static func writable(_ id:AudioDeviceID,_ selector:AudioObjectPropertySelector,_ element:AudioObjectPropertyElement)->Bool{
+        var a=address(selector,element:element),flag:DarwinBoolean=false
+        return AudioObjectIsPropertySettable(id,&a,&flag)==noErr && flag.boolValue
+    }
+    private static func scalar(_ id:AudioDeviceID,_ selector:AudioObjectPropertySelector,_ element:AudioObjectPropertyElement)->Double?{
+        var a=address(selector,element:element),v:Float32=0,size=UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(id,&a,0,nil,&size,&v)==noErr,v.isFinite,v>=0,v<=1 else{return nil}
+        return Double(v)
+    }
+    private static func channels(_ id:AudioDeviceID)->[AudioObjectPropertyElement]{
+        var a=address(kAudioDevicePropertyPreferredChannelsForStereo)
+        var pair:[UInt32]=[0,0],size=UInt32(MemoryLayout<UInt32>.size*2)
+        let status=pair.withUnsafeMutableBytes{buffer in
+            AudioObjectGetPropertyData(id,&a,0,nil,&size,buffer.baseAddress!)
+        }
+        return Array(Set(status==noErr && pair.allSatisfy{$0>0} ? pair:[1,2])).sorted()
+    }
+    private static func routes(_ id:AudioDeviceID)->[Route]{
+        let main=kAudioObjectPropertyElementMain
+        var result:[Route]=[]
+        for selector in [kAudioHardwareServiceDeviceProperty_VirtualMainVolume,kAudioDevicePropertyVolumeScalar]{
+            if writable(id,selector,main),scalar(id,selector,main) != nil{result.append(Route(selector:selector,elements:[main]))}
+        }
+        let stereo=channels(id).filter{scalar(id,kAudioDevicePropertyVolumeScalar,$0) != nil}
+        if !stereo.isEmpty && stereo.allSatisfy({writable(id,kAudioDevicePropertyVolumeScalar,$0)}){
+            result.append(Route(selector:kAudioDevicePropertyVolumeScalar,elements:stereo))
+        }
+        return result
+    }
+    private static func read(_ id:AudioDeviceID,_ route:Route)->Double?{
+        let values=route.elements.compactMap{scalar(id,route.selector,$0)}
+        guard !values.isEmpty,values.count==route.elements.count else{return nil}
+        return values.reduce(0,+)/Double(values.count)
+    }
+    private static func mute(_ id:AudioDeviceID,_ element:AudioObjectPropertyElement)->Bool?{
+        var a=address(kAudioDevicePropertyMute,element:element),value:UInt32=0,size=UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(id,&a,0,nil,&size,&value)==noErr else{return nil}
+        return value != 0
+    }
+    private static func muteElements(_ id:AudioDeviceID)->[AudioObjectPropertyElement]{
+        let main=kAudioObjectPropertyElementMain
+        if mute(id,main) != nil{return [main]}
+        return channels(id).filter{mute(id,$0) != nil}
+    }
+    private static func snapshot(_ target:Endpoint)->Snapshot?{
+        guard endpoint()==target else{return nil}
+        guard let volume=routes(target.id).compactMap({read(target.id,$0)}).first else{return nil}
+        let elements=muteElements(target.id)
+        let muted = !elements.isEmpty && elements.allSatisfy{mute(target.id,$0)==true}
+        guard endpoint()==target else{return nil}
+        return Snapshot(endpoint:target,volume:volume,muted:muted)
+    }
+    private static func write(_ desired:Double,to target:Endpoint){
+        guard endpoint()==target else{return}
+        for route in routes(target.id){
+            guard endpoint()==target else{return}
+            let before=read(target.id,route)
+            var success=true
+            for element in route.elements{
+                guard endpoint()==target else{return}
+                var a=address(route.selector,element:element),v=Float32(desired)
+                if AudioObjectSetPropertyData(target.id,&a,0,nil,UInt32(MemoryLayout<Float32>.size),&v) != noErr{success=false}
+            }
+            guard success else{continue}
+            // Hardware/Bluetooth may quantize or acknowledge asynchronously.
+            // Read back off the UI thread rather than trusting a successful setter.
+            var confirmed=false
+            for delay in [0.04,0.08,0.18]{
+                Thread.sleep(forTimeInterval:delay)
+                guard endpoint()==target else{return}
+                if let actual=read(target.id,route),abs(actual-desired)<=0.04,
+                   before.map({abs($0-desired)<=0.01 || abs(actual-$0)>=0.0005}) ?? true{
+                    confirmed=true;break
+                }
+            }
+            guard confirmed else{continue}
+            if desired>0{
+                for element in muteElements(target.id){
+                    guard endpoint()==target else{return}
+                    if mute(target.id,element)==true && writable(target.id,kAudioDevicePropertyMute,element){
+                        var a=address(kAudioDevicePropertyMute,element:element),v:UInt32=0
+                        _=AudioObjectSetPropertyData(target.id,&a,0,nil,UInt32(MemoryLayout<UInt32>.size),&v)
+                    }
+                }
+            }
+            return
+        }
+    }
+    private func register(_ id:AudioObjectID,_ address:AudioObjectPropertyAddress){
+        guard let listener else{return}
+        var a=address
+        guard AudioObjectHasProperty(id,&a) else{return}
+        if AudioObjectAddPropertyListenerBlock(id,&a,DispatchQueue.main,listener)==noErr{registered.append((id,a))}
+    }
+    private func rebind(_ target:Endpoint?){
+        if listener==nil{
+            listener={[weak self] _,_ in self?.refresh()}
+            register(Self.system,Self.address(kAudioHardwarePropertyDefaultOutputDevice,scope:kAudioObjectPropertyScopeGlobal))
+        }
+        guard observed != target else{return}
+        if let listener{
+            for (id,address) in registered where id != Self.system{
+                var a=address
+                _=AudioObjectRemovePropertyListenerBlock(id,&a,DispatchQueue.main,listener)
+            }
+        }
+        registered.removeAll{$0.0 != Self.system}
+        observed=target
+        guard let target else{return}
+        let id=target.id,main=kAudioObjectPropertyElementMain
+        register(id,Self.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume))
+        for element in [main]+Self.channels(id){
+            register(id,Self.address(kAudioDevicePropertyVolumeScalar,element:element))
+            register(id,Self.address(kAudioDevicePropertyMute,element:element))
+        }
+    }
+    private func readCurrent()->Snapshot?{
+        let target=Self.endpoint()
+        rebind(target)
+        return target.flatMap{Self.snapshot($0)}
+    }
+    // UI entry points and delivery run on the main queue.
+    func start(_ onChange:@escaping (Double?)->Void){
+        self.onChange=onChange
+        // Listeners provide immediate changes. A slow safety refresh also covers
+        // devices that do not deliver every virtual-volume notification.
+        let timer=Timer(timeInterval:2,repeats:true){[weak self] _ in self?.refresh()}
+        self.timer=timer;RunLoop.main.add(timer,forMode:.common)
+        refresh()
+    }
+    private func refresh(){
+        guard !reading,!inFlight,pending==nil else{return}
+        reading=true
+        io.async{[weak self] in
+            guard let self else{return}
+            let result=self.readCurrent()
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.reading=false
+                guard !self.inFlight,self.pending==nil else{return}
+                self.snapshot=result;self.onChange?(result?.effective)
+            }
+        }
+    }
+    @discardableResult func request(_ desired:Double)->Bool{
+        guard snapshot != nil else{return false}
+        pending=desired;onChange?(desired)
+        debounce?.cancel()
+        let work=DispatchWorkItem{[weak self] in self?.submit()}
+        debounce=work
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.035,execute:work)
+        return true
+    }
+    private func submit(){
+        guard !inFlight,let desired=pending,let target=snapshot?.endpoint else{return}
+        pending=nil;inFlight=true
+        io.async{[weak self] in
+            guard let self else{return}
+            Self.write(desired,to:target)
+            let result=self.readCurrent()
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.inFlight=false;self.snapshot=result
+                // A pending slider gesture must never be sent to a newly
+                // selected endpoint after the user switches audio output.
+                if result?.endpoint==target,self.pending != nil{self.submit()}
+                else{self.pending=nil;self.onChange?(result?.effective)}
+            }
+        }
+    }
+    deinit{
+        debounce?.cancel();timer?.invalidate()
+        if let listener{
+            for (id,address) in registered{
+                var a=address
+                _=AudioObjectRemovePropertyListenerBlock(id,&a,DispatchQueue.main,listener)
+            }
+        }
+    }
+}
+
+// Volume changes invalidate only transport controls; local gain is used
+// only when system output does not expose a writable volume route.
 fileprivate final class OMPVolumeState:ObservableObject{
     @Published var value:Double=UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8
 }
@@ -2656,7 +2882,7 @@ private struct OMPWindowedVolumeControl:View,Equatable{
     var body:some View{
         OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
             HStack(spacing:3){
-                Button{state.volume=state.volume==0 ? 0.8:0}label:{
+                Button{state.toggleMute()}label:{
                     OMPTransportSymbol(name:value==0 ? "speaker.slash":"speaker.wave.2").equatable()
                 }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                     .help(muteTitle).accessibilityLabel(muteTitle)
@@ -4280,7 +4506,8 @@ final class PlayerState: ObservableObject {
     private weak var lastAppliedAudio:AnyObject?
     private var lastAppliedAudioVolume:Int32?
     private func applyVolume(){
-        let target:Int32=startupPausePending ? 0:Int32((max(0,min(1,volume))*seekGain*trackGain*100).rounded())
+        let baseGain=systemVolumeActive ? 1.0 : max(0,min(1,volume))
+        let target:Int32=startupPausePending ? 0:Int32((baseGain*seekGain*trackGain*100).rounded())
         guard let audio=player.audio else{return}
         if lastAppliedAudio === audio && lastAppliedAudioVolume == target{return}
         audio.volume=target
@@ -4573,21 +4800,41 @@ final class PlayerState: ObservableObject {
     fileprivate let volumeState=OMPVolumeState()
     private static let volumePersistence=DispatchQueue(label:"org.openprojects.mediaplayer.volume",qos:.utility)
     private var volumePersistWork:DispatchWorkItem?
+    private var systemVolumeLink:OMPSystemVolumeLink?
+    private var systemVolumeActive=false
+    private var localVolume=UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8
+    private var lastAudibleVolume=0.8
+    private func publishVolume(_ value:Double){
+        if value>0{lastAudibleVolume=value}
+        if volumeState.value != value{volumeState.value=value}
+    }
+    private func systemVolumeChanged(_ actual:Double?){
+        systemVolumeActive=actual != nil
+        publishVolume(actual ?? localVolume)
+        // VLC must remain at unity when the hardware is controlling volume.
+        // Track/seek fades and startup silence still work independently.
+        applyVolume()
+    }
+    func toggleMute(){
+        volume=volume==0 ? lastAudibleVolume:0
+    }
     var volume:Double{
         get{volumeState.value}
         set{
-            let changed=volumeState.value != newValue
-            if changed{
-                volumeState.value=newValue
+            guard newValue.isFinite else{return}
+            let desired=max(0,min(1,newValue))
+            if systemVolumeLink?.request(desired)==true{return}
+            if localVolume != desired{
+                localVolume=desired
                 volumePersistWork?.cancel()
-                let valueToSave=newValue
                 let work=DispatchWorkItem{[weak self] in
                     self?.volumePersistWork=nil
-                    Self.volumePersistence.async{UserDefaults.standard.set(valueToSave,forKey:"media.volume")}
+                    Self.volumePersistence.async{UserDefaults.standard.set(desired,forKey:"media.volume")}
                 }
                 volumePersistWork=work
                 DispatchQueue.main.asyncAfter(deadline:.now()+0.12,execute:work)
             }
+            publishVolume(desired)
             applyVolume()
         }
     }
@@ -5435,6 +5682,11 @@ final class PlayerState: ObservableObject {
             }
         }
         installMemoryPressureWatchdog()
+        // CI and scripted benchmarks must not change the host's system volume.
+        if !OMPLaunchFlags.ci && OMPBenchmark.directory==nil{
+            let link=OMPSystemVolumeLink();systemVolumeLink=link
+            link.start{[weak self] actual in self?.systemVolumeChanged(actual)}
+        }
     }
     deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
@@ -9346,7 +9598,7 @@ private struct OMPPiPControls:View{
                 }else if width>=164{Spacer(minLength:0)}
                 if showVolume{
                     OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,_ in
-                        control(value==0 ? "speaker.slash":"speaker.wave.2",width:buttonWidth,action:{state.volume=state.volume==0 ? 0.8:0})
+                        control(value==0 ? "speaker.slash":"speaker.wave.2",width:buttonWidth,action:{state.toggleMute()})
                     }
                 }
                 control("pip.exit",width:buttonWidth,action:restore)
@@ -15424,7 +15676,7 @@ struct PlayerView: View {
                 Spacer(minLength:8)
                 OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
                     HStack(spacing:6){
-                        transportIcon(value==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.volume=state.volume==0 ? 0.8:0}
+                        transportIcon(value==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.toggleMute()}
                         Slider(value:binding,in:0...1).frame(width:90).tint(accent)
                     }
                 }
@@ -17775,7 +18027,7 @@ struct PlayerView: View {
             case .fullscreen:toggleFullscreen()
             case .volumeUp:if browsing && event.keyCode==126 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{moveItem(-1)}else{state.volume=min(1,state.volume+0.05)}
             case .volumeDown:if browsing && event.keyCode==125 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{moveItem(1)}else{state.volume=max(0,state.volume-0.05)}
-            case .mute:state.volume=state.volume==0 ? 0.8:0
+            case .mute:state.toggleMute()
             case .lyrics:if state.current?.kind == .music{showLyrics.toggle()}
             case .spectrum:if state.current?.kind == .music{spectrumEnabled.toggle()}
             }
