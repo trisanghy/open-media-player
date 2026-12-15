@@ -601,7 +601,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Xóa API key",#selector(clearAISettings))],equal:true),
                 aiStatus,detail("Tin nhắn thường của chủ bot sẽ được gửi tới AI đã chọn. API có thể phát sinh phí. AI không điều khiển Mac. Key chỉ lưu cục bộ.")
             ]),
-            card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("Khi ẩn biểu tượng, vẫn mở ASO2 từ Dock hoặc Applications. Bot và Live tiếp tục hoạt động.")]),
+            card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("ASO2 không hiện ở Dock. Mở lại từ Applications. Khi chia sẻ màn hình, thanh menu vẫn báo đang hoạt động."),dashboardButton("Thoát ASO2",#selector(quit),"power")]),
             card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
             card("Cập nhật ASO2","arrow.clockwise",[dashboardButton("Kiểm tra và cập nhật",#selector(updateFromUI),"arrow.down.circle",primary:true),updateStatus,advancedStatus])
         ],spacing:14))
@@ -696,21 +696,31 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
         }
         item.menu = menu
-        item.isVisible=Self.menuBarPreference(config)
+        refreshStatusItemVisibility()
     }
     private static func menuBarPreference(_ settings:[String:Any]) -> Bool {
         settings["menuBarVisible"] as? Bool ?? true
     }
+    private static func statusItemVisible(preference:Bool,sharing:Bool)->Bool {
+        preference || sharing
+    }
+    private func refreshStatusItemVisibility() {
+        let photo=botFolder.map{read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true} ?? false
+        let streaming=process?.isRunning == true
+        let active=photo || streaming
+        item?.isVisible=Self.statusItemVisible(preference:Self.menuBarPreference(config),sharing:active)
+        item?.button?.title=photo ? "● ASO2 · Ảnh/video" : (streaming ? "● ASO2 · RTMP" : "ASO2")
+    }
     private func applyBackgroundActivationPolicy() {
-        // Keep a normal Dock entry when the menu-bar item is hidden.
-        NSApp.setActivationPolicy(Self.menuBarPreference(config) ? .accessory : .regular)
+        // Accessory activation avoids a Dock icon while keeping the app reopenable.
+        NSApp.setActivationPolicy(.accessory)
     }
     @objc private func changeMenuBarVisibility() {
         var next=config
         next["menuBarVisible"]=menuBarVisible.state == .on
         do {
             try write(next,"settings.json");config=next
-            item?.isVisible=Self.menuBarPreference(config)
+            refreshStatusItemVisibility()
             if window?.isVisible != true {applyBackgroundActivationPolicy()}
             setStatus(Self.menuBarPreference(config) ? "Đã hiện ASO2 trên thanh menu." : "Đã ẩn biểu tượng ASO2. Ứng dụng vẫn chạy.")
         } catch {
@@ -720,11 +730,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     static func menuBarSelftest() -> Bool {
         menuBarPreference([:]) && menuBarPreference(["menuBarVisible":true]) &&
-        !menuBarPreference(["menuBarVisible":false])
+        !menuBarPreference(["menuBarVisible":false]) &&
+        statusItemVisible(preference:false,sharing:true) &&
+        !statusItemVisible(preference:false,sharing:false) &&
+        statusItemVisible(preference:true,sharing:false)
     }
     @objc func showWindow() {
         let wasVisible=window.isVisible
-        NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        NSApp.setActivationPolicy(.accessory); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         if !wasVisible && currentPage=="settings" {refreshAIModels()}
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool {false}
@@ -1072,6 +1085,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func tick() {
         defer {
+            refreshStatusItemVisibility()
             if window?.isVisible == true {
                 refreshDashboard()
                 if currentPage=="settings" && Date().timeIntervalSince(modelRefreshAt)>120 {refreshAIModels()}
