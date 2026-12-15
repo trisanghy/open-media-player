@@ -2,6 +2,7 @@
 import base64, contextlib, json, mimetypes, queue, re, threading, time, urllib.request, urllib.error
 from pathlib import PurePath
 import chatgpt_session as session
+import gemini_session as gemini
 
 class ChatError(Exception):pass
 
@@ -199,6 +200,10 @@ class AIChat:
         return self.alive() and settings.get('remote') is True and settings.get('owner')==uid and settings.get('token')==self.token
     def current(self):
         raw=self.read(self.root/'ai-chat.json')
+        if raw.get('provider')=='gemini_cli':
+            model=raw.get('gemini_model')
+            if isinstance(model,str) and gemini.MODEL.fullmatch(model):return ('gemini','local-cli',model)
+            return None
         client=session.identity(self.root)
         model=raw.get('openai_model')
         if raw.get('provider')=='chatgpt' and client and isinstance(model,str) and re.fullmatch(r'[A-Za-z0-9._-]{1,100}',model):return ('openai',client,model)
@@ -216,7 +221,7 @@ class AIChat:
         if not self.owner_allowed(uid):return
         cfg=self.current()
         if cfg is None:
-            self.reply(uid,'AI chưa bật. Mở ASO2 → Cài đặt → Chat AI, đăng nhập ChatGPT và chọn model.');return
+            self.reply(uid,'AI chưa bật. Mở ASO2 → Cài đặt → Chat AI, đăng nhập và chọn model.');return
         if self.updating():
             self.reply(uid,'ASO2 đang cập nhật, chưa gửi tin nhắn tới AI.');return
         if len(docs)>MAX_AI_FILES:
@@ -247,10 +252,14 @@ class AIChat:
                         item=fetch_attachment(self.opener,self.api,self.token,doc,cfg[0],remaining,allowed)
                         remaining-=len(item[2]);attachments.append(item)
                     if not allowed():continue
-                    try:access=session.access(self.root,cfg[1])
-                    except session.SessionError as ex:raise ChatError(str(ex)) from None
-                    if not allowed():continue
-                    result=ask(self.opener,('openai',access,cfg[2]),history,text,attachments,plan=True)
+                    if cfg[0]=='gemini':
+                        try:result=gemini.ask(cfg[2],history,text,attachments)
+                        except gemini.GeminiError as ex:raise ChatError(str(ex)) from None
+                    else:
+                        try:access=session.access(self.root,cfg[1])
+                        except session.SessionError as ex:raise ChatError(str(ex)) from None
+                        if not allowed():continue
+                        result=ask(self.opener,('openai',access,cfg[2]),history,text,attachments,plan=True)
                 except ChatError as e:
                     if self.ready(uid,cfg):self.reply(uid,str(e))
                     continue
@@ -325,6 +334,7 @@ def selftest():
         except ChatError:pass
         else:raise AssertionError('limit')
     session.selftest()
+    gemini.selftest()
     payload=json.loads(build_request(cfg,[],'Hello',plan=True).data)
     assert payload['stream'] is True and payload['store'] is False and 'max_output_tokens' not in payload
     assert read_plan_stream(io.BytesIO(b'data: {"type":"response.output_text.delta","delta":"Hi"}\n\ndata: {"type":"response.completed"}\n'))=='Hi'

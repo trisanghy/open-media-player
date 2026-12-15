@@ -222,9 +222,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var sessionTask:Process?
     private func loadAISettings() {
         let d=read(root.appendingPathComponent("ai-chat.json"))
-        fill(aiProvider,[("Tắt","off"),("ChatGPT · gói đăng nhập","chatgpt")],selected:d["provider"] as? String == "chatgpt" ? "chatgpt":"off")
+        let saved=d["provider"] as? String ?? "off"
+        fill(aiProvider,[("Tắt","off"),("ChatGPT · gói đăng nhập","chatgpt"),("Gemini · Antigravity","gemini_cli")],selected:["chatgpt","gemini_cli"].contains(saved) ? saved:"off")
+        setModelChoices(geminiModel,ids:[],saved:"")
         setModelChoices(openAIModel,ids:[],saved:"")
-        aiStatus.stringValue="Đăng nhập ChatGPT để dùng hạn mức gói hiện tại."
+        aiStatus.stringValue="Đăng nhập tài khoản để dùng hạn mức gói hiện tại."
     }
     private func sessionCommand(_ action:String,done:@escaping ([String:Any])->Void) {
         guard sessionTask==nil,let exe=Bundle.main.resourceURL?.appendingPathComponent("engine/RTMPEngine") else {return}
@@ -247,8 +249,51 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             else {self.aiStatus.stringValue=result["message"] as? String ?? "Đăng nhập chưa thành công."}
         }
     }
+    private var geminiTask:Process?
+    @objc private func openGeminiSetup() {
+        let path=fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy")
+        let alert=NSAlert()
+        alert.messageText="Kết nối Gemini qua Antigravity"
+        if fm.isExecutableFile(atPath:path.path) {
+            alert.informativeText="Mở Terminal trên Mac và chạy ~/.local/bin/agy login để đăng nhập Google. Sau đó quay lại ASO2, tải danh sách model. Không nhập API key."
+            alert.addButton(withTitle:"Mở Terminal")
+            alert.addButton(withTitle:"Đóng")
+            if alert.runModal()==.alertFirstButtonReturn {
+                NSWorkspace.shared.openApplication(at:URL(fileURLWithPath:"/System/Applications/Utilities/Terminal.app"),configuration:NSWorkspace.OpenConfiguration()){_,_ in}
+            }
+        } else {
+            alert.informativeText="Cần cài Antigravity CLI chính thức của Google. Sau khi cài, chạy ~/.local/bin/agy login và tải danh sách model."
+            alert.addButton(withTitle:"Trang cài đặt Google")
+            alert.addButton(withTitle:"Đóng")
+            if alert.runModal()==.alertFirstButtonReturn,let url=URL(string:"https://antigravity.google/docs/getting-started/?tab=cli"){NSWorkspace.shared.open(url)}
+        }
+    }
+    private func refreshGeminiModels() {
+        guard geminiTask==nil,let exe=Bundle.main.resourceURL?.appendingPathComponent("engine/RTMPEngine") else{return}
+        let previous=selectedModel(geminiModel)
+        let p=Process(),pipe=Pipe()
+        p.executableURL=exe;p.arguments=["gemini-models"];p.standardOutput=pipe;p.standardError=FileHandle.nullDevice;p.standardInput=FileHandle.nullDevice
+        geminiListStatus.stringValue="Đang kiểm tra tài khoản Google…"
+        p.terminationHandler={ [weak self] _ in
+            let data=pipe.fileHandleForReading.readDataToEndOfFile()
+            let result=(try? JSONSerialization.jsonObject(with:data) as? [String:Any]) ?? [:]
+            DispatchQueue.main.async {
+                guard let self=self else{return}
+                self.geminiTask=nil
+                let rows=result["models"] as? [[String:Any]] ?? []
+                let ids=rows.compactMap{$0["id"] as? String}.filter{AIModelCatalog.validID($0)}
+                self.catalogIDs["gemini"]=Set(ids)
+                let old=self.read(self.root.appendingPathComponent("ai-chat.json"))
+                self.setModelChoices(self.geminiModel,ids:ids,saved:previous.isEmpty ? old["gemini_model"] as? String ?? "" : previous)
+                self.geminiListStatus.stringValue=result["ok"] as? Bool == true ? "\(ids.count) model · Antigravity" : (result["message"] as? String ?? "Chưa kết nối Gemini.")
+            }
+        }
+        do {try p.run();geminiTask=p}
+        catch {geminiListStatus.stringValue="Không kiểm tra được Antigravity."}
+    }
     @objc private func refreshAIModels() {
         modelRefreshAt=Date()
+        refreshGeminiModels()
         guard sessionTask==nil else {return}
         let previous=selectedModel(openAIModel)
         sessionCommand("models"){[weak self] result in
@@ -263,9 +308,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func saveAISettings() {
-        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off",model=selectedModel(openAIModel)
-        guard provider=="off" || catalogIDs["openai"]?.contains(model)==true else {aiStatus.stringValue="Đăng nhập và chọn model trước.";return}
-        do {try write(["provider":provider,"openai_model":model],"ai-chat.json");aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã bật ChatGPT bằng gói đăng nhập."}
+        let provider=aiProvider.selectedItem?.representedObject as? String ?? "off",model=selectedModel(openAIModel),gmodel=selectedModel(geminiModel)
+        guard provider=="off" || (provider=="chatgpt" && catalogIDs["openai"]?.contains(model)==true) || (provider=="gemini_cli" && catalogIDs["gemini"]?.contains(gmodel)==true) else {aiStatus.stringValue="Đăng nhập và chọn model trước.";return}
+        let old=read(root.appendingPathComponent("ai-chat.json"))
+        do {try write(["provider":provider,"openai_model":model.isEmpty ? old["openai_model"] as? String ?? "" : model,"gemini_model":gmodel.isEmpty ? old["gemini_model"] as? String ?? "" : gmodel],"ai-chat.json");aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã lưu AI theo tài khoản."}
         catch {aiStatus.stringValue="Không lưu được cài đặt AI."}
     }
     @objc private func clearAISettings() {
@@ -588,9 +634,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 settingRow("AI đang sử dụng",aiProvider),
                 dashboardButton("Continue with ChatGPT",#selector(signInChatGPT),primary:true),
                 row("Model ChatGPT",openAIModel),openAIListStatus,
+                dashboardButton("Kết nối Google · Gemini",#selector(openGeminiSetup)),
+                row("Model Gemini",geminiModel),geminiListStatus,
                 dashboardButton("Tải danh sách model",#selector(refreshAIModels),"arrow.clockwise"),
-                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Đăng xuất",#selector(clearAISettings))],equal:true),
-                aiStatus,detail("Dùng hạn mức gói ChatGPT đủ điều kiện. Không tự chuyển sang API trả phí. Gemini chưa hỗ trợ đăng nhập tài khoản trực tiếp cho ASO2.")
+                horizontal([dashboardButton("Lưu AI",#selector(saveAISettings),primary:true),dashboardButton("Đăng xuất ChatGPT",#selector(clearAISettings))],equal:true),
+                aiStatus,detail("Dùng hạn mức gói ChatGPT đủ điều kiện. Không tự chuyển sang API trả phí. Gemini dùng Antigravity chính thức; bản thử nghiệm hỗ trợ chat và file văn bản. Không tự chuyển API trả phí.")
             ]),
             card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("ASO2 không hiện ở Dock. Mở lại từ Applications. Khi chia sẻ màn hình, thanh menu vẫn báo đang hoạt động."),dashboardButton("Thoát ASO2",#selector(quit),"power")]),
             card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
