@@ -84,3 +84,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.45: preselect optional automatic screenshots in initial setup without activating capture before local confirmation. Add a dedicated disable button that cancels pending requests and persists OFF; disabling screen sharing or remote control also disables automatic screenshots. Preserve explicit OFF across updates. Existing authorization/visibility checks unchanged.
 
 1.0.46: Telegram Launcher 1.2.7 adds automatic screenshot status and persistent OFF controls to Settings. Local confirmation and delay editing remain in the desktop app. Owner-only routing tests; prior Launcher 1.2.6 remains accepted by new transport.
+
+1.0.47: actual 11-button delay grid on Mac and Telegram status panel. A separate locally saved remote-delay permission allows the paired owner to change future delays only while automatic capture is already authorized; it cannot enable capture. Delay change cancels any pending capture. OFF remains persistent. Add owner-scoped callback test.

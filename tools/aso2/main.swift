@@ -137,6 +137,44 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let mediaConsent = NSSwitch()
     private let autoScreenshot=NSSwitch()
     private let autoDelay=NSPopUpButton()
+    private let autoRemoteDelay=NSSwitch()
+    private var autoDelayButtons:[NSButton]=[]
+    private func refreshAutoDelayGrid() {
+        let selected=selectedInt(autoDelay,fallback:30)
+        for b in autoDelayButtons {b.bezelColor=b.tag==selected ? accent : nil;b.state=b.tag==selected ? .on : .off}
+    }
+    private func autoDelayGrid()->NSStackView {
+        autoDelayButtons=Self.autoDelays.map {n in
+            let b=dashboardButton(n<60 ? "\(n) giây":"\(n/60) phút",#selector(selectAutoDelay(_:)))
+            b.tag=n;return b
+        }
+        let rows=stride(from:0,to:autoDelayButtons.count,by:4).map {i in
+            horizontal(Array(autoDelayButtons[i..<min(i+4,autoDelayButtons.count)]),equal:true)
+        }
+        refreshAutoDelayGrid()
+        return vertical(rows,spacing:6)
+    }
+    @objc private func selectAutoDelay(_ sender:NSButton) {
+        guard Self.autoDelays.contains(sender.tag) else{return}
+        if let item=autoDelay.itemArray.first(where:{($0.representedObject as? String)==String(sender.tag)}) {autoDelay.select(item)}
+        refreshAutoDelayGrid()
+    }
+    private func autoTelegramPanel(_ uid:Int64) {
+        let d=autoConfig(),delay=d["delay"] as? Int ?? 30
+        let enabled=autoEnabled(d) && autoScreenshot.state == .on && mediaConsent.state == .on
+        let label=delay<60 ? "\(delay) giây":"\(delay/60) phút"
+        let remoteEdit=enabled && d["remoteDelay"] as? Bool == true
+        var rows=[[[String:String]]]()
+        for i in stride(from:0,to:Self.autoDelays.count,by:4) {
+            rows.append(Self.autoDelays[i..<min(i+4,Self.autoDelays.count)].map{n in
+                ["text":(n==delay ? "✓ ":"")+(n<60 ? "\(n)s":"\(n/60) phút"),"callback_data":"a2auto:"+String(n)]
+            })
+        }
+        rows.append([["text":"Tắt ảnh tự động","callback_data":"a2auto:off"]])
+        rows.append([["text":"↻ Làm mới","callback_data":"a2auto:status"]])
+        let text="Tự gửi ảnh khi khởi động / thức dậy\nTrạng thái: "+(enabled ? "Bật":"Tắt / chưa xác nhận")+"\nThời gian chờ: "+label+(autoPending != nil ? "\nĐang chờ gửi ảnh.":"")+(remoteEdit ? "\nChọn thời gian cho lần tiếp theo.":"\nBật quyền đổi thời gian từ Telegram trong Cài đặt ASO2 trên Mac.")
+        botAPI("sendMessage",params:["chat_id":uid,"text":text,"reply_markup":["inline_keyboard":rows]]){_ in}
+    }
     private let autoScreenshotStatus=NSTextField(wrappingLabelWithString:"Tự gửi ảnh: tắt.")
     private var autoPending:(owner:Int64,kind:String,id:String,expires:Date,due:Date?)?
     private var autoCaptureUntil=Date.distantPast
@@ -164,10 +202,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         autoScreenshot.state=(d.isEmpty || autoEnabled(d)) ? .on : .off
         autoScreenshot.target=self;autoScreenshot.action=#selector(saveAutoCapture)
         autoDelay.target=self;autoDelay.action=#selector(saveAutoCapture)
+        autoRemoteDelay.state=(autoEnabled(d) && d["remoteDelay"] as? Bool == true) ? .on : .off
+        refreshAutoDelayGrid()
         autoScreenshotStatus.stringValue=autoEnabled(d) ? "Bật · một ảnh sau khởi động hoặc thức dậy." : (d.isEmpty ? "Mặc định chọn Bật · cần xác nhận quyền trên Mac trước khi tự gửi." : "Tự gửi ảnh: tắt.")
     }
     @objc private func disableAutoCapture() {
         autoScreenshot.state = .off
+        autoRemoteDelay.state = .off
         cancelAutoCapture()
         do {
             try write(["enabled":false,"delay":selectedInt(autoDelay,fallback:30)],"auto-capture.json")
@@ -189,7 +230,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         do {
-            try write(["enabled":enabled,"owner":botOwner ?? 0,"binding":autoBinding(),"delay":selectedInt(autoDelay,fallback:30),"id":UUID().uuidString],"auto-capture.json")
+            try write(["enabled":enabled,"owner":botOwner ?? 0,"binding":autoBinding(),"delay":selectedInt(autoDelay,fallback:30),"id":UUID().uuidString,"remoteDelay":autoRemoteDelay.state == .on],"auto-capture.json")
             cancelAutoCapture()
             autoScreenshotStatus.stringValue=enabled ? "Đã bật cho lần khởi động/thức dậy tiếp theo." : "Tự gửi ảnh: tắt."
         } catch {loadAutoCapture();autoScreenshotStatus.stringValue="Không lưu được tùy chọn tự gửi ảnh."}
@@ -771,7 +812,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         addPage("settings",vertical([
             heading("Cài đặt",size:27),
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
-            card("Ảnh khi khởi động / thức dậy","camera", [settingRow("Tự gửi một ảnh",autoScreenshot),settingRow("Chờ sau khi bot sẵn sàng",autoDelay),horizontal([dashboardButton("Lưu / xác nhận",#selector(saveAutoCapture),primary:true),dashboardButton("Tắt ảnh tự động",#selector(disableAutoCapture))],equal:true),autoScreenshotStatus,detail("Chỉ gửi cho chủ bot đã ghép đôi khi màn hình mở khóa. Không chụp khi đang Live.")]),
+            card("Ảnh khi khởi động / thức dậy","camera", [settingRow("Tự gửi một ảnh",autoScreenshot),detail("Thời gian chờ sau khi bot sẵn sàng"),autoDelayGrid(),settingRow("Cho phép đổi thời gian qua Telegram",autoRemoteDelay),dashboardButton("Lưu / xác nhận",#selector(saveAutoCapture),primary:true),dashboardButton("Tắt ảnh tự động",#selector(disableAutoCapture)),autoScreenshotStatus,detail("Chỉ gửi cho chủ bot đã ghép đôi khi màn hình mở khóa. Không chụp khi đang Live.")]),
             card("Chat AI","bubble.left.and.bubble.right",[
                 settingRow("AI đang sử dụng",aiProvider),
                 dashboardButton("Continue with ChatGPT",#selector(signInChatGPT),primary:true),
@@ -1604,18 +1645,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+awakeSummary()+"\n"+updateStatus.stringValue); return
         }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
-        if text == "/autocapturestatus" {
-            let d=autoConfig()
-            let delay=d["delay"] as? Int ?? 30
-            let label=delay<60 ? "\(delay) giây" : "\(delay/60) phút"
-            let enabled=autoEnabled(d) && autoScreenshot.state == .on && mediaConsent.state == .on
-            let pending=autoPending != nil ? "\nĐang chờ lần gửi ảnh." : ""
-            reply("Ảnh tự động: "+(enabled ? "Bật" : "Tắt / chưa xác nhận")+"\nThời gian chờ: "+label+pending+"\nĐể bật hoặc đổi thời gian, mở ASO2 > Cài đặt > Ảnh khi khởi động / thức dậy trên Mac.")
-            return
-        }
-        if text == "/autocaptureoff" {
-            disableAutoCapture()
-            reply(autoScreenshotStatus.stringValue)
+        if text == "/autocapturestatus" {autoTelegramPanel(uid);return}
+        if text == "/autocaptureoff" {disableAutoCapture();reply(autoScreenshotStatus.stringValue);autoTelegramPanel(uid);return}
+        if text.hasPrefix("/autocapturedelay ") {
+            guard let n=Int(text.dropFirst("/autocapturedelay ".count)),Self.autoDelays.contains(n) else{return}
+            var d=autoConfig()
+            guard autoEnabled(d),autoScreenshot.state == .on,mediaConsent.state == .on,d["remoteDelay"] as? Bool == true else {
+                reply("Chưa cho phép đổi thời gian từ Telegram. Bật tùy chọn này và Lưu trên Mac.");autoTelegramPanel(uid);return
+            }
+            d["delay"]=n;d["id"]=UUID().uuidString
+            do {
+                try write(d,"auto-capture.json");cancelAutoCapture()
+                if let item=autoDelay.itemArray.first(where:{($0.representedObject as? String)==String(n)}) {autoDelay.select(item)}
+                refreshAutoDelayGrid()
+                autoScreenshotStatus.stringValue="Đã lưu thời gian cho lần khởi động/thức dậy tiếp theo."
+                autoTelegramPanel(uid)
+            } catch {reply("Không lưu được thời gian.")}
             return
         }
         if text == "/settings" {

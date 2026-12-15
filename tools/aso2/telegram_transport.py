@@ -485,6 +485,16 @@ def menu_route(group,action,launcher):
     return 'unsupported',action
 UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
 UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
+def auto_inline_callback(u,owner):
+    q=u.get('callback_query',{})
+    if not isinstance(q,dict):return None
+    sender=q.get('from',{});chat=q.get('message',{}).get('chat',{})
+    if type(owner) is not int or sender.get('id')!=owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=owner:return None
+    data=q.get('data','')
+    if not isinstance(data,str) or not isinstance(q.get('id'),str):return None
+    m=re.fullmatch(r'a2auto:(status|off|5|10|15|30|60|120|300|600|1200|1800|3600)',data)
+    if not m:return None
+    return '/autocapture'+m[1] if m[1] in ('status','off') else '/autocapturedelay '+m[1]
 def rtmp_inline_callback(u,owner):
     q=u.get('callback_query',{})
     if not isinstance(q,dict):return None
@@ -757,6 +767,18 @@ def run(root,folder):
                             if not (update_seen or (folder/'update-pending').exists() or update_worker_running(root)):
                                 files.callback(u,owner)
                             continue
+                        if isinstance(data,str) and data.startswith('a2auto:'):
+                            settings=read(root/'settings.json')
+                            command=auto_inline_callback(u,settings.get('owner'))
+                            if command and settings.get('remote') is True and settings.get('token')==token:
+                                busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                                with contextlib.suppress(BotError):
+                                    api('answerCallbackQuery',{'callback_query_id':u['callback_query']['id'],'text':'Đang cập nhật.' if busy else 'Đã nhận yêu cầu.'})
+                                if not busy and len(list((folder/'in').glob('*.json')))<128:
+                                    uid=settings['owner']
+                                    event=normalize({'update_id':u['update_id'],'message':{'chat':{'type':'private','id':uid},'from':{'id':uid},'date':int(time.time()),'text':command}},name)
+                                    if event:write(folder/'in'/('%020d.json'%u['update_id']),event)
+                            continue
                         if isinstance(data,str) and data.startswith('a2rt:'):
                             settings=read(root/'settings.json')
                             command=rtmp_inline_callback(u,settings.get('owner'))
@@ -960,6 +982,9 @@ def selftest():
     assert menu_route('settingsmenu','launcher',d)==('launcher','/launcher')
     assert menu_route('settingsmenu','autocapturestatus',d)==('swift','/autocapturestatus')
     assert menu_route('settingsmenu','autocaptureoff',d)==('swift','/autocaptureoff')
+    q={'callback_query':{'from':{'id':8},'message':{'chat':{'type':'private','id':8}},'id':'q','data':'a2auto:3600'}}
+    assert auto_inline_callback(q,8)=='/autocapturedelay 3600' and auto_inline_callback(q,9) is None
+    q['callback_query']['data']='a2auto:0';assert auto_inline_callback(q,8) is None
     assert menu_route('main','updateaso',d)==('swift','/updateaso')
     cb['callback_query']['data']='a2:main:updateaso'
     assert update_priority(cb,8,d,'aso2bot')==0 and update_priority(cb,9,d,'aso2bot')==1
