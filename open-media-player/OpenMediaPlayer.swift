@@ -20576,7 +20576,7 @@ struct PlayerView: View {
     @OMPState private var lastCoverZIP:URL?
     @OMPState private var lastCoverPromptTXT:URL?
     @MainActor private func copyCoverRestorationCommand(){
-        let command=uiLanguage=="vi" ? "Đọc và thực hiện toàn bộ yêu cầu trong OMP-Cover-Prompt.txt cho OMP-Covers.zip. Trả lại OMP-Covers-Sharpened.zip tương thích OMP." : "Read and execute every instruction in OMP-Cover-Prompt.txt for OMP-Covers.zip. Return the OMP-compatible OMP-Covers-Sharpened.zip."
+        let command=I18n.viewTranslations(uiLanguage).text("Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.")
         NSPasteboard.general.clearContents()
         if NSPasteboard.general.setString(command,forType:.string){
             coverExchangeMessage=I18n.text("Short command copied. Paste it after attaching both files.")
@@ -20599,6 +20599,7 @@ struct PlayerView: View {
         }
         coverExchangeBusy=true;coverExchangeMessage=I18n.text("Exporting cover artwork…")
         let prompt=OMPCoverExchange.prompt(vietnamese:uiLanguage=="vi")
+        let command=I18n.viewTranslations(uiLanguage).text("Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.")
         Task { @MainActor in
             defer{coverExchangeBusy=false}
             do{
@@ -20611,10 +20612,15 @@ struct PlayerView: View {
                     let promptURL=url.deletingLastPathComponent().appendingPathComponent("OMP-Cover-Prompt.txt")
                     try prompt.write(to:promptURL,atomically:true,encoding:.utf8)
                     lastCoverPromptTXT=promptURL
-                    let files:[NSURL]=[url as NSURL,promptURL as NSURL]
+                    let items:[NSPasteboardItem]=[url,promptURL].enumerated().map{index,file in
+                        let item=NSPasteboardItem()
+                        item.setString(file.absoluteString,forType:.fileURL)
+                        if index==0{item.setString(command,forType:.string)}
+                        return item
+                    }
                     NSPasteboard.general.clearContents()
-                    if NSPasteboard.general.writeObjects(files){
-                        coverExchangeMessage+="\n"+I18n.text("ZIP and TXT copied. Paste both files first, then copy the short command. If either file is missing, attach both from Finder.")
+                    if NSPasteboard.general.writeObjects(items){
+                        coverExchangeMessage+="\n"+I18n.text("ZIP, TXT and AI command copied. Paste into chat. If the chat accepts only files, use Copy short AI command; attach missing files from Finder.")
                     }else{coverExchangeMessage+="\n"+I18n.text("Could not copy cover package.")}
                 }
             }catch{coverExchangeMessage=error.localizedDescription}
@@ -20682,7 +20688,7 @@ struct PlayerView: View {
             Divider()
             VStack(alignment:.leading,spacing:10){
                 Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
-                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + prompt TXT"),systemImage:"doc.on.doc")}
+                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + prompt TXT + AI command"),systemImage:"doc.on.doc")}
                 Button{copyCoverRestorationCommand()}label:{Label(strings.text("Copy short AI command"),systemImage:"text.badge.plus")}
                 Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
                 Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}

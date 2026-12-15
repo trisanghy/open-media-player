@@ -755,7 +755,10 @@
       "Install DMG": "Install DMG",
       "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.": "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.",
       "Downloading and verifying DMG…": "Downloading and verifying DMG…",
-      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater."
+      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.",
+      "Copy cover ZIP + prompt TXT + AI command": "Copy cover ZIP + prompt TXT + AI command",
+      "ZIP, TXT and AI command copied. Paste into chat. If the chat accepts only files, use Copy short AI command; attach missing files from Finder.": "ZIP, TXT and AI command copied. Paste into chat. If the chat accepts only files, use Copy short AI command; attach missing files from Finder."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1487,7 +1490,10 @@
       "Install DMG": "Cài đặt DMG",
       "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.": "Chỉ cài DMG đã xác minh, không build lại. Kiểm tra danh tính chữ ký hiện tại trước khi thay thế.",
       "Downloading and verifying DMG…": "Đang tải và xác minh DMG…",
-      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "App tự thoát sau khi xác minh và tự mở lại. Stable có thể cũ hơn và chưa có bộ cập nhật này."
+      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "App tự thoát sau khi xác minh và tự mở lại. Stable có thể cũ hơn và chưa có bộ cập nhật này.",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "Đọc kỹ và thực hiện toàn bộ yêu cầu trong OMP-Cover-Prompt.txt để phục hồi, làm nét tất cả ảnh bìa trong OMP-Covers.zip. Giữ nguyên tên tệp và mã định danh. Trả lại OMP-Covers-Sharpened.zip hoàn chỉnh để nhập trực tiếp vào OMP.",
+      "Copy cover ZIP + prompt TXT + AI command": "Sao chép ZIP ảnh bìa + TXT + lệnh AI",
+      "ZIP, TXT and AI command copied. Paste into chat. If the chat accepts only files, use Copy short AI command; attach missing files from Finder.": "Đã sao chép ZIP, TXT và lệnh AI. Dán vào ô chat. Nếu chat chỉ nhận tệp, dùng nút Sao chép lệnh AI ngắn; đính kèm tệp còn thiếu từ Finder."
     },
     "es": {
       "Ready": "Listo",
@@ -1707,7 +1713,8 @@
       "Gesture mousePlay": "Clic para reproducir o pausar",
       "Gesture mousePlay detail": "Haz un clic en el vídeo o IPTV para reproducir o pausar. Arrastrar desplaza la imagen; sin zoom inteligente.",
       "Combine quick controls into one button": "Combinar los controles rápidos en un botón",
-      "Click once to play or pause, twice for next, or three times for previous.": "Un clic: reproducir o pausar; dos: siguiente; tres: anterior."
+      "Click once to play or pause, twice for next, or three times for previous.": "Un clic: reproducir o pausar; dos: siguiente; tres: anterior.",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "Lee y ejecuta todas las instrucciones de OMP-Cover-Prompt.txt para restaurar y mejorar la nitidez de todas las portadas de OMP-Covers.zip. Conserva los nombres y los identificadores. Devuelve OMP-Covers-Sharpened.zip completo para importarlo directamente en OMP."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -1975,7 +1982,8 @@
       "Gesture mousePlay": "单击播放或暂停",
       "Gesture mousePlay detail": "单击视频或 IPTV 画面可播放或暂停。拖动用于平移，不支持智能缩放。",
       "Combine quick controls into one button": "将快捷控制合并为一个按钮",
-      "Click once to play or pause, twice for next, or three times for previous.": "单击播放或暂停，双击下一项，三击上一项。"
+      "Click once to play or pause, twice for next, or three times for previous.": "单击播放或暂停，双击下一项，三击上一项。",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "阅读并执行 OMP-Cover-Prompt.txt 中的所有要求，修复并锐化 OMP-Covers.zip 中的所有封面。保留文件名和标识符。返回完整的 OMP-Covers-Sharpened.zip，以便直接导入 OMP。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -2326,7 +2334,8 @@
       "Gesture mousePlay": "クリックで再生・一時停止",
       "Gesture mousePlay detail": "動画やIPTV画面を1回クリックすると再生・一時停止します。ドラッグは移動専用で、スマートズームはありません。",
       "Combine quick controls into one button": "クイック操作を1つのボタンにまとめる",
-      "Click once to play or pause, twice for next, or three times for previous.": "1回で再生・一時停止、2回で次へ、3回で前へ。"
+      "Click once to play or pause, twice for next, or three times for previous.": "1回で再生・一時停止、2回で次へ、3回で前へ。",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "OMP-Cover-Prompt.txt のすべての指示に従い、OMP-Covers.zip 内の全カバー画像を復元・鮮明化してください。ファイル名と ID を保持し、OMP に直接取り込める完全な OMP-Covers-Sharpened.zip を返してください。"
     },
     "ko": {
       "Ready to play": "재생 준비 완료",
@@ -2533,7 +2542,8 @@
       "Gesture mousePlay": "클릭하여 재생 또는 일시 정지",
       "Gesture mousePlay detail": "동영상 또는 IPTV 화면을 한 번 클릭해 재생하거나 일시 정지합니다. 드래그는 이동이며 스마트 줌은 지원하지 않습니다.",
       "Combine quick controls into one button": "빠른 제어 버튼을 하나로 합치기",
-      "Click once to play or pause, twice for next, or three times for previous.": "한 번: 재생/일시 정지, 두 번: 다음, 세 번: 이전."
+      "Click once to play or pause, twice for next, or three times for previous.": "한 번: 재생/일시 정지, 두 번: 다음, 세 번: 이전.",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "OMP-Cover-Prompt.txt의 모든 지침에 따라 OMP-Covers.zip의 모든 표지를 복원하고 선명하게 처리하세요. 파일 이름과 ID를 유지하고 OMP에 바로 가져올 수 있는 완전한 OMP-Covers-Sharpened.zip을 반환하세요."
     },
     "ru": {
       "Ready to play": "Готово к воспроизведению",
@@ -2740,7 +2750,8 @@
       "Gesture mousePlay": "Щелчок для воспроизведения или паузы",
       "Gesture mousePlay detail": "Один щелчок по видео или IPTV переключает воспроизведение. Перетаскивание перемещает изображение; умного зума нет.",
       "Combine quick controls into one button": "Объединить быстрые кнопки в одну",
-      "Click once to play or pause, twice for next, or three times for previous.": "Одно нажатие: воспроизведение/пауза, два: далее, три: назад."
+      "Click once to play or pause, twice for next, or three times for previous.": "Одно нажатие: воспроизведение/пауза, два: далее, три: назад.",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "Выполните все инструкции из OMP-Cover-Prompt.txt для восстановления и повышения чёткости всех обложек в OMP-Covers.zip. Сохраните имена файлов и идентификаторы. Верните полный OMP-Covers-Sharpened.zip для прямого импорта в OMP."
     },
     "fr": {
       "Ready to play": "Prêt à lire",
@@ -2947,7 +2958,8 @@
       "Gesture mousePlay": "Clic pour lire ou mettre en pause",
       "Gesture mousePlay detail": "Cliquez une fois sur la vidéo ou IPTV pour lire ou mettre en pause. Le glissement déplace l’image ; pas de zoom intelligent.",
       "Combine quick controls into one button": "Regrouper les commandes rapides en un bouton",
-      "Click once to play or pause, twice for next, or three times for previous.": "Un clic : lecture/pause ; deux : suivant ; trois : précédent."
+      "Click once to play or pause, twice for next, or three times for previous.": "Un clic : lecture/pause ; deux : suivant ; trois : précédent.",
+      "Read and execute all instructions in OMP-Cover-Prompt.txt to restore and sharpen every cover in OMP-Covers.zip. Preserve filenames and IDs. Return the complete OMP-Covers-Sharpened.zip for direct import into OMP.": "Suivez toutes les instructions de OMP-Cover-Prompt.txt pour restaurer et améliorer la netteté de toutes les pochettes de OMP-Covers.zip. Conservez les noms de fichiers et les identifiants. Renvoyez OMP-Covers-Sharpened.zip complet pour un import direct dans OMP."
     }
   },
   "preview": [
