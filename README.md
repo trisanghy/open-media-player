@@ -1,12 +1,3 @@
-# ASO2 1.0.1 — macOS độc lập
+# ASO2 Launcher 1.0.0
 
-Tách Telegram transport và RTMPS ra khỏi ASO. Không chạy OMP, Chrome, Codex, AI hay bộ benchmark. Giao diện AppKit từ Open RTMP standalone (4edc9d4e26cf296acdadfedeef043e44dc841604), Telegram API/RTMP parser và RTMP worker/codec từ ASO Telegram module 1.0.36 (65c18e4ebb2ba6c000e9be529d7b32be7b331cd1). Không sao chép token hoặc cấu hình ASO.
-
-- Bundle ID: com.trisanghy.aso2; dữ liệu: ~/Library/Application Support/ASO2; token và key lưu cục bộ 0600.
-- Bot riêng, ghép đôi 6 số (5 phút), chat riêng chủ sở hữu; không dùng chung token với ASO/TA. Không tự phát khi mở app.
-- RTMPS Telegram: 480/720/1080p, 15/30/60 FPS, CPU/GPU, test màu 60 giây, thời lượng 1–1440 phút, dừng, trạng thái, lỗi gần nhất, link kênh riêng.
-- /rtmp, /rtmp 5, /rtmpfps60, /rtmptest, /rtmpoff, /rtmpstatus, /rtmpdiag, /rtmpview, /version.
-- Bản đầu chỉ mang Telegram transport và lệnh RTMP; chưa chuyển các lệnh ChatGPT, WebRTC, live ảnh, Mini App hoặc tự cập nhật qua Telegram. Không phải full clone module.
-- CI tạo ZIP/DMG riêng arm64 và x86_64, đóng gói FFmpeg, kiểm tra Telegram offline, FLV encode/decode 15/60 FPS, RTMP loopback, TLS. Cần xác minh CI và thử Screen Recording trên Mac thật trước khi coi là ổn định.
-
-License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia sẻ bí mật lên GitHub.
+Independent universal macOS launcher (13+). App bundle com.trisanghy.aso2.launcher. Separate source and download branches. Checks ASO2 and launcher versions independently. App update resolves the current ASO2 source commit and invokes its installer. Launcher update verifies its DMG checksum and bundle signature before replacing its own bundle. Keeps ASO2 data and credentials untouched. No background auto-updates; user presses a button. GitHub CI must pass before publication. Based on ASO's exact-ref installer pattern (tools/allself/install.command).

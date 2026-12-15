@@ -1,0 +1,88 @@
+name: ASO2 Launcher independent macOS
+on:
+  push:
+    branches: [tools/aso2-launcher]
+    paths: ['launcher/**', '.github/workflows/aso2-launcher.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/tools/aso2-launcher'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile universal launcher and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd launcher
+          bash -n install.command worker.sh
+          app="$RUNNER_TEMP/ASO2 Launcher.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$RUNNER_TEMP/output" "$RUNNER_TEMP/dmg"
+          for arch in arm64 x86_64;do
+            swiftc -swift-version 5 -O -target "$arch-apple-macos13.0" -framework AppKit main.swift -o "$RUNNER_TEMP/launcher-$arch"
+          done
+          lipo -create "$RUNNER_TEMP/launcher-arm64" "$RUNNER_TEMP/launcher-x86_64" -output "$app/Contents/MacOS/ASO2Launcher"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/ASO2Launcher"
+          cp worker.sh "$app/Contents/Resources/worker.sh"
+          python3 - "$app/Contents/Info.plist" <<'PY'
+          import sys,plistlib
+          with open(sys.argv[1],'wb') as f:
+              plistlib.dump(dict(CFBundleName='ASO2 Launcher',CFBundleDisplayName='ASO2 Launcher',CFBundleExecutable='ASO2Launcher',CFBundleIdentifier='com.trisanghy.aso2.launcher',CFBundlePackageType='APPL',CFBundleShortVersionString='1.0.0',CFBundleVersion='1',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
+          PY
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          ditto "$app" "$RUNNER_TEMP/dmg/ASO2 Launcher.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname "ASO2 Launcher" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-Launcher-1.0.0-universal.dmg"
+          cd "$RUNNER_TEMP/output"
+          shasum -a 256 *.dmg > SHA256SUMS
+          printf '1.0.0\n' > version.txt
+          printf '%s\n' "$GITHUB_SHA" > source-sha.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ASO2-Launcher-1.0.0
+          path: ${{ runner.temp }}/output/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: aso2-launcher-downloads
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ASO2-Launcher-1.0.0
+          path: package
+      - uses: actions/checkout@v4
+        with:
+          ref: tools/aso2-launcher-downloads
+          path: distribution
+      - name: Publish only verified launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd package && sha256sum -c SHA256SUMS)
+          v=$(cat package/version.txt)
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          dest=distribution/launcher-downloads
+          if [[ -f "$dest/version.txt" ]];then
+            old=$(cat "$dest/version.txt")
+            if [[ "$(printf '%s\n' "$old" "$v"|sort -V|tail -1)" == "$old" ]];then
+              (cd "$dest" && sha256sum -c SHA256SUMS)
+              exit 0
+            fi
+          fi
+          mkdir -p "$dest"
+          find "$dest" -maxdepth 1 -type f -name '*.dmg' -delete
+          cp package/* "$dest/"
+          git -C distribution config user.name 'github-actions[bot]'
+          git -C distribution config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C distribution add launcher-downloads
+          git -C distribution commit -m "Publish ASO2 Launcher $v"
+          git -C distribution push origin HEAD:refs/heads/tools/aso2-launcher-downloads
