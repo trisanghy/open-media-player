@@ -74,3 +74,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.40: paired-owner, session-scoped inline RTMP controls below the channel link (480/720/1080p, 15/30/60 FPS, stop). Quality changes stop then restart the existing stream, retaining the original duration limit, encoder and local OS capture authorization; stale buttons cannot start a new stream. Stop/update cancels pending quality changes. Offline route and keyboard selftests; real Telegram viewer not verified.
 
 1.0.41: File browser displays 100 eligible items per page (two buttons per row), page/total counters and navigation; preserve 100-file selection and existing scoped access checks. Expand bounded action cache and add 205-file pagination regression test.
+
+1.0.42: split each 100-item file page across up to two 50-item Telegram messages to respect inline keyboard limits. Both halves refresh together when selecting files; stale second half cleared on short pages. Add message-count, button-limit and paired-edit regression coverage.

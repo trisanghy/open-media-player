@@ -3,6 +3,7 @@ import contextlib, json, os, pathlib, re, secrets, stat, tempfile, threading, ti
 from collections import deque
 MAX=20*1024*1024
 PAGE_SIZE=100
+MESSAGE_SIZE=50
 # Leave room for navigation and batch actions below the 100 entry buttons.
 FAVORITES=('Downloads','Desktop','Documents','Pictures','Movies','Music')
 DIR=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
@@ -53,7 +54,7 @@ def document_message(u,owner,name):
 class SharedFiles:
     def __init__(self,root,folder,token,api,opener,read,write,alive,home=None):
         self.root=root;self.folder=folder;self.token=token;self.api=api;self.opener=opener;self.read=read;self.write=write;self.alive=alive
-        self.home=pathlib.Path(home or pathlib.Path.home()).resolve();self.actions={};self.thread=None;self.queue=deque();self.selected_files=set();self.selection_root=None;self.batch_lock=threading.Lock();self.last_enqueue=0;self.cancel_generation=0
+        self.home=pathlib.Path(home or pathlib.Path.home()).resolve();self.actions={};self.thread=None;self.queue=deque();self.selected_files=set();self.selection_root=None;self.batch_lock=threading.Lock();self.last_enqueue=0;self.cancel_generation=0;self.views={}
     def incoming(self,uid):
         settings=self.read(self.root/'settings.json');cfg=self.read(self.root/'file-share.json')
         if not self.alive() or (self.folder/'update-pending').exists() or settings.get('remote') is not True or settings.get('owner')!=uid or settings.get('token')!=self.token or cfg.get('receive_downloads') is not True:raise ValueError('consent')
@@ -112,6 +113,29 @@ class SharedFiles:
         if len(self.actions)>=4096:self.actions.pop(next(iter(self.actions)))
         key=secrets.token_hex(12);self.actions[key]=(now+900,op,path,selection,page)
         return {'text':label[:60],'callback_data':'f2:'+key}
+    def render_listing(self,uid,payloads,mid=None):
+        # A logical page can occupy two messages; refresh both after a selection.
+        now=time.monotonic()
+        self.views={k:v for k,v in self.views.items() if v[0]>now}
+        view=self.views.get((uid,mid))
+        old=list(view[1]) if view else ([mid] if type(mid) is int else [])
+        ids=[]
+        for i,params in enumerate(payloads):
+            if not self.alive() or self.read(self.root/'settings.json').get('owner')!=uid:return
+            if i<len(old):
+                try:
+                    self.api('editMessageText',dict(params,message_id=old[i]))
+                    ids.append(old[i]);continue
+                except Exception:pass
+            result=self.api('sendMessage',params)
+            if isinstance(result,dict) and type(result.get('message_id')) is int:ids.append(result['message_id'])
+        for stale in old:
+            self.views.pop((uid,stale),None)
+            if stale not in ids:
+                with contextlib.suppress(Exception):
+                    self.api('editMessageReplyMarkup',{'chat_id':uid,'message_id':stale,'reply_markup':{'inline_keyboard':[]}})
+        if len(self.views)>512:self.views.clear()
+        for message_id in ids:self.views[(uid,message_id)]=(now+900,tuple(ids))
     def listing(self,uid,rel='',page=0,selection=None,mid=None):
         with self.directory(uid,rel,selection) as (fd,chosen):
             if self.selection_root!=chosen:self.selected_files.clear();self.selection_root=chosen
@@ -135,20 +159,23 @@ class SharedFiles:
                 path='/'.join(parts(rel)+[name])
                 if kind==0:entry_buttons.append(self.button('Thư mục: '+name,'list',path,chosen))
                 else:entry_buttons.append(self.button(('✓ ' if path in self.selected_files else '☐ ')+name,'toggle',path,chosen,page))
-            rows.extend(entry_buttons[i:i+2] for i in range(0,len(entry_buttons),2))
             nav=[]
             if page:nav.append(self.button('← Trang trước','list',rel,chosen,page-1))
             if page+1<total:nav.append(self.button('Trang sau →','list',rel,chosen,page+1))
-            if nav:rows.append(nav)
-            rows.append([self.button('Tải đã chọn ('+str(len(self.selected_files))+')','batch',rel,chosen,page),self.button('Bỏ chọn','clear',rel,chosen,page)])
-            rows.append([self.button('Làm mới','list',rel,chosen,page),self.button('Nhận file','receive',rel,chosen,page)])
-            rows.append([self.button('Tạo thư mục mới','mkdir',rel,chosen,page),self.button('Dừng chuyển file','cancel',rel,chosen,page)])
+            controls=[]
+            if nav:controls.append(nav)
+            controls.append([self.button('Tải đã chọn ('+str(len(self.selected_files))+')','batch',rel,chosen,page),self.button('Bỏ chọn','clear',rel,chosen,page)])
+            controls.append([self.button('Làm mới','list',rel,chosen,page),self.button('Nhận file','receive',rel,chosen,page)])
+            controls.append([self.button('Tạo thư mục mới','mkdir',rel,chosen,page),self.button('Dừng chuyển file','cancel',rel,chosen,page)])
             text=chosen[0]+'/'+rel+'\nTrang '+str(page+1)+'/'+str(total)+' · '+str(len(entries))+' mục · 100 mục/trang.\nTối đa 20 MB/file. Chạm để chọn nhiều file, rồi bấm Tải đã chọn.'
-            params={'chat_id':uid,'text':text,'reply_markup':{'inline_keyboard':rows}}
-            if mid is not None:
-                try:self.api('editMessageText',dict(params,message_id=mid));return
-                except Exception:pass
-            self.reply(uid,text,reply_markup=params['reply_markup'])
+            chunks=[entry_buttons[i:i+MESSAGE_SIZE] for i in range(0,len(entry_buttons),MESSAGE_SIZE)] or [[]]
+            payloads=[]
+            for i,chunk in enumerate(chunks):
+                keyboard=(rows if i==0 else [])+[chunk[j:j+2] for j in range(0,len(chunk),2)]
+                if i==len(chunks)-1:keyboard+=controls
+                label=text+('\nPhần '+str(i+1)+'/'+str(len(chunks)) if len(chunks)>1 else '')
+                payloads.append({'chat_id':uid,'text':label,'reply_markup':{'inline_keyboard':keyboard}})
+            self.render_listing(uid,payloads,mid)
     def receiving_help(self,uid):
         try:
             self.incoming(uid)
@@ -344,9 +371,12 @@ def selftest():
         assert not any('link' in b['text'] for row in buttons for b in row)
         for n in range(204):(share/('item-%03d.txt'%n)).write_text('x')
         def listing_items(page):
+            offset=len(calls)
             m.listing(8,'',page,('Documents',))
-            markup=calls[-1][1]['reply_markup']['inline_keyboard']
-            return [b for row in markup for b in row if b['text'].startswith(('☐ ','✓ '))]
+            markups=[p['reply_markup']['inline_keyboard'] for method,p in calls[offset:] if method=='sendMessage']
+            assert len(markups)==(2 if page<2 else 1)
+            assert all(sum(map(len,markup))<=100 for markup in markups)
+            return [b for markup in markups for row in markup for b in row if b['text'].startswith(('☐ ','✓ '))]
         first=listing_items(0);second=listing_items(1);third=listing_items(2)
         assert len(first)==100 and len(second)==100 and len(third)==5
         assert len({b['text'] for b in first+second+third})==205
@@ -355,6 +385,20 @@ def selftest():
         assert m.selected_files=={'a.txt'}
         assert all(len(b['callback_data'].encode())<=64 for b in first+second+third)
         m.selected_files.clear()
+        edits=[]
+        def view_api(method,params):
+            edits.append((method,params))
+            return {'message_id':len(edits)+100}
+        saved_api=m.api;m.api=view_api
+        m.listing(8,'',0,('Documents',))
+        assert len(edits)==2 and m.views[(8,101)][1]==(101,102)
+        m.selected_files.add('a.txt')
+        m.listing(8,'',0,('Documents',),102)
+        assert [p['message_id'] for method,p in edits[-2:] if method=='editMessageText']==[101,102]
+        assert any(b['text']=='✓ a.txt' for row in edits[-2][1]['reply_markup']['inline_keyboard'] for b in row)
+        m.listing(8,'',2,('Documents',),101)
+        assert edits[-1][0]=='editMessageReplyMarkup' and edits[-1][1]['message_id']==102
+        m.selected_files.clear();m.api=saved_api
         print('ASO2_FILE_PAGE_100_PASS',flush=True)
         for bad in ('../x','/etc','link','a/../b'):
             try:
