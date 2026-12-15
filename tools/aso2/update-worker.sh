@@ -41,10 +41,10 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 work=$(mktemp -d)
 repo=trisanghy/open-media-player
-ref=refs/heads/tools/aso2
+ref=refs/heads/experiment/aso2-swift-native
 sha=$(git ls-remote --exit-code "https://github.com/$repo.git" "$ref" | awk -v ref="$ref" '$2==ref{print $1}')
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 120 "https://raw.githubusercontent.com/$repo/$sha/tools/aso2/install.command" -o "$work/install.command"
+curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 15 --max-time 120 "https://raw.githubusercontent.com/$repo/$sha/tools/aso2/install-native.command" -o "$work/install.command"
 bash -n "$work/install.command"
 phase="chạy trình cài"
 bash "$work/install.command"

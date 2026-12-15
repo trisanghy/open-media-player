@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [experiment/aso2-swift-native]
-    paths: ['tools/aso2/NativeCapture.swift', 'tools/aso2/engine.py', 'tools/aso2/telegram_transport.py', 'tools/aso2/main.swift', 'tools/aso2/media.py', 'tools/aso2/shared_files.py', 'tools/aso2/update-worker.sh', '.github/workflows/aso2.yml']
+    paths: ['tools/aso2/NativeCapture.swift', 'tools/aso2/NativeTelegram.swift', 'tools/aso2/install-native.command', 'tools/aso2/engine.py', 'tools/aso2/telegram_transport.py', 'tools/aso2/main.swift', 'tools/aso2/media.py', 'tools/aso2/shared_files.py', 'tools/aso2/update-worker.sh', '.github/workflows/aso2.yml']
 permissions:
   contents: read
 jobs:
@@ -36,6 +36,7 @@ jobs:
           python -m py_compile engine.py telegram_transport.py media.py shared_files.py
           bash -n update-worker.sh
           bash -n install.command
+          bash -n install-native.command
           python engine.py telegram-selftest
           python -m PyInstaller --noconfirm --clean --onedir --name RTMPEngine --collect-data certifi engine.py
           app="$RUNNER_TEMP/ASO2.app"
@@ -45,30 +46,78 @@ jobs:
           cp "$ff" "$app/Contents/Resources/ffmpeg"
           cp update-worker.sh "$app/Contents/Resources/update-worker.sh"
           chmod 755 "$app/Contents/Resources/ffmpeg"
-          swiftc -swift-version 5 -O -target "$BUILD_ARCH-apple-macos13.0" -framework AppKit -framework CoreGraphics -framework ServiceManagement -framework IOKit -framework ScreenCaptureKit -framework AVFoundation -framework ImageIO main.swift NativeCapture.swift -o "$app/Contents/MacOS/ASO2"
+          swiftc -swift-version 5 -O -target "$BUILD_ARCH-apple-macos13.0" -framework AppKit -framework CoreGraphics -framework ServiceManagement -framework IOKit -framework ScreenCaptureKit -framework AVFoundation -framework ImageIO main.swift NativeCapture.swift NativeTelegram.swift -o "$app/Contents/MacOS/ASO2"
           python - "$app/Contents/Info.plist" <<'PY'
           import plistlib,sys
           with open(sys.argv[1],'wb') as f:
-              plistlib.dump(dict(CFBundleName='ASO2',CFBundleDisplayName='ASO2',CFBundleExecutable='ASO2',CFBundleIdentifier='com.trisanghy.aso2',CFBundlePackageType='APPL',CFBundleShortVersionString='2.0.0',CFBundleVersion='20002',LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
+              plistlib.dump(dict(CFBundleName='ASO2',CFBundleDisplayName='ASO2',CFBundleExecutable='ASO2',CFBundleIdentifier='com.trisanghy.aso2',CFBundlePackageType='APPL',CFBundleShortVersionString='2.0.1',CFBundleVersion='20003',ASO2NativePreview=True,LSMinimumSystemVersion='13.0',NSHighResolutionCapable=True,NSPrincipalClass='NSApplication'),f)
           PY
           codesign --force --deep --sign - "$app"
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/ASO2" --native-capture-selftest
+          "$app/Contents/MacOS/ASO2" --native-telegram-selftest
+          printf '{}\n' | "$app/Contents/MacOS/ASO2" --native-telegram-json | grep -q '"ok":false'
           file "$app/Contents/MacOS/ASO2" "$app/Contents/Resources/ffmpeg" "$app/Contents/Resources/engine/RTMPEngine"
           RTMP_FFMPEG="$app/Contents/Resources/ffmpeg" "$app/Contents/Resources/engine/RTMPEngine" selftest
           "$app/Contents/Resources/engine/RTMPEngine" telegram-selftest
-          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/output/ASO2-2.0.0-dev.2-$BUILD_ARCH.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/output/ASO2-2.0.1-$BUILD_ARCH.zip"
           mkdir "$RUNNER_TEMP/dmg"
           ditto "$app" "$RUNNER_TEMP/dmg/ASO2.app"
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
-          hdiutil create -volname "ASO2" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-2.0.0-dev.2-$BUILD_ARCH.dmg"
+          hdiutil create -volname "ASO2" -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/output/ASO2-2.0.1-$BUILD_ARCH.dmg"
           cd "$RUNNER_TEMP/output"
           shasum -a 256 *.zip *.dmg > SHA256SUMS
           { echo "component,bytes"; printf "app_allocated,%s\n" "$(( $(du -sk "$app" | awk '{print $1}') * 1024 ))"; for f in *.zip *.dmg; do printf "%s,%s\n" "$f" "$(stat -f %z "$f")"; done; for f in "$app/Contents/MacOS/ASO2" "$app/Contents/Resources/ffmpeg"; do printf "%s,%s\n" "$(basename "$f")" "$(stat -f %z "$f")"; done; printf "python_engine_allocated,%s\n" "$(( $(du -sk "$app/Contents/Resources/engine" | awk '{print $1}') * 1024 ))"; } | tee SIZE.csv
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ASO2-2.0.0-dev.2-${{ matrix.arch }}
+          name: ASO2-2.0.1-${{ matrix.arch }}
           path: ${{ runner.temp }}/output/
           if-no-files-found: error
           retention-days: 30
+
+  publish-preview:
+    needs: build
+    if: github.ref == 'refs/heads/experiment/aso2-swift-native'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: aso2-native-downloads
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ASO2-2.0.1-arm64
+          path: package
+      - uses: actions/checkout@v4
+        with:
+          ref: tools/aso2-native-downloads
+          path: distribution
+      - name: Publish isolated preview DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd package && sha256sum -c SHA256SUMS)
+          dest="$GITHUB_WORKSPACE/distribution/native-downloads"
+          mkdir -p "$dest"
+          version=2.0.1
+          if [[ -f "$dest/version-arm64.txt" ]]; then
+            current="$(cat "$dest/version-arm64.txt")"
+            [[ "$current" =~ ^2\.[0-9]+\.[0-9]+$ ]]
+            if [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$current" ]]; then
+              (cd "$dest" && sha256sum -c SHA256SUMS)
+              exit 0
+            fi
+          fi
+          find "$dest" -maxdepth 1 -type f -name 'ASO2-*-arm64.dmg' -delete
+          cp package/ASO2-2.0.1-arm64.dmg "$dest/"
+          cp package/SIZE.csv "$dest/"
+          (cd "$dest" && sha256sum ASO2-2.0.1-arm64.dmg > SHA256SUMS)
+          printf '%s\n' "$version" > "$dest/version-arm64.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$dest/source-sha.txt"
+          git -C distribution config user.name 'github-actions[bot]'
+          git -C distribution config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C distribution add native-downloads
+          git -C distribution commit -m "Publish ASO2 Native preview $version"
+          git -C distribution push origin HEAD:refs/heads/tools/aso2-native-downloads

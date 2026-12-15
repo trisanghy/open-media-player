@@ -931,6 +931,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             p.arguments = ["telegram",root.path,folder.path]
             var env=ProcessInfo.processInfo.environment
             if let executable=Bundle.main.executableURL {
+                env["ASO2_NATIVE_TELEGRAM"]=executable.path
                 if #available(macOS 14.0,*) {env["ASO2_NATIVE_PHOTO"]=executable.path}
                 if #available(macOS 15.0,*) {env["ASO2_NATIVE_RECORD"]=executable.path}
             }
@@ -1069,9 +1070,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let folder = botFolder { try? fm.removeItem(at:folder.appendingPathComponent("update-pending")) }
     }
     private func requestUpdate(_ uid: Int64) {
-        if (Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "").hasPrefix("2000") {
-            reportUpdate(uid,"Bản Swift thử nghiệm chưa có kênh cập nhật riêng; không chuyển nhầm về bản ổn định.");return
-        }
         guard !updateBusy else { reportUpdate(uid,"ASO2 đang cập nhật. Dùng /status để kiểm tra."); return }
         if let folder = botFolder {
             do { try Data().write(to:folder.appendingPathComponent("update-pending"),options:.atomic) }
@@ -1195,6 +1193,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 let nativeArgs=Array(CommandLine.arguments.dropFirst())
+if nativeArgs == ["--native-telegram-selftest"] {exit(NativeTelegram.selftest() ? 0 : 1)}
+if nativeArgs == ["--native-telegram-json"] {
+    Task {await NativeTelegram.run();exit(0)}
+    dispatchMain()
+}
 if let mode=nativeArgs.first,["--native-photo","--native-record","--native-capture-selftest"].contains(mode) {
     Task {
         do {try await NativeCapture.run(nativeArgs);exit(0)}

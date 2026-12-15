@@ -2,6 +2,7 @@
 Only private bot transport and RTMP command parsing; no browser or AI dispatcher."""
 import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile, contextlib, fcntl, signal, ssl, socket, errno
 import certifi
+import subprocess, threading
 from media import Media, MEDIA_COMMANDS, live_minutes
 from shared_files import SharedFiles, document_message
 os.umask(0o077)
@@ -622,6 +623,41 @@ class Transport:
         if not obj.get('ok'):raise BotError('Telegram từ chối yêu cầu')
         return obj.get('result')
 
+class NativeTransport:
+    """Temporary bridge: reuse one native URLSession process for JSON requests.
+    Do not replay an ambiguous failed request; restart on the next call."""
+    def __init__(self,token,exe):
+        if not TOKEN.fullmatch(token):raise BotError('Token không hợp lệ')
+        self.token=token;self.exe=exe;self.proc=None;self.lock=threading.Lock()
+    def api(self,method,params=None):
+        with self.lock:
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self.proc=subprocess.Popen([self.exe,'--native-telegram-json'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding='utf-8',bufsize=1)
+                self.proc.stdin.write(json.dumps({'token':self.token,'method':method,'params':params or {}},ensure_ascii=False)+'\n')
+                self.proc.stdin.flush()
+                line=self.proc.stdout.readline(2500000)
+                obj=json.loads(line)
+                if not isinstance(obj,dict):raise ValueError('response')
+            except (OSError,ValueError,AttributeError):
+                self.close()
+                raise BotError('Telegram Native: kết nối hoặc phản hồi thất bại') from None
+            if obj.get('ok') is True:return obj.get('result')
+            code=obj.get('status',0)
+            if type(code) is int and code>=300:
+                raise BotHTTP529(method,code,'Token hoặc kết nối không hợp lệ' if code in (401,404) else '')
+            raise BotError('Telegram Native: yêu cầu không thành công')
+    def close(self):
+        p=self.proc;self.proc=None
+        if p is not None:
+            with contextlib.suppress(Exception):
+                p.stdin.close()
+                if p.poll() is None:p.terminate()
+                p.wait(timeout=2)
+            if p.poll() is None:
+                with contextlib.suppress(Exception):p.kill();p.wait()
+            with contextlib.suppress(Exception):p.stdout.close()
+
 def read(p):
     try:
         if p.is_symlink() or p.stat().st_size>300000:return {}
@@ -700,7 +736,7 @@ def run(root,folder):
         stopped=True
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     def alive():return not stopped and os.getppid()==parent and folder.is_dir()
-    name='';launcher=None
+    name='';launcher=None;transport=None
     def status(s,ready=False):write(folder/'state.json',{'status':s,'username':name,'ready':ready,'launcher_version':launcher['version'] if isinstance(launcher,dict) else ''})
     try:
         lock=open(root/'telegram.lock','a')
@@ -712,7 +748,9 @@ def run(root,folder):
                 time.sleep(.2)
         if not alive():return
         token=read(root/'settings.json').get('token','')
-        api=Transport(token).api
+        native_exe=os.environ.get('ASO2_NATIVE_TELEGRAM','')
+        transport=NativeTransport(token,native_exe) if native_exe else Transport(token)
+        api=transport.api
         media=Media(root,folder,token,api,OPENER,read,write,alive)
         files=SharedFiles(root,folder,token,api,OPENER,read,write,alive)
         offset=None
@@ -857,6 +895,8 @@ def run(root,folder):
                 status(str(e));time.sleep(3)
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
+    finally:
+        if isinstance(transport,NativeTransport):transport.close()
 def selftest():
     from media import selftest as media_selftest
     media_selftest()
