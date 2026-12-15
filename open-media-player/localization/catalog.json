@@ -726,7 +726,20 @@
       "Gesture mousePlay": "Click to play or pause",
       "Gesture mousePlay detail": "Single-click the video or IPTV picture to play or pause. Dragging pans instead; Smart Zoom is not available for video or IPTV.",
       "Combine quick controls into one button": "Combine quick controls into one button",
-      "Click once to play or pause, twice for next, or three times for previous.": "Click once to play or pause, twice for next, or three times for previous."
+      "Click once to play or pause, twice for next, or three times for previous.": "Click once to play or pause, twice for next, or three times for previous.",
+      "Export all covers (ZIP)": "Export all covers (ZIP)",
+      "Copy sharpening prompt + cover ZIP": "Copy sharpening prompt + cover ZIP",
+      "Import sharpened covers": "Import sharpened covers",
+      "Keep cover filenames unchanged to import them into the correct songs.": "Keep cover filenames unchanged to import them into the correct songs.",
+      "Show exported ZIP": "Show exported ZIP",
+      "No local music in library.": "No local music in library.",
+      "Exporting cover artwork…": "Exporting cover artwork…",
+      "No cover artwork found.": "No cover artwork found.",
+      "Exported {0} covers; {1} tracks without artwork.": "Exported {0} covers; {1} tracks without artwork.",
+      "Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.": "Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.",
+      "Could not copy cover package.": "Could not copy cover package.",
+      "Importing cover artwork…": "Importing cover artwork…",
+      "Imported {0} covers; {1} skipped.": "Imported {0} covers; {1} skipped."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1429,7 +1442,20 @@
       "Gesture mousePlay": "Nhấp chuột để phát hoặc tạm dừng",
       "Gesture mousePlay detail": "Nhấp chuột trái một lần vào video hoặc IPTV để phát/tạm dừng. Giữ và kéo chuột để pan; video và IPTV không có Smart Zoom.",
       "Combine quick controls into one button": "Gộp thành một nút điều khiển",
-      "Click once to play or pause, twice for next, or three times for previous.": "Nhấn 1 lần: Phát / Tạm dừng · Nhấn 2 lần: Tiếp theo · Nhấn 3 lần: Trước đó."
+      "Click once to play or pause, twice for next, or three times for previous.": "Nhấn 1 lần: Phát / Tạm dừng · Nhấn 2 lần: Tiếp theo · Nhấn 3 lần: Trước đó.",
+      "Export all covers (ZIP)": "Xuất toàn bộ ảnh cover (ZIP)",
+      "Copy sharpening prompt + cover ZIP": "Copy prompt làm nét + ZIP ảnh cover",
+      "Import sharpened covers": "Nhập ảnh cover đã làm nét",
+      "Keep cover filenames unchanged to import them into the correct songs.": "Giữ nguyên tên tệp ảnh để nhập đúng bài hát.",
+      "Show exported ZIP": "Mở vị trí tệp ZIP",
+      "No local music in library.": "Không có nhạc cục bộ trong thư viện.",
+      "Exporting cover artwork…": "Đang xuất ảnh cover…",
+      "No cover artwork found.": "Không tìm thấy ảnh cover.",
+      "Exported {0} covers; {1} tracks without artwork.": "Đã xuất {0} ảnh cover; {1} bài chưa có ảnh.",
+      "Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.": "Đã copy prompt và ZIP. Nếu ứng dụng chat không hỗ trợ dán tệp, hãy đính kèm ZIP thủ công.",
+      "Could not copy cover package.": "Không thể copy gói ảnh cover.",
+      "Importing cover artwork…": "Đang nhập ảnh cover…",
+      "Imported {0} covers; {1} skipped.": "Đã nhập {0} ảnh cover; bỏ qua {1} ảnh."
     },
     "es": {
       "Ready": "Listo",

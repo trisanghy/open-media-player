@@ -766,8 +766,8 @@ private enum OMPSongArt {
         }
         return false
     }
-    static func saveManual(_ image:NSImage,_ id:String)throws{
-        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:0.88]) else{throw CocoaError(.fileWriteUnknown)}
+    static func saveManual(_ image:NSImage,_ id:String,quality:Double=0.88)throws{
+        guard let tiff=image.tiffRepresentation,let bitmap=NSBitmapImageRep(data:tiff),let data=bitmap.representation(using:.jpeg,properties:[.compressionFactor:quality]) else{throw CocoaError(.fileWriteUnknown)}
         let url=manualFile(id)
         try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
         try data.write(to:url,options:.atomic)
@@ -835,6 +835,159 @@ private enum OMPSongArt {
         saveQueue.sync{writeEncoded(data,to:url)}
     }
 }
+// Bulk cover exchange uses the same SHA-256 song identity as OMPSongArt.
+// Never match by artist/title, extract arbitrary ZIP paths, or rewrite audio.
+private enum OMPCoverExchange {
+    static let limit=32*1024*1024
+    static let extensions:Set<String>=["jpg","jpeg","png","webp","heic","tiff","tif"]
+    struct Result {let count:Int;let skipped:Int}
+    struct Candidate {
+        let key:String
+        let url:URL
+        let member:String?
+    }
+    static func key(_ id:String)->String{OMPSongArt.file(id).deletingPathExtension().lastPathComponent}
+    static func imageKey(_ name:String)->String?{
+        let url=URL(fileURLWithPath:name)
+        guard extensions.contains(url.pathExtension.lowercased()) else{return nil}
+        let stem=url.deletingPathExtension().lastPathComponent
+        guard stem.utf8.count==64,stem.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)}) else{return nil}
+        return stem
+    }
+    static func process(_ executable:String,_ arguments:[String],directory:URL?=nil,cap:Int=0)throws->Data{
+        let p=Process();p.executableURL=URL(fileURLWithPath:executable);p.arguments=arguments
+        p.currentDirectoryURL=directory;p.standardError=FileHandle.nullDevice
+        let pipe=Pipe()
+        p.standardOutput=cap>0 ? pipe : FileHandle.nullDevice
+        try p.run()
+        var output=Data()
+        if cap>0{
+            let reader=pipe.fileHandleForReading
+            defer{try? reader.close()}
+            while let bytes=try reader.read(upToCount:64*1024),!bytes.isEmpty{
+                if output.count>cap-bytes.count{
+                    p.terminate()
+                    // Close the read end before waiting for the child.
+                    try? reader.close();p.waitUntilExit()
+                    throw CocoaError(.fileReadTooLarge)
+                }
+                output.append(bytes)
+            }
+        }
+        p.waitUntilExit()
+        guard p.terminationStatus==0 else{throw CocoaError(.fileReadCorruptFile)}
+        return output
+    }
+    static func decoded(_ source:CGImageSource)->CGImage?{
+        guard let facts=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let w=(facts[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let h=(facts[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              w>0,h>0,w<=8192,h<=8192,w*h<=40_000_000 else{return nil}
+        return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary)
+    }
+    static func localImage(_ url:URL)->CGImage?{
+        guard let info=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey]),
+              info.isRegularFile==true,info.isSymbolicLink != true,(info.fileSize ?? limit+1)<=limit,
+              let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
+        return decoded(source)
+    }
+    static func cover(_ item:MediaEntry) async -> CGImage?{
+        if let art=OMPSongArt.loadDecoded(item.id){return art}
+        let asset=AVURLAsset(url:item.url)
+        let tags=(try? await asset.load(.commonMetadata)) ?? []
+        for tag in tags where tag.commonKey == .commonKeyArtwork{
+            if let bytes=try? await tag.load(.dataValue),bytes.count<=limit,
+               let source=CGImageSourceCreateWithData(bytes as CFData,nil),let art=decoded(source){return art}
+        }
+        for side in EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]){
+            if let art=localImage(side){return art}
+        }
+        return nil
+    }
+    static func export(_ entries:[MediaEntry],to output:URL) async throws -> Result{
+        let fm=FileManager.default
+        let work=fm.temporaryDirectory.appendingPathComponent("omp-cover-export-"+UUID().uuidString,isDirectory:true)
+        defer{try? fm.removeItem(at:work)}
+        let folder=work.appendingPathComponent("covers",isDirectory:true)
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        var names:[String]=[]
+        for item in entries{
+            try Task.checkCancellation()
+            guard let art=await cover(item) else{continue}
+            let name=key(item.id)+".jpg",file=folder.appendingPathComponent(name)
+            try autoreleasepool{
+                guard let destination=CGImageDestinationCreateWithURL(file as CFURL,UTType.jpeg.identifier as CFString,1,nil) else{throw CocoaError(.fileWriteUnknown)}
+                CGImageDestinationAddImage(destination,art,[kCGImageDestinationLossyCompressionQuality:0.98] as CFDictionary)
+                guard CGImageDestinationFinalize(destination) else{throw CocoaError(.fileWriteUnknown)}
+            }
+            names.append(name)
+        }
+        guard !names.isEmpty else{return Result(count:0,skipped:entries.count)}
+        let manifest=try JSONSerialization.data(withJSONObject:["format":"OMP-cover-exchange-v1","files":names.sorted()],options:[.prettyPrinted,.sortedKeys])
+        try manifest.write(to:work.appendingPathComponent("manifest.json"),options:.atomic)
+        let archive=work.appendingPathComponent("package.zip")
+        _=try process("/usr/bin/zip",["-q","-r",archive.path,"covers","manifest.json"],directory:work)
+        // Copy to a sibling temporary file first; never destroy an existing export on failure.
+        let sibling=output.deletingLastPathComponent().appendingPathComponent(".omp-cover-"+UUID().uuidString+".zip")
+        defer{try? fm.removeItem(at:sibling)}
+        try fm.copyItem(at:archive,to:sibling)
+        if fm.fileExists(atPath:output.path){_=try fm.replaceItemAt(output,withItemAt:sibling)}
+        else{try fm.moveItem(at:sibling,to:output)}
+        return Result(count:names.count,skipped:entries.count-names.count)
+    }
+    static func safeMember(_ member:String)->Bool{
+        let parts=member.split(separator:"/",omittingEmptySubsequences:false)
+        return !parts.isEmpty && parts.allSatisfy{part in
+            !part.isEmpty && part != "." && part != ".." &&
+            part.utf8.allSatisfy{(48...57).contains($0)||(65...90).contains($0)||(97...122).contains($0)||[45,46,95].contains($0)}
+        }
+    }
+    static func candidates(_ urls:[URL])throws->[Candidate]{
+        let fm=FileManager.default
+        var rows:[Candidate]=[]
+        func add(_ url:URL){
+            if let k=imageKey(url.lastPathComponent){rows.append(Candidate(key:k,url:url,member:nil))}
+        }
+        for url in urls{
+            if url.pathExtension.lowercased()=="zip"{
+                let data=try process("/usr/bin/unzip",["-Z1",url.path],cap:4*1024*1024)
+                guard let list=String(data:data,encoding:.utf8) else{throw CocoaError(.fileReadCorruptFile)}
+                for line in list.split(separator:"\n"){
+                    let member=String(line)
+                    guard safeMember(member),let k=imageKey(member) else{continue}
+                    rows.append(Candidate(key:k,url:url,member:member))
+                }
+            }else if (try? url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]))?.isDirectory==true{
+                guard let enumerator=fm.enumerator(at:url,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]) else{continue}
+                for case let file as URL in enumerator{
+                    let values=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+                    if values?.isSymbolicLink==true{enumerator.skipDescendants();continue}
+                    if values?.isRegularFile==true{add(file)}
+                }
+            }else{add(url)}
+        }
+        return rows
+    }
+    static func image(_ candidate:Candidate)throws->CGImage?{
+        guard let member=candidate.member else{return localImage(candidate.url)}
+        let data=try process("/usr/bin/unzip",["-p",candidate.url.path,member],cap:limit)
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
+        return decoded(source)
+    }
+    static func prompt(vietnamese:Bool)->String{
+        if vietnamese{return """
+        OPEN MEDIA PLAYER — LÀM NÉT TOÀN BỘ ẢNH BÌA
+        Mở ZIP đính kèm và xử lý tất cả ảnh trong covers/ bằng công cụ phục hồi ảnh thực sự. Tăng độ nét tự nhiên, giảm nhiễu và artefact JPEG, phục hồi chi tiết, nâng độ phân giải khi cần (ưu tiên cạnh dài 1600–2048 px). Giữ nguyên tỷ lệ, bố cục, màu sắc, khuôn mặt, logo và chữ; không vẽ lại, không đổi nội dung, không thêm watermark hoặc cắt ảnh. Không làm nét quá mức. Không ghép ảnh.
+        BẮT BUỘC giữ nguyên mã 64 ký tự trong tên từng ảnh; ưu tiên giữ nguyên cả tên .jpg. Mỗi ảnh đầu vào phải có đúng một ảnh đầu ra. Giữ thư mục covers/ và manifest.json, đóng ZIP kết quả tên OMP-Covers-Sharpened.zip để nhập trực tiếp vào OMP. Kiểm tra ảnh mở được, không thiếu, không trùng mã. Nếu công cụ không xử lý được ảnh nào, ghi rõ tên và lý do, không giả vờ đã làm. Trả file ZIP thực tế.
+        """}
+        return """
+        OPEN MEDIA PLAYER — RESTORE ALL COVER ART
+        Open the attached ZIP and process every image in covers/ with actual image restoration tools. Improve natural sharpness, reduce noise and JPEG artifacts, restore details and upscale when useful (prefer a 1600–2048 px long edge). Preserve aspect ratio, composition, colors, faces, logos and lettering. Do not redraw, change content, watermark, crop, oversharpen or combine images.
+        REQUIRED: preserve each 64-character filename ID, preferably the entire .jpg filename. Return exactly one image per input. Preserve covers/ and manifest.json, then package the results as OMP-Covers-Sharpened.zip for direct import into OMP. Verify every image opens and IDs are unique and complete. Report any unprocessed images by filename and reason; never claim work not performed. Return the actual ZIP file.
+        """
+    }
+}
+
 // Observes native wheel/trackpad input without consuming or changing events.
 private enum OMPScrollActivity {
     private static let lock=NSLock()
@@ -6388,6 +6541,11 @@ final class PlayerState: ObservableObject {
             rescan()
         }catch{status=error.localizedDescription}
     }
+    @MainActor func coverExchangeEntries()->[MediaEntry]{
+        var seen=Set<String>()
+        let all=library+items+savedPlaylists.flatMap{$0.entries}+history+savedHistory+(current.map{[$0]} ?? [])
+        return all.filter{$0.kind == .music && $0.url.isFileURL && seen.insert($0.id).inserted}
+    }
     func artworkRevision(_ id:String)->Int{artRevisions[id] ?? 0}
     @MainActor private func rememberArtwork(_ image:NSImage,_ item:MediaEntry){
         guard !OMPSongArt.hasManual(item.id) else{return}
@@ -6396,8 +6554,8 @@ final class PlayerState: ObservableObject {
         bumpArtworkRevision(item.id,notifyPlayer:current?.id==item.id || photoMusic?.id==item.id)
         if current?.id==item.id{if cover !== image{cover=image};musicArtworkPending=false}
     }
-    @MainActor func setManualArtwork(_ image:NSImage,_ item:MediaEntry)throws{
-        try OMPSongArt.saveManual(image,item.id)
+    @MainActor func setManualArtwork(_ image:NSImage,_ item:MediaEntry,quality:Double=0.88)throws{
+        try OMPSongArt.saveManual(image,item.id,quality:quality)
         OMPMediaThumbnail.rememberSongArtwork(image,id:item.id)
         bumpArtworkRevision(item.id)
         if var info=warmMusicInfo[item.id]{info.cover=image;cacheWarmMusic(info,id:item.id)}
@@ -20247,6 +20405,78 @@ struct PlayerView: View {
             }.textFieldStyle(.roundedBorder).padding(.top,8)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
+    @OMPState private var coverExchangeBusy=false
+    @OMPState private var coverExchangeMessage=""
+    @OMPState private var lastCoverZIP:URL?
+    @MainActor private func exportAllCovers(copyPrompt:Bool){
+        guard !coverExchangeBusy else{return}
+        let entries=state.coverExchangeEntries()
+        guard !entries.isEmpty else{coverExchangeMessage=I18n.text("No local music in library.");return}
+        let url:URL
+        if copyPrompt{
+            let folder=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/CoverExchange/"+UUID().uuidString,isDirectory:true)
+            do{try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)}
+            catch{coverExchangeMessage=error.localizedDescription;return}
+            url=folder.appendingPathComponent("OMP-Covers.zip")
+        }else{
+            let panel=NSSavePanel();panel.allowedContentTypes=[.zip];panel.nameFieldStringValue="OMP-Covers.zip";panel.canCreateDirectories=true
+            guard panel.runModal() == .OK,let selected=panel.url else{return}
+            url=selected
+        }
+        coverExchangeBusy=true;coverExchangeMessage=I18n.text("Exporting cover artwork…")
+        let prompt=OMPCoverExchange.prompt(vietnamese:uiLanguage=="vi")
+        Task { @MainActor in
+            defer{coverExchangeBusy=false}
+            do{
+                let result=try await Task.detached(priority:.utility){try await OMPCoverExchange.export(entries,to:url)}.value
+                guard result.count>0 else{coverExchangeMessage=I18n.text("No cover artwork found.");return}
+                lastCoverZIP=url
+                coverExchangeMessage=I18n.text("Exported {0} covers; {1} tracks without artwork.",String(result.count),String(result.skipped))
+                if copyPrompt{
+                    let row=NSPasteboardItem()
+                    row.setString(url.absoluteString,forType:.fileURL)
+                    row.setString(prompt,forType:.string)
+                    NSPasteboard.general.clearContents()
+                    if NSPasteboard.general.writeObjects([row]){
+                        coverExchangeMessage+="\n"+I18n.text("Prompt and ZIP copied. If your chat cannot paste files, attach the ZIP manually.")
+                    }else{coverExchangeMessage+="\n"+I18n.text("Could not copy cover package.")}
+                }
+            }catch{coverExchangeMessage=error.localizedDescription}
+        }
+    }
+    @MainActor private func importAllCovers(){
+        guard !coverExchangeBusy else{return}
+        let entries=state.coverExchangeEntries()
+        guard !entries.isEmpty else{coverExchangeMessage=I18n.text("No local music in library.");return}
+        let panel=NSOpenPanel();panel.canChooseFiles=true;panel.canChooseDirectories=true;panel.allowsMultipleSelection=true
+        panel.allowedContentTypes=[.zip,.image,.folder]
+        guard panel.runModal() == .OK else{return}
+        let urls=panel.urls
+        coverExchangeBusy=true;coverExchangeMessage=I18n.text("Importing cover artwork…")
+        let byKey=Dictionary(uniqueKeysWithValues:entries.map{(OMPCoverExchange.key($0.id),$0)})
+        Task { @MainActor in
+            defer{coverExchangeBusy=false}
+            do{
+                let candidates=try await Task.detached(priority:.utility){try OMPCoverExchange.candidates(urls)}.value
+                let groups=Dictionary(grouping:candidates,by:{$0.key})
+                var count=0,skipped=0
+                for (key,rows) in groups.sorted(by:{$0.key<$1.key}){
+                    guard rows.count==1,let row=rows.first,let item=byKey[key] else{skipped+=rows.count;continue}
+                    do{
+                        let art=try await Task.detached(priority:.utility){try OMPCoverExchange.image(row)}.value
+                        guard let art else{skipped+=1;continue}
+                        try state.setManualArtwork(NSImage(cgImage:art,size:.zero),item,quality:0.98)
+                        count+=1
+                    }catch{skipped+=1}
+                    if (count+skipped)%16==0{
+                        coverExchangeMessage=I18n.text("Imported {0} covers; {1} skipped.",String(count),String(skipped))
+                        await Task.yield()
+                    }
+                }
+                coverExchangeMessage=I18n.text("Imported {0} covers; {1} skipped.",String(count),String(skipped))
+            }catch{coverExchangeMessage=error.localizedDescription}
+        }
+    }
     @ViewBuilder private var settingsMetadataPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
         Text(strings.text("Artwork & lyrics")).font(.title2.bold())
@@ -20256,11 +20486,17 @@ struct PlayerView: View {
             Text(strings.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Divider()
             settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
-            DisclosureGroup(strings.text("Advanced providers")){
-                settingsControl("TMDB API read access token",strings:strings){SecureField("",text:$state.tmdbKey).accessibilityLabel(strings.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
-                Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
-                Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            }
+            Divider()
+            VStack(alignment:.leading,spacing:10){
+                Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
+                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy sharpening prompt + cover ZIP"),systemImage:"doc.on.doc")}
+                Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
+            }.buttonStyle(.bordered).disabled(coverExchangeBusy)
+            Text(strings.text("Keep cover filenames unchanged to import them into the correct songs.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if coverExchangeBusy{ProgressView().controlSize(.small)}
+            if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            if let lastCoverZIP{Button(strings.text("Show exported ZIP")){NSWorkspace.shared.activateFileViewerSelecting([lastCoverZIP])}.buttonStyle(.borderless)}
+            Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsGeneralPage:some View{
