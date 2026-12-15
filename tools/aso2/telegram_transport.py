@@ -10,7 +10,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.6",
+    "version": "1.2.7",
     "commands": [
         {
             "command": "menu",
@@ -339,6 +339,16 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
+                    "Ảnh tự động · trạng thái",
+                    "autocapturestatus"
+                ],
+                [
+                    "Tắt ảnh tự động",
+                    "autocaptureoff"
+                ]
+            ],
+            [
+                [
                     "Xem trạng thái",
                     "settings"
                 ]
@@ -465,7 +475,7 @@ def callback_action(u,owner,launcher):
     if action not in actions|{group,'main'} and not (group=='main' and action=='launcher'):return None
     return qid,mid,group,action
 # Single routing contract used by production callbacks and regression tests.
-SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet','apps'))
+SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet','apps','autocapturestatus','autocaptureoff'))
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
     if action=='launcher':return 'launcher','/launcher'
@@ -923,7 +933,7 @@ def selftest():
         assert send_lifecycle_notices(r,r,'test',d,ok) and not p.exists() and len(sent)==1
     print('ASO2_LIFECYCLE_NOTICE_RETRY_SCOPE_PASS',flush=True)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
-    assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==65
+    assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==67
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     for action in ('p480','p720','p1080','fps15','fps30','fps60','stop'):
@@ -948,6 +958,8 @@ def selftest():
     assert menu_route('capture','s',d)==('media','/s')
     assert menu_route('main','stoplive',d)==('swift','/stoplive')
     assert menu_route('settingsmenu','launcher',d)==('launcher','/launcher')
+    assert menu_route('settingsmenu','autocapturestatus',d)==('swift','/autocapturestatus')
+    assert menu_route('settingsmenu','autocaptureoff',d)==('swift','/autocaptureoff')
     assert menu_route('main','updateaso',d)==('swift','/updateaso')
     cb['callback_query']['data']='a2:main:updateaso'
     assert update_priority(cb,8,d,'aso2bot')==0 and update_priority(cb,9,d,'aso2bot')==1

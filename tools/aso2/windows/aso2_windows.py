@@ -13,8 +13,8 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.45-win.1"
-MAC_CHECKPOINT = "dc0f15404113c75beb83ddc24abaec8fac7afc29"
+VERSION = "1.0.46-win.1"
+MAC_CHECKPOINT = "f37cdba841fb38b4076acf41867825a49e41ab3c"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -336,13 +336,19 @@ class Bot:
         return result.get("result")
     def reply(self,uid,s):
         if not self.stop.is_set(): self.api("sendMessage",{"chat_id":uid,"text":s})
+    def auto_status(self):
+        cfg=getattr(self,"auto_config",{})
+        enabled=auto_config_valid(cfg,self.token,self.owner) if hasattr(self,"token") else False
+        delay=cfg.get("delay",30) if isinstance(cfg,dict) else 30
+        if delay not in AUTO_DELAYS:delay=30
+        return "Ảnh tự động: "+("Bật" if enabled and self.capture else "Tắt / chưa xác nhận")+"\nThời gian chờ: "+auto_delay_label(delay)+"\nBật hoặc đổi thời gian trong Cài đặt ASO2 trên Windows."
     def menu_payload(self,uid,page="home"):
         if not self.permitted(uid):return None
         sections={
             "home":("ASO2 Windows · "+VERSION,[[("Live ảnh","live"),("Chụp ảnh","s")],[("Quản lý file","file"),("Ứng dụng","apps")],[("Giữ sáng","awake"),("Cài đặt","settings")],[("Trạng thái","status")]]),
             "live":("Live ảnh · /live hoặc /live30",[[("Không giới hạn","live_start"),("30 phút","live30")],[("Dừng Live","stoplive")],[("Menu chính","home")]]),
             "awake":("Giữ màn hình sáng",[[("30 phút","awake30"),("Luôn bật","awakeon")],[("Tắt","awakeoff")],[("Menu chính","home")]]),
-            "settings":("Cài đặt trên ứng dụng Windows. AI: "+self.ai_config.get("provider","off"),[[("Menu chính","home")]]),
+            "settings":("Cài đặt trên ứng dụng Windows. AI: "+self.ai_config.get("provider","off"),[[("Ảnh tự động · trạng thái","autocapturestatus"),("Tắt ảnh tự động","autocaptureoff")],[("Menu chính","home")]]),
             "status":("ASO2 "+VERSION+"\nBot đã kết nối",[[("Menu chính","home")]])
         }
         if page not in sections:return None
@@ -364,7 +370,7 @@ class Bot:
             self.api("answerCallbackQuery",{"callback_query_id":q["id"]});self.handle_action(uid,data[5:]);return True
         if not data.startswith("wmenu:"):return False
         action=data[6:]
-        commands={"s":"/s","live_start":"/live","live30":"/live30","stoplive":"/stoplive","file":"/files","drives":"/drives","apps":"/apps","awake30":"/awake30","awakeon":"/awake","awakeoff":"/awakeoff"}
+        commands={"s":"/s","live_start":"/live","live30":"/live30","stoplive":"/stoplive","file":"/files","drives":"/drives","apps":"/apps","awake30":"/awake30","awakeon":"/awake","awakeoff":"/awakeoff","autocapturestatus":"/autocapturestatus","autocaptureoff":"/autocaptureoff"}
         if action in commands:
             self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
             self.dispatch({"from":f,"chat":c,"date":time.time(),"text":commands[action]});return True
@@ -456,6 +462,12 @@ class Bot:
             else:self.deliver_batch(uid,[doc],caption)
             return
         if self.direct_menu(uid,cmd):return
+        if cmd=="/autocapturestatus":self.reply(uid,self.auto_status());return
+        if cmd=="/autocaptureoff":
+            self.auto_generation=getattr(self,"auto_generation",0)+1
+            delay=getattr(self,"auto_config",{}).get("delay",30)
+            self.auto_config={"enabled":False,"delay":delay}
+            self.events.put(("autocaptureoff",(self,uid)));return
         if cmd in ("/status","/version","/settings"):
             self.reply(uid,f"ASO2 {VERSION}\nBot đã kết nối\nAI: {self.ai_config.get('provider','off')}\nLive ảnh: "+("đang chạy" if self.live_thread and self.live_thread.is_alive() else "tắt"));return
         if cmd=="/newchat":self.ai.reset(uid);return
@@ -687,7 +699,9 @@ class App:
         value={"enabled":False,"delay":delay if delay in AUTO_DELAYS else 30}
         self.auto_config=value
         if self.bot:self.bot.auto_config=dict(value)
-        if self.auto_config_save(value):self.status.set("Đã tắt ảnh tự động và hủy lịch đang chờ.")
+        ok=self.auto_config_save(value)
+        if ok:self.status.set("Đã tắt ảnh tự động và hủy lịch đang chờ.")
+        return ok
     def configure_auto_capture(self):
         win=tk.Toplevel(self.root);win.title("Ảnh khi khởi động / thức dậy");win.geometry("520x300")
         enabled=tk.BooleanVar(value=auto_default_selected(self.auto_config))
@@ -838,6 +852,12 @@ class App:
             except queue.Empty:break
             if k=="status" and self.bot:self.status.set(v)
             elif k=="live":self.live_state.set(v)
+            elif k=="autocaptureoff":
+                bot,uid=v
+                if self.bot is bot and bot.permitted(uid):
+                    ok=self.disable_auto()
+                    message="Đã tắt ảnh tự động và hủy lịch đang chờ." if ok else "Đã hủy lịch hiện tại nhưng chưa lưu được trạng thái tắt."
+                    threading.Thread(target=bot.reply,args=(uid,message),daemon=True).start()
             elif k=="awake":
                 bot,uid,minutes=v
                 if self.bot is bot and bot.permitted(uid):
@@ -978,6 +998,12 @@ def selftest():
         assert bot.automatic_allowed(1,4) and not bot.automatic_allowed(2,4) and not bot.automatic_allowed(1,3)
         bot.capture=False;assert not bot.automatic_allowed(1,4);bot.capture=True
     with patch(__name__+".desktop_unlocked",return_value=False):assert not bot.automatic_allowed(1,4)
+    bot.name="testbot"
+    assert "Bật" in bot.auto_status()
+    assert any(b["callback_data"]=="wmenu:autocaptureoff" for row in bot.menu_payload(1,"settings")["reply_markup"]["inline_keyboard"] for b in row)
+    bot.dispatch(msg("/autocaptureoff"))
+    assert bot.auto_config["enabled"] is False and bot.events.get_nowait()==("autocaptureoff",(bot,1))
+    assert "Tắt" in bot.auto_status()
     print("ASO2_WINDOWS_AUTO_CAPTURE_SCOPE_PASS")
     print("ASO2_WINDOWS_REGRESSION_PASS")
     print("ASO2_WINDOWS_SELFTEST_PASS")
