@@ -26,3 +26,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.15: automatic paired-owner document receipt into Downloads after local opt-in; batch transfers and multi-selection inline buttons; no caption required; retain separate shared-folder browse permission. Duplicate files get numbered suffixes.
 
 1.0.17: browse installed macOS applications and remotely open locally approved apps through paired-owner Telegram buttons. No shell commands, arbitrary paths or wake/power-on. ARM64 only.
+
+1.0.18: native IOKit display idle-sleep assertion, timed 1–1440 minutes or indefinite while ASO2 runs, local and paired-owner Telegram controls; release on expiry or exit. Does not modify lock-screen or system sleep settings.

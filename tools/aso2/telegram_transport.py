@@ -9,7 +9,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.4",
+    "version": "1.2.5",
     "commands": [
         {
             "command": "update",
@@ -42,6 +42,18 @@ DEFAULT_LAUNCHER = {
         {
             "command": "apps",
             "description": "Xem và mở ứng dụng Mac đã cho phép"
+        },
+        {
+            "command": "awake",
+            "description": "Giữ màn hình sáng liên tục"
+        },
+        {
+            "command": "awakeoff",
+            "description": "Tắt giữ màn hình sáng"
+        },
+        {
+            "command": "awakestatus",
+            "description": "Kiểm tra thời gian giữ sáng"
         },
         {
             "command": "menu",
@@ -133,6 +145,10 @@ DEFAULT_LAUNCHER = {
                 ]
             ],
             [
+                [
+                    "Giữ màn hình sáng",
+                    "awakemenu"
+                ],
                 [
                     "Cài đặt",
                     "settingsmenu"
@@ -378,12 +394,48 @@ DEFAULT_LAUNCHER = {
                     "h"
                 ]
             ]
+        ],
+        "awakemenu": [
+            [
+                [
+                    "15 phút",
+                    "awake15"
+                ],
+                [
+                    "30 phút",
+                    "awake30"
+                ],
+                [
+                    "60 phút",
+                    "awake60"
+                ]
+            ],
+            [
+                [
+                    "120 phút",
+                    "awake120"
+                ],
+                [
+                    "Luôn bật",
+                    "awake"
+                ]
+            ],
+            [
+                [
+                    "Tắt giữ sáng",
+                    "awakeoff"
+                ],
+                [
+                    "Trạng thái",
+                    "awakestatus"
+                ]
+            ]
         ]
     }
 }
 ALLOWED_COMMANDS = frozenset(c['command'] for c in DEFAULT_LAUNCHER['commands'])
 GROUP_ACTIONS = {g:frozenset(a for row in rows for _,a in row) for g,rows in DEFAULT_LAUNCHER['groups'].items()}
-TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','settingsmenu':'Cài đặt ASO2'}
+TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','settingsmenu':'Cài đặt ASO2','awakemenu':'Giữ màn hình sáng'}
 def launcher_version(v):
     if not isinstance(v,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',v):raise ValueError('launcher version')
     return tuple(map(int,v.split('.')))
@@ -449,7 +501,7 @@ def menu_route(group,action,launcher):
     if action=='launcher':return 'launcher','/launcher'
     if action=='files':return 'files','/files'
     if action in MEDIA_COMMANDS or live_minutes(action) is not None:return 'media','/'+action
-    if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None:return 'swift','/'+action
+    if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None or re.fullmatch(r'awake(?:off|status|15|30|60|120)?',action):return 'swift','/'+action
     return 'unsupported',action
 UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
 UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
@@ -763,7 +815,7 @@ def selftest():
     files_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
-    assert len(d['groups'])==5 and sum(len(row) for rows in d['groups'].values() for row in rows)==57
+    assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==65
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     tested=0
@@ -801,6 +853,10 @@ def selftest():
     assert {'update','menu','s','rtmp','rtmpoff','files','launcher'} <= {c['command'] for c in commands}
     assert menu_route('main','files',d)==('files','/files')
     assert menu_route('main','apps',d)==('swift','/apps')
+    assert menu_route('main','awakemenu',d)==('group','awakemenu')
+    for action in ('awake','awake15','awake30','awake60','awake120','awakeoff','awakestatus'):
+        assert menu_route('awakemenu',action,d)==('swift','/'+action)
+    print('ASO2_AWAKE_MENU_ROUTE_PASS',flush=True)
     cb['callback_query']['data']='a2app:p:2'
     assert app_callback(cb,8)=='/apps 2' and app_callback(cb,9) is None
     cb['callback_query']['data']='a2app:o:'+('a'*32)

@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import IOKit.pwr_mgt
 import ServiceManagement
 import Foundation
 
@@ -28,6 +29,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var appActions: [String:(URL,String,Date)] = [:]
     private let fileStatus = NSTextField(wrappingLabelWithString: "Chia sẻ file: tắt")
     private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
+    private var displayAssertion: IOPMAssertionID?
+    private var displayDeadline: TimeInterval?
     private var updateProcess: Process?
     private var pendingUpdateOwner: Int64?
     private var pendingUpdateSince = Date.distantPast
@@ -150,7 +153,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),appsStatus,NSStackView(views:[button("Chọn app được mở từ xa",#selector(chooseRemoteApps)),button("Tắt mở app từ xa",#selector(disableRemoteApps))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Chọn thư mục chia sẻ file",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),appsStatus,NSStackView(views:[button("Chọn app được mở từ xa",#selector(chooseRemoteApps)),button("Tắt mở app từ xa",#selector(disableRemoteApps))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),NSStackView(views:[button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),button("Giữ màn hình sáng",#selector(configureAwake))]),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
@@ -192,7 +195,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "ASO2"
         let menu = NSMenu()
-        for (title, action) in [("Mở ASO2",#selector(showWindow)),("Bắt đầu phát",#selector(startScreen)),("Test màu 60 giây",#selector(startTest)),("Dừng Live",#selector(stopAll)),("Cập nhật ASO2",#selector(updateFromUI)),("Mở kênh LIVE",#selector(openWatch)),("Thoát",#selector(quit))] {
+        for (title, action) in [("Mở ASO2",#selector(showWindow)),("Bắt đầu phát",#selector(startScreen)),("Test màu 60 giây",#selector(startTest)),("Dừng Live",#selector(stopAll)),("Cập nhật ASO2",#selector(updateFromUI)),("Giữ màn hình sáng",#selector(configureAwake)),("Tắt giữ sáng",#selector(disableAwake)),("Mở kênh LIVE",#selector(openWatch)),("Thoát",#selector(quit))] {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
         }
         item.menu = menu
@@ -338,6 +341,57 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         do { try write(d,"file-share.json"); refreshFileSharing() }
         catch { setStatus("Không tắt được chia sẻ file.") }
     }
+    private func awakeSummary() -> String {
+        guard displayAssertion != nil else {return "Giữ màn hình sáng: tắt."}
+        guard let deadline = displayDeadline else {return "Giữ màn hình sáng: liên tục (khi ASO2 đang chạy)."}
+        let seconds = max(0,Int(ceil(deadline-ProcessInfo.processInfo.systemUptime)))
+        return "Giữ màn hình sáng: còn \(seconds/60) phút \(seconds%60) giây."
+    }
+    @discardableResult private func releaseAwake() -> Bool {
+        guard let id=displayAssertion else {displayDeadline=nil;return true}
+        guard IOPMAssertionRelease(id)==kIOReturnSuccess else {return false}
+        displayAssertion=nil;displayDeadline=nil;return true
+    }
+    private func setAwake(_ minutes:Int?) -> String {
+        guard !updateBusy else {return "Đang cập nhật ASO2; chưa đổi chế độ giữ sáng."}
+        if let minutes=minutes, !(1...1440).contains(minutes) {return "Thời lượng hợp lệ: 1–1440 phút."}
+        if displayAssertion==nil {
+            var id:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"ASO2 – giữ màn hình sáng" as CFString,&id)
+            guard result==kIOReturnSuccess else {return "Không bật được giữ màn hình sáng (mã \(result))."}
+            displayAssertion=id
+        }
+        displayDeadline=minutes.map{ProcessInfo.processInfo.systemUptime+Double($0)*60}
+        return awakeSummary()
+    }
+    private func tickAwake() {
+        if let deadline=displayDeadline,ProcessInfo.processInfo.systemUptime>=deadline {
+            if releaseAwake() {
+                setStatus("Đã hết thời gian giữ màn hình sáng.")
+                if let owner=botOwner,remote.state == .on {
+                    botAPI("sendMessage",params:["chat_id":owner,"text":"Đã hết thời gian giữ màn hình sáng; macOS trở lại chế độ ngủ bình thường."]){_ in}
+                }
+            }
+        }
+    }
+    @objc private func disableAwake() {
+        setStatus(releaseAwake() ? awakeSummary() : "Không giải phóng được chế độ giữ sáng.")
+    }
+    @objc private func configureAwake() {
+        let alert=NSAlert()
+        alert.messageText="Giữ màn hình sáng"
+        alert.informativeText=awakeSummary()+"\nNhập số phút (1–1440), hoặc chọn Luôn bật. Không thay đổi cài đặt khóa màn hình."
+        let input=NSTextField(string:"30")
+        input.frame=NSRect(x:0,y:0,width:200,height:24)
+        alert.accessoryView=input
+        alert.addButton(withTitle:"Bật theo phút");alert.addButton(withTitle:"Luôn bật");alert.addButton(withTitle:"Tắt");alert.addButton(withTitle:"Hủy")
+        let response=alert.runModal()
+        if response == .alertFirstButtonReturn {
+            guard let n=Int(input.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)) else {setStatus("Nhập số phút hợp lệ.");return}
+            setStatus(setAwake(n))
+        } else if response == .alertSecondButtonReturn {setStatus(setAwake(nil))}
+        else if response == .alertThirdButtonReturn {disableAwake()}
+    }
     private func refreshScreenPermission() {
         let allowed = CGPreflightScreenCaptureAccess()
         if lastScreenPermission != allowed {
@@ -442,6 +496,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func tick() {
         tickBot()
         tickUpdate()
+        tickAwake()
         refreshScreenPermission()
         if stopping, let started = stopStarted, Date().timeIntervalSince(started) > 20, let p = process, p.isRunning {
             // Repeat the scoped request, never kill unrelated FFmpeg processes.
@@ -645,13 +700,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if updateBusy && !["/status","/stoplive","/liveoff","/rtmpoff"].contains(text) {
             reply("Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy."); return
         }
+        if text == "/awake" {reply(setAwake(nil));return}
+        if text == "/awakeoff" {reply(releaseAwake() ? awakeSummary() : "Không giải phóng được chế độ giữ sáng.");return}
+        if text == "/awakestatus" {reply(awakeSummary());return}
+        if text.hasPrefix("/awake") {
+            let value=String(text.dropFirst(6)).trimmingCharacters(in:.whitespacesAndNewlines)
+            guard let n=Int(value),(1...1440).contains(n) else {reply("Dùng /awake 30, /awake hoặc /awakeoff. Thời lượng 1–1440 phút.");return}
+            reply(setAwake(n));return
+        }
         if text == "/apps" {showApps(uid,page:0);return}
         if text.hasPrefix("/apps "),let p=Int(text.dropFirst(6)),(0...999).contains(p) {showApps(uid,page:p);return}
         if text.hasPrefix("/appopen ") {launchRemoteApp(uid,key:String(text.dropFirst(9)));return}
         if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
         if text == "/status" {
             let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
-            reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+updateStatus.stringValue); return
+            reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+awakeSummary()+"\n"+updateStatus.stringValue); return
         }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
         if text == "/settings" {
@@ -680,7 +743,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/files · quản lý file chia sẻ\n/apps · ứng dụng Mac\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/files · quản lý file chia sẻ\n/apps · ứng dụng Mac\n/awake · giữ sáng liên tục\n/awake 30 · giữ sáng 30 phút\n/awakeoff · tắt giữ sáng\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }
@@ -708,6 +771,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        _ = releaseAwake()
         if let p = process, p.isRunning { quitting = true; stopAll(); return .terminateLater }
         stopAll(); stopBot()
         return .terminateNow
