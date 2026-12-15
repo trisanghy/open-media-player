@@ -140,7 +140,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let autoScreenshotStatus=NSTextField(wrappingLabelWithString:"Tự gửi ảnh: tắt.")
     private var autoPending:(owner:Int64,kind:String,id:String,expires:Date,due:Date?)?
     private var autoCaptureUntil=Date.distantPast
-    private static let autoDelays=[5,10,15,30,60,120,300]
+    private static let autoDelays=[5,10,15,30,60,120,300,600,1200,1800,3600]
+    private static func autoExpiry(_ delay:Int)->TimeInterval {Double(delay+600)}
+    static func autoDelaySelftest()->Bool {autoDelays.contains(3600) && autoDelays.allSatisfy{autoExpiry($0)>Double($0)} && autoExpiry(3600)==4200}
     private func autoBinding()->String {SHA256.hash(data:Data(botToken.utf8)).map{String(format:"%02x",$0)}.joined()}
     private func autoConfig()->[String:Any] {read(root.appendingPathComponent("auto-capture.json"))}
     private func autoEnabled(_ d:[String:Any])->Bool {
@@ -159,13 +161,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func loadAutoCapture() {
         let d=autoConfig()
         fill(autoDelay,Self.autoDelays.map{($0<60 ? "\($0) giây":"\($0/60) phút",String($0))},selected:String(d["delay"] as? Int ?? 30))
-        autoScreenshot.state=autoEnabled(d) ? .on : .off
+        autoScreenshot.state=(d.isEmpty || autoEnabled(d)) ? .on : .off
         autoScreenshot.target=self;autoScreenshot.action=#selector(saveAutoCapture)
         autoDelay.target=self;autoDelay.action=#selector(saveAutoCapture)
-        autoScreenshotStatus.stringValue=autoScreenshot.state == .on ? "Bật · một ảnh sau khởi động hoặc thức dậy." : "Tự gửi ảnh: tắt."
+        autoScreenshotStatus.stringValue=autoEnabled(d) ? "Bật · một ảnh sau khởi động hoặc thức dậy." : (d.isEmpty ? "Mặc định chọn Bật · cần xác nhận quyền trên Mac trước khi tự gửi." : "Tự gửi ảnh: tắt.")
+    }
+    @objc private func disableAutoCapture() {
+        autoScreenshot.state = .off
+        cancelAutoCapture()
+        do {
+            try write(["enabled":false,"delay":selectedInt(autoDelay,fallback:30)],"auto-capture.json")
+            autoScreenshotStatus.stringValue="Đã tắt ảnh tự động và hủy lịch đang chờ."
+        } catch {autoScreenshotStatus.stringValue="Đã dừng phiên hiện tại; không lưu được trạng thái tắt. Kiểm tra cài đặt trước lần mở lại."}
     }
     @objc private func saveAutoCapture() {
         let enabled=autoScreenshot.state == .on
+        if !enabled {disableAutoCapture();return}
         if enabled {
             guard remote.state == .on,mediaConsent.state == .on,botOwner != nil,validToken(botToken) else {
                 autoScreenshot.state = .off;autoScreenshotStatus.stringValue="Ghép đôi bot và bật chia sẻ màn hình trước.";return
@@ -174,7 +185,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let alert=NSAlert();alert.messageText="Cho phép tự động gửi ảnh màn hình?"
                 alert.informativeText="Một ảnh sẽ được gửi tới chủ bot đã ghép đôi sau khi ASO2 khởi động hoặc Mac thức dậy, nếu phiên máy đang mở khóa. Có chỉ báo trên thanh menu; có thể tắt tại đây."
                 alert.addButton(withTitle:"Cho phép");alert.addButton(withTitle:"Hủy")
-                guard alert.runModal() == .alertFirstButtonReturn else{autoScreenshot.state = .off;return}
+                guard alert.runModal() == .alertFirstButtonReturn else{disableAutoCapture();return}
             }
         }
         do {
@@ -193,7 +204,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let d=autoConfig()
         guard autoEnabled(d),autoScreenshot.state == .on,mediaConsent.state == .on,let owner=botOwner,let id=d["id"] as? String else{return}
         cancelAutoCapture()
-        autoPending=(owner,kind,id,Date().addingTimeInterval(600),nil)
+        autoPending=(owner,kind,id,Date().addingTimeInterval(Self.autoExpiry(d["delay"] as? Int ?? 30)),nil)
     }
     private func tickAutoCapture(_ folder:URL,sharing:Bool) {
         let d=autoConfig(),now=Date()
@@ -760,7 +771,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         addPage("settings",vertical([
             heading("Cài đặt",size:27),
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
-            card("Ảnh khi khởi động / thức dậy","camera", [settingRow("Tự gửi một ảnh",autoScreenshot),settingRow("Chờ sau khi bot sẵn sàng",autoDelay),autoScreenshotStatus,detail("Chỉ gửi cho chủ bot đã ghép đôi khi màn hình mở khóa. Không chụp khi đang Live.")]),
+            card("Ảnh khi khởi động / thức dậy","camera", [settingRow("Tự gửi một ảnh",autoScreenshot),settingRow("Chờ sau khi bot sẵn sàng",autoDelay),horizontal([dashboardButton("Lưu / xác nhận",#selector(saveAutoCapture),primary:true),dashboardButton("Tắt ảnh tự động",#selector(disableAutoCapture))],equal:true),autoScreenshotStatus,detail("Chỉ gửi cho chủ bot đã ghép đôi khi màn hình mở khóa. Không chụp khi đang Live.")]),
             card("Chat AI","bubble.left.and.bubble.right",[
                 settingRow("AI đang sử dụng",aiProvider),
                 dashboardButton("Continue with ChatGPT",#selector(signInChatGPT),primary:true),
@@ -1165,7 +1176,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func changeMediaConsent() {
         do {
             try write(["enabled": mediaConsent.state == .on], "media-consent.json")
-            if mediaConsent.state == .off {cancelAutoCapture()}
+            if mediaConsent.state == .off {disableAutoCapture()}
             mediaStatus.stringValue = mediaConsent.state == .on ? "Chia sẻ ảnh/video: được phép khi chủ bot yêu cầu." : "Chia sẻ ảnh/video: tắt."
         } catch {
             mediaConsent.state = read(root.appendingPathComponent("media-consent.json"))["enabled"] as? Bool == true ? .on : .off
@@ -1210,7 +1221,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botToken=newToken;token.stringValue=""
             token.placeholderString=botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
             if remote.state == .on && (changed || !botActive) {startBot()}
-            if remote.state == .off {lifecycleNotices.removeAll();cancelAutoCapture();stopBot()}
+            if remote.state == .off {lifecycleNotices.removeAll();disableAutoCapture();stopBot()}
             updatePairLabel();return true
         } catch {
             hidden.state=config["hidden"] as? Bool == true ? .on : .off
@@ -1724,7 +1735,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 if CommandLine.arguments.dropFirst().first == "--app-page-selftest" {
-    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && Controller.rtmpKeyboardSelftest() && AIModelCatalog.selftest()
+    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && Controller.rtmpKeyboardSelftest() && Controller.autoDelaySelftest() && AIModelCatalog.selftest()
     if ok {print("ASO2_AI_MODEL_CATALOG_PARSE_PASS")}
     if ok {print("ASO2_MENU_BAR_PREFERENCE_PASS")}
     if ok {print("ASO2_RTMP_INLINE_CONTROLS_PASS")}

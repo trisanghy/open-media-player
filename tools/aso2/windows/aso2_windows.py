@@ -13,8 +13,8 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.43-win.1"
-MAC_CHECKPOINT = "d5c308b8d7387147dd0a180b40681c292d0740e0"
+VERSION = "1.0.45-win.1"
+MAC_CHECKPOINT = "dc0f15404113c75beb83ddc24abaec8fac7afc29"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -44,7 +44,13 @@ Gửi file không có /c hoặc /chat · Downloads
 /pair mã · ghép đôi
 RTMP, quay video, launcher độc lập và tự cập nhật chưa hỗ trợ trên Windows."""
 FOLDERS=("Downloads","Desktop","Documents","Pictures","Videos","Music")
-AUTO_DELAYS=(5,10,15,30,60,120,300)
+AUTO_DELAYS=(5,10,15,30,60,120,300,600,1200,1800,3600)
+def auto_expiry(delay):
+    return delay+600
+def auto_delay_label(delay):
+    return f"{delay} giây" if delay<60 else f"{delay//60} phút"
+def auto_default_selected(cfg):
+    return not cfg or (isinstance(cfg,dict) and cfg.get("enabled") is True)
 def auto_binding(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 def auto_config_valid(cfg,token,uid):
@@ -677,16 +683,20 @@ class App:
             self.auto_banner=None
     def disable_auto(self):
         self.cancel_auto()
-        self.auto_config={}
-        if self.bot:self.bot.auto_config={}
-        self.auto_config_save({})
+        delay=self.auto_config.get("delay",30) if isinstance(self.auto_config,dict) else 30
+        value={"enabled":False,"delay":delay if delay in AUTO_DELAYS else 30}
+        self.auto_config=value
+        if self.bot:self.bot.auto_config=dict(value)
+        if self.auto_config_save(value):self.status.set("Đã tắt ảnh tự động và hủy lịch đang chờ.")
     def configure_auto_capture(self):
         win=tk.Toplevel(self.root);win.title("Ảnh khi khởi động / thức dậy");win.geometry("520x300")
-        enabled=tk.BooleanVar(value=bool(isinstance(self.auto_config,dict) and self.auto_config.get("enabled")))
-        delay=tk.StringVar(value=str(self.auto_config.get("delay",30) if isinstance(self.auto_config,dict) else 30))
+        enabled=tk.BooleanVar(value=auto_default_selected(self.auto_config))
+        saved_delay=self.auto_config.get("delay",30) if isinstance(self.auto_config,dict) else 30
+        choices={auto_delay_label(n):n for n in AUTO_DELAYS}
+        delay=tk.StringVar(value=auto_delay_label(saved_delay if saved_delay in AUTO_DELAYS else 30))
         ttk.Checkbutton(win,text="Tự gửi một ảnh màn hình sau khi bot sẵn sàng",variable=enabled).pack(anchor="w",padx=16,pady=14)
-        ttk.Label(win,text="Thời gian chờ (giây)").pack(anchor="w",padx=16)
-        ttk.Combobox(win,state="readonly",values=tuple(map(str,AUTO_DELAYS)),textvariable=delay).pack(anchor="w",padx=16,pady=6)
+        ttk.Label(win,text="Thời gian chờ").pack(anchor="w",padx=16)
+        ttk.Combobox(win,state="readonly",values=tuple(choices),textvariable=delay).pack(anchor="w",padx=16,pady=6)
         ttk.Label(win,text="Chỉ gửi khi màn hình mở khóa, bot đã ghép đôi, không đang Live. Khi mở ASO2 lần sau, tự kết nối lại với quyền màn hình đã lưu; không khôi phục quyền file/app.",wraplength=480).pack(anchor="w",padx=16,pady=8)
         def apply():
             if not enabled.get():self.disable_auto();win.destroy();return
@@ -695,11 +705,13 @@ class App:
                 messagebox.showwarning("ASO2","Ghép đôi bot và bật chia sẻ màn hình trên máy trước.",parent=win);return
             if not auto_config_valid(self.auto_config,bot.token,bot.owner):
                 if not messagebox.askyesno("ASO2","Cho phép gửi một ảnh tự động tới chủ bot sau khởi động/thức dậy, và lưu quyền kết nối màn hình cho lần mở ASO2 sau?",parent=win):return
-            if delay.get() not in tuple(map(str,AUTO_DELAYS)):return
+            if delay.get() not in choices:return
             self.cancel_auto()
-            if self.auto_config_save({"enabled":True,"owner":bot.owner,"binding":auto_binding(bot.token),"delay":int(delay.get())}):
+            if self.auto_config_save({"enabled":True,"owner":bot.owner,"binding":auto_binding(bot.token),"delay":choices[delay.get()]}):
                 self.status.set("Đã bật ảnh tự động cho lần khởi động/thức dậy tiếp theo.");win.destroy()
-        ttk.Button(win,text="Lưu",command=apply).pack(pady=10)
+        controls=ttk.Frame(win);controls.pack(pady=10)
+        ttk.Button(controls,text="Lưu / xác nhận",command=apply).pack(side="left",padx=5)
+        ttk.Button(controls,text="Tắt ảnh tự động",command=lambda:(self.disable_auto(),win.destroy())).pack(side="left",padx=5)
     def resume_auto(self):
         if self.bot or not isinstance(self.auto_config,dict):return
         try:token=keyring.get_password("ASO2-Windows","telegram") or ""
@@ -714,7 +726,7 @@ class App:
         bot=self.bot
         if not bot or not bot.permitted(bot.owner) or not bot.capture or not auto_config_valid(bot.auto_config,bot.token,bot.owner):return
         self.cancel_auto()
-        self.auto_pending=[bot,bot.owner,bot.auto_generation,kind,time.monotonic()+600,None]
+        self.auto_pending=[bot,bot.owner,bot.auto_generation,kind,time.monotonic()+auto_expiry(bot.auto_config["delay"]),None]
     def tick_auto(self):
         current=sleep_offset()
         if resumed(self.sleep_sample,current):self.schedule_auto("wake")
@@ -743,7 +755,7 @@ class App:
             if desktop_unlocked():
                 banner=tk.Toplevel(self.root);self.auto_banner=banner
                 banner.title("ASO2 · Ảnh tự động");banner.geometry("420x130");banner.attributes("-topmost",True)
-                ttk.Label(banner,text="ASO2 sẽ gửi một ảnh màn hình sau "+str(bot.auto_config["delay"])+" giây.",wraplength=390).pack(pady=12)
+                ttk.Label(banner,text="ASO2 sẽ gửi một ảnh màn hình sau "+auto_delay_label(bot.auto_config["delay"])+".",wraplength=390).pack(pady=12)
                 ttk.Button(banner,text="Hủy lần chụp này",command=self.cancel_auto).pack()
                 banner.protocol("WM_DELETE_WINDOW",self.cancel_auto)
             return
@@ -761,7 +773,7 @@ class App:
     def connect(self):
         token=self.entry.get().strip()
         if not TOKEN.fullmatch(token): messagebox.showerror("ASO2","Token không hợp lệ"); return
-        self.disconnect()
+        self.disconnect(revoke=bool(self.bot or self.auto_config))
         try:keyring.set_password("ASO2-Windows","telegram",token)
         except Exception: messagebox.showwarning("ASO2","Không lưu được token. Chỉ dùng phiên hiện tại.")
         self.bot=Bot(token,self.events); self.bot.ai_config=dict(self.ai_config);self.sync()
@@ -782,7 +794,7 @@ class App:
             self.bot.file_allowed=self.file_allowed.get();self.bot.apps_allowed=self.apps_allowed.get();self.bot.drive_allowed=dict(self.selected_drives)
             if not self.bot.enabled or not self.bot.capture:
                 self.bot.live_stop.set()
-                if self.auto_config:self.disable_auto()
+                if isinstance(self.auto_config,dict) and self.auto_config.get("enabled") is True:self.disable_auto()
             self.bot.auto_config=dict(self.auto_config) if isinstance(self.auto_config,dict) else {}
     def stop_local_live(self):
         self.cancel_auto()
@@ -834,7 +846,7 @@ class App:
                         threading.Thread(target=bot.reply,args=(uid,"Đã áp dụng tùy chọn giữ sáng." if ok else "Windows từ chối tùy chọn giữ sáng."),daemon=True).start()
             elif k=="pair" and self.bot and self.bot.owner==v:
                 if not self.bot.enabled:
-                    self.disable_auto()
+                    if isinstance(self.auto_config,dict) and self.auto_config.get("enabled") is True:self.disable_auto()
                     for var in (self.remote,self.capture,self.receive,self.file_allowed,self.apps_allowed):var.set(False)
                     self.selected_drives={};self.drive_status.set("Chưa chọn ổ chia sẻ");self.sync()
                 self.status.set("Đã ghép đôi chủ sở hữu · bật quyền tại Trang chủ")
@@ -957,6 +969,9 @@ def selftest():
     assert not auto_config_valid(cfg,token+"x",1)
     assert not auto_config_valid(dict(cfg,enabled=False),token,1)
     assert not auto_config_valid(dict(cfg,delay=0),token,1)
+    assert all(auto_config_valid(dict(cfg,delay=n),token,1) and auto_expiry(n)>n for n in AUTO_DELAYS)
+    assert auto_expiry(3600)==4200 and auto_delay_label(3600)=="60 phút"
+    assert auto_default_selected({}) and not auto_default_selected({"enabled":False})
     assert resumed(1000,3000) and not resumed(1000,1005) and not resumed(None,5000)
     bot.token=token;bot.owner=1;bot.enabled=True;bot.capture=True;bot.connected=True;bot.auto_config=cfg;bot.auto_generation=4
     with patch(__name__+".desktop_unlocked",return_value=True):
