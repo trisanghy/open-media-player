@@ -62,3 +62,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.34 experimental Gemini conversational interface via installed unmodified Google Antigravity CLI; local account sign-in, dynamic model catalog, no API key fallback, strict deny rules for file/command/MCP/web tools, AI credits off. Text and UTF-8 attachments only (256 KiB). Requires official CLI installation and local login. No changes to remote-control permissions. Tests cover parser and settings contract; live CLI/account behavior not yet verified.
 
 1.0.35: fix two Swift compiler errors in the Gemini setup alert comparisons found in macOS ARM64 CI 49522293020; no functional or permission changes.
+
+1.0.36: separate documented standalone agy models catalog command from inference-only flags; accept bare model IDs and expose sanitized CLI failure categories. Keep login and usage checks and inference permissions unchanged. Add mocked command sequence regression test. Real account verification still required.

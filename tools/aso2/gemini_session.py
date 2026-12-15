@@ -41,7 +41,7 @@ def parse_models(text):
     result=[]
     for line in text.splitlines():
         parts=line.strip().split(None,1)
-        if len(parts)==2 and MODEL.fullmatch(parts[0]) and 'orchestrator' not in parts[0]:
+        if parts and MODEL.fullmatch(parts[0]) and 'orchestrator' not in parts[0]:
             if parts[0] not in result:result.append(parts[0])
     return result[:150]
 
@@ -51,8 +51,15 @@ def catalog():
     # Reject key/ADC mode rather than falling back to paid inference.
     usage=invoke(['usage','--json'],timeout=25)
     if usage.returncode!=0:raise GeminiError('Không xác minh được hạn mức tài khoản Antigravity. Cần CLI mới và phiên Google hợp lệ.')
-    p=invoke(['models',*flags()])
-    if p.returncode!=0:raise GeminiError('Không tải được danh sách Gemini theo tài khoản.')
+    # Standalone model catalog is read-only; session flags are for inference.
+    p=invoke(['models'])
+    if p.returncode!=0:
+        detail=(p.stderr or '').lower()
+        if any(x in detail for x in ('unauthenticated','not logged in','login required','not signed in')):
+            raise GeminiError('Gemini CLI chưa xác nhận phiên đăng nhập. Kiểm tra agy login --status.')
+        if any(x in detail for x in ('unknown command','unknown flag','unrecognized argument')):
+            raise GeminiError('CLI không hỗ trợ lệnh models. Cập nhật Antigravity CLI chính thức.')
+        raise GeminiError('Lệnh agy models thất bại (mã '+str(p.returncode)+'). Kiểm tra lệnh này trong Terminal.')
     ids=parse_models(p.stdout)
     if not ids:raise GeminiError('Không nhận được model Gemini tương thích.')
     return ids
@@ -109,4 +116,13 @@ def selftest():
     try:parse_result('{"event":"result","result":{"status":"ERROR"}}')
     except GeminiError:pass
     else:raise AssertionError('failed result')
+    assert parse_models('gemini-example\n\nother\n')==['gemini-example']
+    from unittest.mock import patch
+    calls=[]
+    def fake(args,**kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args,0,'gemini-example\n' if args==['models'] else '','')
+    with patch(__name__+'.invoke',side_effect=fake):
+        assert catalog()==['gemini-example']
+    assert calls==[['login','--status'],['usage','--json'],['models']]
     print('ASO2_GEMINI_CLI_CONTRACT_PASS',flush=True)
