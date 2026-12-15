@@ -1,94 +1,62 @@
 {
   "abi": 2,
-  "version": "1.2.5",
+  "version": "1.2.6",
   "commands": [
     {
-      "command": "update",
-      "description": "Ưu tiên cập nhật ASO2"
-    },
-    {
-      "command": "updateaso2",
-      "description": "Cập nhật toàn bộ ASO2"
-    },
-    {
-      "command": "stoplive",
-      "description": "Dừng toàn bộ Live ASO2"
+      "command": "menu",
+      "description": "Mở bảng điều khiển"
     },
     {
       "command": "live",
-      "description": "Live ảnh không giới hạn"
-    },
-    {
-      "command": "rtmp",
-      "description": "Phát RTMP không giới hạn"
+      "description": "Live ảnh màn hình"
     },
     {
       "command": "s",
-      "description": "Chụp màn hình Mac"
+      "description": "Chụp ảnh màn hình"
+    },
+    {
+      "command": "rtmp",
+      "description": "Live RTMP"
     },
     {
       "command": "files",
-      "description": "Duyệt thư mục chia sẻ trên Mac"
+      "description": "Quản lý file"
     },
     {
       "command": "apps",
-      "description": "Xem và mở ứng dụng Mac đã cho phép"
+      "description": "Mở ứng dụng Mac"
     },
     {
       "command": "awake",
-      "description": "Giữ màn hình sáng liên tục"
-    },
-    {
-      "command": "awakeoff",
-      "description": "Tắt giữ màn hình sáng"
-    },
-    {
-      "command": "awakestatus",
-      "description": "Kiểm tra thời gian giữ sáng"
-    },
-    {
-      "command": "menu",
-      "description": "Bảng điều khiển ASO"
-    },
-    {
-      "command": "status",
-      "description": "Trạng thái ASO2"
-    },
-    {
-      "command": "launcher",
-      "description": "Cập nhật menu Telegram riêng"
+      "description": "Giữ màn hình sáng"
     },
     {
       "command": "settings",
       "description": "Xem cài đặt"
     },
     {
-      "command": "liveoff",
-      "description": "Tắt Live ảnh"
-    },
-    {
-      "command": "rtmpoff",
-      "description": "Dừng phát"
+      "command": "status",
+      "description": "Trạng thái ASO2"
     },
     {
       "command": "version",
       "description": "Phiên bản ASO2"
     },
     {
-      "command": "help",
-      "description": "Hướng dẫn"
+      "command": "update",
+      "description": "Cập nhật ASO2"
+    },
+    {
+      "command": "launcher",
+      "description": "Cập nhật Launcher Telegram"
     },
     {
       "command": "start",
-      "description": "Mở ASO2"
+      "description": "Bắt đầu sử dụng ASO2"
     },
     {
-      "command": "pair",
-      "description": "Ghép đôi với Mac"
-    },
-    {
-      "command": "hide",
-      "description": "Ẩn bàn phím"
+      "command": "help",
+      "description": "Tất cả lệnh được hỗ trợ"
     }
   ],
   "groups": {
