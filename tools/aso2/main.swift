@@ -4,10 +4,18 @@ import IOKit.pwr_mgt
 import ServiceManagement
 import Foundation
 
+// A flipped document view keeps the compact dashboard anchored to the top when scrolled.
+final class DashboardDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let fm = FileManager.default
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ASO2", isDirectory: true)
     private var window: NSWindow!
+    private var advancedWindow: NSPanel?
+    private let advancedStatus = NSTextField(wrappingLabelWithString: "Sẵn sàng.")
+    private let downloadsSwitch = NSSwitch()
     private var item: NSStatusItem!
     private let server = NSTextField(string: "")
     private let key = NSSecureTextField(string: "")
@@ -24,7 +32,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
     private var lastScreenPermission: Bool?
-    private let mediaConsent = NSButton(checkboxWithTitle: "Cho phép chụp/quay và Live ảnh qua bot", target: nil, action: nil)
+    private let mediaConsent = NSSwitch()
     private let appsStatus = NSTextField(wrappingLabelWithString: "Mở app từ xa: chưa chọn ứng dụng")
     private var appActions: [String:(URL,String,Date)] = [:]
     private let fileStatus = NSTextField(wrappingLabelWithString: "Chia sẻ file: tắt")
@@ -94,6 +102,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
     private func setStatus(_ s: String) {
         status.stringValue = s
+        advancedStatus.stringValue = s
         item?.button?.title = process != nil && !stopping ? "● ASO2" : "ASO2"
     }
     private func selectedInt(_ p: NSPopUpButton, fallback: Int) -> Int { Int(p.selectedItem?.representedObject as? String ?? "") ?? fallback }
@@ -135,30 +144,185 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if hidden.state == .on { NSApp.setActivationPolicy(.accessory) }
         else { showWindow() }
     }
-    private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 1040), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
-        window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
-        let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
-        let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
-        subtitle.textColor = .secondaryLabelColor
-        for field in [server, key, watch, token] {
-            field.isEditable = true
-            field.isSelectable = true
+    // Native controls are kept alive; the advanced panel owns its fields separately.
+    private func heading(_ text:String, size:CGFloat = 17) -> NSTextField {
+        let field=label(text);field.font = .systemFont(ofSize:size,weight:.semibold)
+        return field
+    }
+    private func detail(_ text:String) -> NSTextField {
+        let field=NSTextField(wrappingLabelWithString:text)
+        field.font = .systemFont(ofSize:12);field.textColor = .secondaryLabelColor
+        return field
+    }
+    private func vertical(_ views:[NSView], spacing:CGFloat=9) -> NSStackView {
+        let stack=NSStackView(views:views);stack.orientation = .vertical
+        stack.alignment = .leading;stack.spacing=spacing
+        for view in views {view.widthAnchor.constraint(equalTo:stack.widthAnchor).isActive=true}
+        return stack
+    }
+    private func horizontal(_ views:[NSView], equal:Bool=false, spacing:CGFloat=8) -> NSStackView {
+        let stack=NSStackView(views:views);stack.orientation = .horizontal
+        stack.alignment = .centerY;stack.spacing=spacing
+        stack.distribution = equal ? .fillEqually : .fill
+        return stack
+    }
+    private func dashboardButton(_ title:String,_ action:Selector,_ symbol:String?=nil,primary:Bool=false) -> NSButton {
+        let b=button(title,action);b.bezelStyle = .rounded;b.controlSize = .large
+        b.font = .systemFont(ofSize:13,weight:.medium)
+        if let symbol=symbol,let image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil) {
+            b.image=image;b.imagePosition = .imageLeading
         }
-        server.placeholderString = "rtmps://dc…rtmp.t.me/s/"
-        watch.placeholderString = "https://t.me/c/…/… (tùy chọn)"
-        let streamSettings = NSStackView(views: [resolution, rate, duration, encoder]); streamSettings.spacing = 8
-        let controls = NSStackView(views: [button("Bắt đầu phát", #selector(startScreen)),button("Test màu 60s", #selector(startTest)),button("Dừng Live", #selector(stopAll)),button("Mở kênh LIVE", #selector(openWatch))])
-        controls.distribution = .fillEqually; controls.spacing = 6
-        let divider = NSBox(); divider.boxType = .separator
-        let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
-        privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,screenPermission,button("Kiểm tra / cấp quyền ghi màn hình",#selector(requestScreenPermission)),fileStatus,NSStackView(views:[button("Thư mục cơ bản",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))]),button("Bật nhận file vào Downloads",#selector(enableDownloads)),button("Tắt nhận file",#selector(disableDownloads)),appsStatus,NSStackView(views:[button("Chọn app được mở từ xa",#selector(chooseRemoteApps)),button("Tắt mở app từ xa",#selector(disableRemoteApps))]),button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),NSStackView(views:[button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),button("Giữ màn hình sáng",#selector(configureAwake))]),updateStatus,privacy])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView(); window.contentView = content; content.addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === fileStatus || v === appsStatus || v === screenPermission || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        if primary {b.bezelColor=NSColor.systemGreen;b.keyEquivalent="\r"}
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant:32).isActive=true
+        return b
+    }
+    private func sectionTitle(_ title:String,_ symbol:String) -> NSStackView {
+        let image=NSImageView(image:NSImage(systemSymbolName:symbol,accessibilityDescription:nil) ?? NSImage(size:NSSize(width:18,height:18)))
+        image.contentTintColor = .systemGreen
+        image.widthAnchor.constraint(equalToConstant:22).isActive=true
+        image.heightAnchor.constraint(equalToConstant:22).isActive=true
+        let text=heading(title)
+        text.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        return horizontal([image,text])
+    }
+    private func card(_ title:String,_ symbol:String,_ views:[NSView]) -> NSView {
+        let panel=NSView();panel.wantsLayer=true
+        panel.layer?.backgroundColor=NSColor(calibratedWhite:0.135,alpha:1).cgColor
+        panel.layer?.cornerRadius=12;panel.layer?.borderWidth=1
+        panel.layer?.borderColor=NSColor(calibratedWhite:0.24,alpha:1).cgColor
+        let stack=vertical([sectionTitle(title,symbol)]+views,spacing:9)
+        stack.translatesAutoresizingMaskIntoConstraints=false;panel.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo:panel.leadingAnchor,constant:15),
+            stack.trailingAnchor.constraint(equalTo:panel.trailingAnchor,constant:-15),
+            stack.topAnchor.constraint(equalTo:panel.topAnchor,constant:13),
+            stack.bottomAnchor.constraint(equalTo:panel.bottomAnchor,constant:-13)
+        ])
+        return panel
+    }
+    private func settingRow(_ title:String,_ control:NSView) -> NSStackView {
+        let text=label(title);text.font = .systemFont(ofSize:13)
+        text.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        control.setContentHuggingPriority(.defaultHigh,for:.horizontal)
+        return horizontal([text,control])
+    }
+    private func mountDashboard(_ stack:NSStackView,in target:NSWindow) {
+        let content=NSView();content.wantsLayer=true
+        content.layer?.backgroundColor=NSColor(calibratedWhite:0.085,alpha:1).cgColor
+        target.appearance=NSAppearance(named:.darkAqua)
+        target.contentView=content
+        let scroll=NSScrollView();scroll.translatesAutoresizingMaskIntoConstraints=false
+        scroll.drawsBackground=false;scroll.hasVerticalScroller=true;scroll.autohidesScrollers=true
+        let document=DashboardDocumentView()
+        document.translatesAutoresizingMaskIntoConstraints=false
+        scroll.documentView=document;content.addSubview(scroll)
+        stack.translatesAutoresizingMaskIntoConstraints=false;document.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo:content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo:content.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo:content.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo:content.bottomAnchor),
+            document.leadingAnchor.constraint(equalTo:scroll.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo:scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor),
+            stack.leadingAnchor.constraint(equalTo:document.leadingAnchor,constant:18),
+            stack.trailingAnchor.constraint(equalTo:document.trailingAnchor,constant:-18),
+            stack.topAnchor.constraint(equalTo:document.topAnchor,constant:16),
+            stack.bottomAnchor.constraint(equalTo:document.bottomAnchor,constant:-16)
+        ])
+    }
+    private func buildWindow() {
+        let visible=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1000,height:760)
+        let width=min(940,max(740,visible.width-50))
+        let height=min(690,max(480,visible.height-50))
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        window.title="ASO2 · "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?")
+        window.contentMinSize=NSSize(width:740,height:440);window.isReleasedWhenClosed=false;window.delegate=self
+        for field in [server,key,watch,token] {field.isEditable=true;field.isSelectable=true;field.controlSize = .regular}
+        server.placeholderString="rtmps://…rtmp.t.me/s/"
+        watch.placeholderString="https://t.me/c/…/… (tùy chọn)"
+        downloadsSwitch.target=self;downloadsSwitch.action=#selector(toggleDownloads)
+        status.font = .systemFont(ofSize:12);status.textColor = .secondaryLabelColor
+        botConnection.font = .systemFont(ofSize:14,weight:.medium)
+        ownerLabel.font = .systemFont(ofSize:12);ownerLabel.textColor = .secondaryLabelColor
+        ownerLabel.lineBreakMode = .byTruncatingTail
+        for field in [screenPermission,fileStatus,updateStatus,mediaStatus,appsStatus,advancedStatus] {
+            field.font = .systemFont(ofSize:12);field.textColor = .secondaryLabelColor
+        }
+        let brand=vertical([heading("ASO2",size:29),detail("Phát LIVE và điều khiển Mac qua Telegram")],spacing:3)
+        brand.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        let advanced=dashboardButton("Nâng cao",#selector(showAdvanced),"gearshape")
+        let top=horizontal([brand,advanced],spacing:14)
+
+        let inputs=vertical([row("Server URL",server),row("Stream Key",key),row("Link xem",watch)],spacing:8)
+        inputs.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        let quality=vertical([heading("Chất lượng",size:13),horizontal([resolution,rate],equal:true),horizontal([duration,encoder],equal:true)],spacing:7)
+        quality.widthAnchor.constraint(equalToConstant:250).isActive=true
+        let stream=horizontal([inputs,quality],spacing:18);stream.alignment = .top
+        let controls=horizontal([
+            dashboardButton("Bắt đầu phát",#selector(startScreen),"play.fill",primary:true),
+            dashboardButton("Dừng Live",#selector(stopAll),"stop.fill"),
+            dashboardButton("Mở kênh LIVE",#selector(openWatch),"arrow.up.right.square")
+        ],equal:true)
+        let liveCard=card("Phát LIVE","dot.radiowaves.left.and.right",[stream,controls,status])
+
+        let botCard=card("Telegram Bot","paperplane.fill",[
+            botConnection,ownerLabel,
+            dashboardButton("Mở chat bot",#selector(openBotChat),"paperplane"),
+            dashboardButton("Cài đặt bot",#selector(showAdvanced),"gearshape")
+        ])
+        let permissionCard=card("Quyền & Chia sẻ","checkmark.shield",[
+            horizontal([screenPermission,button("Kiểm tra",#selector(requestScreenPermission))]),
+            settingRow("Chụp / quay qua bot",mediaConsent),
+            settingRow("Nhận file vào Downloads",downloadsSwitch),
+            settingRow("Thư mục cơ bản",button("Chọn",#selector(chooseFileFolder))),
+            fileStatus
+        ])
+        let middle=horizontal([botCard,permissionCard],equal:true,spacing:12)
+        middle.alignment = .top
+        let tools=card("Cập nhật & Công cụ","arrow.down.circle",[
+            horizontal([
+                dashboardButton("Cập nhật ASO2",#selector(updateFromUI),"arrow.clockwise"),
+                dashboardButton("Giữ màn hình sáng",#selector(configureAwake),"sun.max"),
+                dashboardButton("Lưu RTMP",#selector(saveRTMPFromUI),"checkmark")
+            ],equal:true),updateStatus
+        ])
+        mountDashboard(vertical([top,liveCard,middle,tools],spacing:12),in:window)
+        buildAdvancedWindow()
         window.center()
+    }
+    private func buildAdvancedWindow() {
+        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:590,height:600),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+        panel.title="ASO2 · Nâng cao";panel.isReleasedWhenClosed=false
+        panel.contentMinSize=NSSize(width:500,height:360)
+        let bot=card("Kết nối bot","paperplane",[
+            remote,row("Bot Token",token),
+            horizontal([dashboardButton("Lưu cài đặt bot",#selector(savePreferences)),dashboardButton("Ghép đôi",#selector(pair))],equal:true)
+        ])
+        let startup=card("Khởi động","power",[login,hidden])
+        let permission=card("Chia sẻ & Ứng dụng","folder",[
+            mediaStatus,appsStatus,
+            horizontal([button("Chọn app từ xa",#selector(chooseRemoteApps)),button("Tắt mở app",#selector(disableRemoteApps))],equal:true),
+            horizontal([button("Thư mục cơ bản",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))],equal:true)
+        ])
+        let diagnostics=card("Công cụ","wrench.and.screwdriver",[
+            horizontal([button("Test màu 60s",#selector(startTest)),button("Tắt giữ sáng",#selector(disableAwake))],equal:true),
+            advancedStatus,detail("Chỉ dùng kênh Telegram riêng. Không tự phát khi đăng nhập. Không thu micro. Quyền hệ thống do macOS quản lý.")
+        ])
+        mountDashboard(vertical([bot,startup,permission,diagnostics],spacing:12),in:panel)
+        advancedWindow=panel
+    }
+    @objc private func showAdvanced() {
+        guard let panel=advancedWindow else {return}
+        if !panel.isVisible {panel.center()}
+        panel.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    }
+    @objc private func toggleDownloads() {
+        if downloadsSwitch.state == .on {enableDownloads()}else{disableDownloads()}
+        refreshFileSharing()
+    }
+    @objc private func saveRTMPFromUI() {
+        if save() {setStatus("Đã lưu cấu hình RTMP.")}
     }
     // Native responder-chain editing shortcuts for the field editor.
     // Secure fields retain the system restrictions on copying secrets.
@@ -204,7 +368,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil); NSApp.setActivationPolicy(.accessory); return false
+        advancedWindow?.orderOut(nil); sender.orderOut(nil); NSApp.setActivationPolicy(.accessory); return false
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
     @objc private func changeLogin() {
@@ -316,7 +480,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refreshFileSharing() {
         let d = read(root.appendingPathComponent("file-share.json"))
         let roots=approvedFileFolders(d)
-        fileStatus.stringValue = (roots.isEmpty ? "Chia sẻ file: tắt" : "Chia sẻ: "+roots.joined(separator:", ")) + "\nNhận file vào Downloads: " + (d["receive_downloads"] as? Bool == true ? "bật" : "tắt")
+        downloadsSwitch.state = d["receive_downloads"] as? Bool == true ? .on : .off
+        fileStatus.stringValue = roots.isEmpty ? "Chưa chọn thư mục chia sẻ." : "Chia sẻ: "+roots.joined(separator:", ")
     }
     @objc private func enableDownloads() {
         var d = read(root.appendingPathComponent("file-share.json"))
@@ -438,31 +603,55 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             setStatus("Không lưu được quyền chia sẻ ảnh/video.")
         }
     }
+    // Stream settings and bot settings have independent validation.
     @discardableResult private func save() -> Bool {
-        let previous = read(root.appendingPathComponent("rtmp.json"))
-        let url = trim(server.stringValue), oldKey = previous["key"] as? String ?? ""
-        let secret = trim(key.stringValue).isEmpty ? oldKey : trim(key.stringValue)
-        let link = trim(watch.stringValue)
-        let enteredToken = trim(token.stringValue)
-        let newToken = enteredToken.isEmpty ? botToken : enteredToken
-        guard (url.isEmpty && secret.isEmpty) || (validServer(url) && textMatch(secret, #"^[A-Za-z0-9:_-]{8,256}$"#)), validWatch(link) else { setStatus("Server URL, Stream Key hoặc link riêng không hợp lệ."); return false }
-        guard (newToken.isEmpty && remote.state == .off) || validToken(newToken) else { setStatus("Token bot không hợp lệ."); return false }
+        let previous=read(root.appendingPathComponent("rtmp.json"))
+        let url=trim(server.stringValue),oldKey=previous["key"] as? String ?? ""
+        let secret=trim(key.stringValue).isEmpty ? oldKey : trim(key.stringValue)
+        let link=trim(watch.stringValue)
+        guard (url.isEmpty && secret.isEmpty) || (validServer(url) && textMatch(secret,#"^[A-Za-z0-9:_-]{8,256}$"#)),validWatch(link) else {
+            setStatus("Server URL, Stream Key hoặc link riêng không hợp lệ.");return false
+        }
+        var next=config
+        next["height"]=selectedInt(resolution,fallback:720);next["fps"]=selectedInt(rate,fallback:15)
+        next["duration"]=selectedInt(duration,fallback:0);next["encoder"]=encoder.selectedItem?.representedObject as? String ?? "sw"
         do {
-            if newToken != botToken { botOwner = nil; pairCode = "" }
-            config = ["quiet":config["quiet"] as? Bool ?? false,"hidden":hidden.state == .on,"remote":remote.state == .on,"token":newToken,"height":selectedInt(resolution,fallback:720),"fps":selectedInt(rate,fallback:15),"duration":selectedInt(duration,fallback:0),"encoder":encoder.selectedItem?.representedObject as? String ?? "sw"]
-            if let owner = botOwner { config["owner"] = owner }
-            try write(["server":url,"key":secret,"watch":link], "rtmp.json")
-            try write(config,"settings.json")
-            let changed = newToken != botToken
-            botToken = newToken; key.stringValue = ""; token.stringValue = ""
-            key.placeholderString = secret.isEmpty ? "Stream Key Telegram" : "Đã lưu · để trống để giữ khóa cũ"
-            token.placeholderString = botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
-            if remote.state == .on && (changed || !botActive) { startBot() }
-            if remote.state == .off { stopBot() }
-            updatePairLabel(); return true
-        } catch { setStatus("Không lưu được cấu hình."); return false }
+            try write(["server":url,"key":secret,"watch":link],"rtmp.json")
+            try write(next,"settings.json");config=next
+            key.stringValue="";key.placeholderString=secret.isEmpty ? "Stream Key Telegram" : "Đã lưu · để trống để giữ khóa cũ"
+            return true
+        } catch {setStatus("Không lưu được cấu hình RTMP.");return false}
     }
-    @objc private func savePreferences() { if save() { setStatus("Đã lưu cấu hình.") } }
+    @discardableResult private func saveBotPreferences() -> Bool {
+        let entered=trim(token.stringValue)
+        let newToken=entered.isEmpty ? botToken : entered
+        guard (newToken.isEmpty && remote.state == .off) || validToken(newToken) else {
+            setStatus("Token bot không hợp lệ.")
+            hidden.state=config["hidden"] as? Bool == true ? .on : .off
+            remote.state=config["remote"] as? Bool == true ? .on : .off
+            return false
+        }
+        var next=config
+        next["hidden"]=hidden.state == .on;next["remote"]=remote.state == .on;next["token"]=newToken
+        let changed=newToken != botToken
+        if changed {next.removeValue(forKey:"owner")}
+        do {
+            try write(next,"settings.json");config=next
+            if changed {botOwner=nil;pairCode=""}
+            botToken=newToken;token.stringValue=""
+            token.placeholderString=botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
+            if remote.state == .on && (changed || !botActive) {startBot()}
+            if remote.state == .off {stopBot()}
+            updatePairLabel();return true
+        } catch {
+            hidden.state=config["hidden"] as? Bool == true ? .on : .off
+            remote.state=config["remote"] as? Bool == true ? .on : .off
+            setStatus("Không lưu được cấu hình Telegram.");return false
+        }
+    }
+    @objc private func savePreferences() {
+        if saveBotPreferences() {setStatus("Đã lưu cài đặt Telegram và khởi động.")}
+    }
     @objc private func openWatch() {
         let link = trim(watch.stringValue)
         guard !link.isEmpty, validWatch(link), let url = URL(string: link) else { setStatus("Chưa có link bài đăng riêng."); return }
@@ -555,7 +744,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSWorkspace.shared.open(url)
     }
     @objc private func pair() {
-        guard remote.state == .on, save(), validToken(botToken) else { setStatus("Bật điều khiển từ xa và nhập token bot riêng trước."); return }
+        guard remote.state == .on, saveBotPreferences(), validToken(botToken) else { setStatus("Bật điều khiển từ xa và nhập token bot riêng trước."); return }
         guard botReady, !botUsername.isEmpty else { setStatus("Bot chưa sẵn sàng nhận lệnh. Kiểm tra dòng kết nối bên dưới Token."); return }
         botOwner = nil; config.removeValue(forKey:"owner"); pairCode = String(format:"%06d",Int.random(in:0...999999)); pairExpiry = Date().addingTimeInterval(300); try? write(config,"settings.json"); updatePairLabel()
         openBotChat()
