@@ -2,12 +2,13 @@
 Only private bot transport and RTMP command parsing; no browser or AI dispatcher."""
 import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile, contextlib, fcntl, signal, ssl, socket, errno
 import certifi
+from media import Media, MEDIA_COMMANDS
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.1.0",
+    "version": "1.1.1",
     "commands": [
         {
             "command": "start",
@@ -39,7 +40,7 @@ DEFAULT_LAUNCHER = {
         },
         {
             "command": "s",
-            "description": "Trạng thái nhanh"
+            "description": "Chụp màn hình Mac"
         },
         {
             "command": "rtmp",
@@ -112,6 +113,138 @@ DEFAULT_LAUNCHER = {
         {
             "command": "hide",
             "description": "Ẩn bàn phím"
+        },
+        {
+            "command": "r5",
+            "description": "Quay màn hình 5 giây"
+        },
+        {
+            "command": "r15",
+            "description": "Quay màn hình 15 giây"
+        },
+        {
+            "command": "r30",
+            "description": "Quay màn hình 30 giây"
+        },
+        {
+            "command": "r60",
+            "description": "Quay màn hình 60 giây"
+        },
+        {
+            "command": "live",
+            "description": "Bật Live ảnh"
+        },
+        {
+            "command": "liveoff",
+            "description": "Tắt Live ảnh"
+        },
+        {
+            "command": "livestatus",
+            "description": "Trạng thái Live ảnh"
+        },
+        {
+            "command": "live1",
+            "description": "Live ảnh mỗi giây"
+        },
+        {
+            "command": "live2",
+            "description": "Live ảnh mỗi 2 giây"
+        },
+        {
+            "command": "live5",
+            "description": "Live ảnh mỗi 5 giây"
+        },
+        {
+            "command": "live480",
+            "description": "Live ảnh 480p"
+        },
+        {
+            "command": "live720",
+            "description": "Live ảnh 720p"
+        },
+        {
+            "command": "live1080",
+            "description": "Live ảnh 1080p"
+        },
+        {
+            "command": "liveq45",
+            "description": "JPEG 45%"
+        },
+        {
+            "command": "liveq65",
+            "description": "JPEG 65%"
+        },
+        {
+            "command": "liveq85",
+            "description": "JPEG 85%"
+        },
+        {
+            "command": "liveinfo",
+            "description": "Bật tắt thông tin Live ảnh"
+        },
+        {
+            "command": "loginon",
+            "description": "Mở cùng hệ thống"
+        },
+        {
+            "command": "loginoff",
+            "description": "Tắt mở cùng hệ thống"
+        },
+        {
+            "command": "hiddenon",
+            "description": "Mở ẩn"
+        },
+        {
+            "command": "hiddenoff",
+            "description": "Hiện cửa sổ khi khởi động"
+        },
+        {
+            "command": "settings",
+            "description": "Xem cài đặt"
+        },
+        {
+            "command": "updateaso",
+            "description": "Cập nhật ASO2"
+        },
+        {
+            "command": "updateaso2",
+            "description": "Cập nhật toàn bộ ASO2"
+        },
+        {
+            "command": "reload",
+            "description": "Nạp lại menu Telegram"
+        },
+        {
+            "command": "log",
+            "description": "Xem chẩn đoán ASO2"
+        },
+        {
+            "command": "quiet",
+            "description": "Tắt thông báo tiến độ"
+        },
+        {
+            "command": "unquiet",
+            "description": "Bật thông báo tiến độ"
+        },
+        {
+            "command": "rtmpauto",
+            "description": "Encoder GPU tự động"
+        },
+        {
+            "command": "rtmp1",
+            "description": "Phát RTMP 1 phút"
+        },
+        {
+            "command": "rtmp30",
+            "description": "Phát RTMP 30 phút"
+        },
+        {
+            "command": "rtmp60",
+            "description": "Phát RTMP 60 phút"
+        },
+        {
+            "command": "rtmp120",
+            "description": "Phát RTMP 120 phút"
         }
     ],
     "groups": {
@@ -779,7 +912,9 @@ def run(root,folder):
                 if time.monotonic()>until:status('Bot ASO2 đã chạy ở tiến trình khác.');return
                 time.sleep(.2)
         if not alive():return
-        api=Transport(read(root/'settings.json').get('token','')).api
+        token=read(root/'settings.json').get('token','')
+        api=Transport(token).api
+        media=Media(root,folder,token,api,OPENER,read,write,alive)
         offset=None
         launcher=load_launcher(root)
         commands_ready=False; commands_retry=0.0
@@ -821,7 +956,9 @@ def run(root,folder):
                             continue
                         if action in ('launcher','update') and group in ('main','modulemenu'):
                             text='/launcher'
-                        elif group=='capture' or (action not in ('status','h','version') and rtmp_command497('/'+action) is None):
+                        elif action=='reload' and group=='modulemenu':
+                            text='/launcher'
+                        elif action not in MEDIA_COMMANDS and action not in ('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','log','quiet','unquiet') and rtmp_command497('/'+action) is None:
                             api('sendMessage',{'chat_id':owner,'text':'Chức năng này thuộc ASO gốc, chưa được tích hợp vào ASO2.'})
                             continue
                         else:text='/'+action
@@ -830,7 +967,9 @@ def run(root,folder):
                     if event is not None:
                         m=event['message']; uid=m['from']['id']
                         owner=read(root/'settings.json').get('owner')
-                        if type(owner) is int and uid==owner and m['text']=='/launcher':
+                        if type(owner) is int and uid==owner and media.command(uid,m['text'][1:]):
+                            continue
+                        if type(owner) is int and uid==owner and m['text'] in ('/launcher','/reload','/update'):
                             try:
                                 candidate=remote_launcher()
                                 if launcher_version(candidate['version'])<launcher_version(launcher['version']):
@@ -861,6 +1000,8 @@ def run(root,folder):
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
 def selftest():
+    from media import selftest as media_selftest
+    media_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='▶ Bật / xem Live'
     assert len(d['groups'])==9 and sum(len(row) for rows in d['groups'].values() for row in rows)==92

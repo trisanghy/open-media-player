@@ -20,6 +20,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let login = NSButton(checkboxWithTitle: "Mở cùng hệ thống", target: nil, action: nil)
     private let hidden = NSButton(checkboxWithTitle: "Ẩn cửa sổ khi mở ứng dụng", target: nil, action: nil)
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
+    private let mediaConsent = NSButton(checkboxWithTitle: "Cho phép chụp/quay và Live ảnh qua bot", target: nil, action: nil)
+    private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
+    private var updateProcess: Process?
     private var config: [String: Any] = [:]
     private var process: Process?
     private var session: URL?
@@ -94,6 +97,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         watch.stringValue = stream["watch"] as? String ?? ""
         hidden.state = (config["hidden"] as? Bool == true) ? .on : .off
         remote.state = (config["remote"] as? Bool == true) ? .on : .off
+        mediaConsent.state = read(root.appendingPathComponent("media-consent.json"))["enabled"] as? Bool == true ? .on : .off
+        mediaConsent.target = self; mediaConsent.action = #selector(changeMediaConsent)
         botToken = config["token"] as? String ?? ""
         botOwner = (config["owner"] as? NSNumber)?.int64Value
         token.placeholderString = botToken.isEmpty ? "Token bot riêng (tùy chọn)" : "Đã lưu · để trống để giữ token cũ"
@@ -113,7 +118,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { showWindow() }
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 710), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 790), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
         window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
@@ -130,11 +135,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
     }
     // Native responder-chain editing shortcuts for the field editor.
@@ -191,6 +196,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } catch { setStatus("Không thay đổi được Login Items. Kiểm tra System Settings.") }
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
+    @objc private func changeMediaConsent() {
+        do {
+            try write(["enabled": mediaConsent.state == .on], "media-consent.json")
+            mediaStatus.stringValue = mediaConsent.state == .on ? "Chia sẻ ảnh/video: được phép khi chủ bot yêu cầu." : "Chia sẻ ảnh/video: tắt."
+        } catch {
+            mediaConsent.state = read(root.appendingPathComponent("media-consent.json"))["enabled"] as? Bool == true ? .on : .off
+            setStatus("Không lưu được quyền chia sẻ ảnh/video.")
+        }
+    }
     @discardableResult private func save() -> Bool {
         let previous = read(root.appendingPathComponent("rtmp.json"))
         let url = trim(server.stringValue), oldKey = previous["key"] as? String ?? ""
@@ -202,7 +216,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard (newToken.isEmpty && remote.state == .off) || validToken(newToken) else { setStatus("Token bot không hợp lệ."); return false }
         do {
             if newToken != botToken { botOwner = nil; pairCode = "" }
-            config = ["hidden":hidden.state == .on,"remote":remote.state == .on,"token":newToken,"height":selectedInt(resolution,fallback:720),"fps":selectedInt(rate,fallback:15),"duration":selectedInt(duration,fallback:600),"encoder":encoder.selectedItem?.representedObject as? String ?? "sw"]
+            config = ["quiet":config["quiet"] as? Bool ?? false,"hidden":hidden.state == .on,"remote":remote.state == .on,"token":newToken,"height":selectedInt(resolution,fallback:720),"fps":selectedInt(rate,fallback:15),"duration":selectedInt(duration,fallback:600),"encoder":encoder.selectedItem?.representedObject as? String ?? "sw"]
             if let owner = botOwner { config["owner"] = owner }
             try write(["server":url,"key":secret,"watch":link], "rtmp.json")
             try write(config,"settings.json")
@@ -254,7 +268,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let d = read(folder.appendingPathComponent("rtmp-state.json"))
             if let m = d["message"] as? String, m != lastEvent {
                 lastEvent = m; setStatus(m)
-                if let owner = botOwner, remote.state == .on {
+                if let owner = botOwner, remote.state == .on, config["quiet"] as? Bool != true {
                     var params: [String:Any] = ["chat_id":owner,"text":m]
                     let link = trim(watch.stringValue)
                     if d["phase"] as? String == "publishing", !link.isEmpty, validWatch(link) {
@@ -320,6 +334,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func tickBot() {
         guard let folder = botFolder, let p = botProcess else { return }
         let state = read(folder.appendingPathComponent("state.json"))
+        let media = read(folder.appendingPathComponent("media-state.json"))
+        let sharing = media["active"] as? Bool == true
+        mediaStatus.stringValue = (media["message"] as? String) ?? (mediaConsent.state == .on ? "Chia sẻ ảnh/video: được phép." : "Chia sẻ ảnh/video: tắt.")
+        if sharing { item.button?.title = "● ASO2 · Ảnh/video" }
+        else { item.button?.title = process != nil && !stopping ? "● ASO2" : "ASO2" }
         let name = state["username"] as? String ?? ""
         if textMatch(name, #"^[A-Za-z0-9_]{5,32}$"#) { botUsername = name }
         botReady = state["ready"] as? Bool == true
@@ -334,7 +353,30 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let urls = try? fm.contentsOfDirectory(at:inbox,includingPropertiesForKeys:nil).filter({$0.pathExtension == "json"}).sorted(by:{$0.lastPathComponent < $1.lastPathComponent}) {
             for url in urls.prefix(32) { let event = read(url); try? fm.removeItem(at:url); receive(event) }
         }
+        if botReady, let owner = botOwner {
+            let resultURL = root.appendingPathComponent("update-result.json")
+            let result = read(resultURL)
+            if (result["owner"] as? NSNumber)?.int64Value == owner, let message = result["message"] as? String {
+                botAPI("sendMessage",params:["chat_id":owner,"text":message]) { sent in
+                    if sent != nil { try? self.fm.removeItem(at:resultURL) }
+                }
+            }
+        }
         if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Lưu cấu hình để kết nối lại.") } }
+    }
+    private func requestUpdate(_ uid: Int64) {
+        func reply(_ message:String) { botAPI("sendMessage",params:["chat_id":uid,"text":message]) { _ in } }
+        guard updateProcess?.isRunning != true, let url = Bundle.main.url(forResource:"update-worker",withExtension:"sh"), let script = try? String(contentsOf:url,encoding:.utf8) else { reply("Bộ cập nhật đang chạy hoặc không khả dụng.");return }
+        do {
+            let logURL = root.appendingPathComponent("update-worker.log")
+            guard fm.createFile(atPath:logURL.path,contents:nil,attributes:[.posixPermissions:0o600]) else { throw CocoaError(.fileWriteUnknown) }
+            let handle = try FileHandle(forWritingTo:logURL)
+            let p = Process(); p.executableURL = URL(fileURLWithPath:"/bin/bash")
+            p.arguments = ["-c",script,"aso2-update",root.path,String(uid)]
+            p.standardInput = FileHandle.nullDevice; p.standardOutput = handle; p.standardError = handle
+            try p.run(); try? handle.close(); updateProcess = p
+            reply("Đã yêu cầu cập nhật ASO2. Bộ cài kiểm tra bản mới trước khi thoát ứng dụng.")
+        } catch { reply("Không khởi động được bộ cập nhật ASO2.") }
     }
     private func sendBotMenu(to uid: Int64, prefix: String = "ASO2 · Điều khiển RTMP") {
         // Transport resolves the current data-only Telegram launcher layout.
@@ -346,20 +388,46 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if botOwner == nil {
             if ["/start","/help","/h","/pair","/menu","/launcher"].contains(text) { reply("Đây là ASO2. Tạo mã trong ứng dụng Mac, rồi gửi /pair kèm mã 6 số tại đây."); return }
             if !pairCode.isEmpty && Date() < pairExpiry && text == "/pair "+pairCode {
-                botOwner = uid; pairCode = ""; config["owner"] = uid; try? write(config,"settings.json"); updatePairLabel(); sendBotMenu(to:uid,prefix:"Đã ghép đôi ASO2.")
+                var paired = config; paired["owner"] = uid
+                do {
+                    try write(paired,"settings.json"); config = paired; botOwner = uid; pairCode = ""; updatePairLabel(); sendBotMenu(to:uid,prefix:"Đã ghép đôi ASO2.")
+                } catch { reply("Không lưu được ghép đôi trên Mac. Thử lại.") }
             }; return
         }
         guard uid == botOwner else { return }
         if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
-        if ["/s","/status"].contains(text) {
+        if text == "/status" {
             reply("ASO2 · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+status.stringValue); return
+        }
+        if ["/updateaso","/updateaso2"].contains(text) { requestUpdate(uid); return }
+        if text == "/settings" {
+            reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")); return
+        }
+        if ["/loginon","/loginoff"].contains(text) {
+            login.state = text == "/loginon" ? .on : .off; changeLogin()
+            reply(status.stringValue+"\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")); return
+        }
+        if ["/hiddenon","/hiddenoff","/quiet","/unquiet"].contains(text) {
+            var next = config
+            if text == "/hiddenon" || text == "/hiddenoff" { next["hidden"] = text == "/hiddenon" }
+            else { next["quiet"] = text == "/quiet" }
+            do {
+                try write(next,"settings.json"); config = next
+                hidden.state = config["hidden"] as? Bool == true ? .on : .off
+                reply("Đã cập nhật cài đặt ASO2.")
+            } catch { reply("Không lưu được cài đặt.") }
+            return
+        }
+        if text == "/log" {
+            let d = read(root.appendingPathComponent("rtmp-last-diagnostic.json"))
+            reply("ASO2 · Chẩn đoán\n"+(d["message"] as? String ?? "Chưa có lỗi RTMP.")); return
         }
         if text == "/hide" {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/s · trạng thái ASO2\n/hide · ẩn bàn phím\n/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
-        guard let cmd = u["aso2_rtmp"] as? String else { return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh\n/liveoff · dừng Live ảnh\n/updateaso2 · cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process == nil ? "RTMP đã tắt." : "Đã yêu cầu dừng."); return }
         if cmd == "status" { reply(status.stringValue); return }
