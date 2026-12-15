@@ -258,22 +258,27 @@ def rtmp_worker497(folder,height,fps):
         nonlocal stopped
         stopped=True
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
-    def stopping():return stopped or os.getppid()!=parent
+    def stopping():return stopped or (folder/'stop.request').exists() or os.getppid()!=parent
     reason='RTMP đã dừng.'
     try:
         destination=rtmp_destination497(read(folder.parent/'rtmp.json',{}))
         ff=rtmp_ffmpeg497(folder.parent,folder,stopping)
-        if stopping():return
+        if stopping():
+            rtmp_state497(folder,'ended',reason);return
         test=os.environ.get('ALLSELF_RTMP_TEST500')=='1'
         encoder='h264_videotoolbox' if os.environ.get('ALLSELF_RTMP_ENCODER501')=='h264_videotoolbox' else 'libx264'
         available=subprocess.run([ff,'-hide_banner','-encoders'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=15,check=True).stdout.decode(errors='replace')
         if 'libx264' not in available:raise RuntimeError('FFmpeg thiếu bộ mã hóa libx264; không thể mở chế độ tương thích.')
+        if stopping():
+            rtmp_state497(folder,'ended',reason);return
         index='0'
         if not test:
             result=subprocess.run([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
             found=SCREEN486.search(result.stderr.decode(errors='replace'))
             if not found:raise RuntimeError('Không tìm thấy màn hình Mac. Kiểm tra quyền Screen Recording.')
             index=found[1]
+        if stopping():
+            rtmp_state497(folder,'ended',reason);return
         minutes=rtmp_minutes530(os.environ.get('ALLSELF_RTMP_MINUTES530','10'))
         deadline=time.monotonic()+rtmp_duration530(test,minutes)
         write(folder/'rtmp-clock536.json',{'deadline':deadline,'minutes':minutes})
@@ -289,6 +294,7 @@ def rtmp_worker497(folder,height,fps):
                         u=urlsplit(destination)
                         relay=RTMPTLSRelay504(u.hostname,u.port or 443).start()
                         args=rtmp_relay_args504(args,destination,relay.local_port)
+                    if stopping():break
                     capture=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=progress,stderr=errors)
                     while not stopping():
                         now=time.monotonic()
@@ -340,10 +346,11 @@ def rtmp_worker497(folder,height,fps):
         if time.monotonic()>=deadline:reason=timeout_message
         rtmp_state497(folder,'ended',reason)
     except Exception as e:
-        rtmp_state497(folder,'error',str(e) if type(e) is RuntimeError else 'Không mở được RTMP; kiểm tra cấu hình trên Mac.')
+        if stopping():rtmp_state497(folder,'ended',reason)
+        else:rtmp_state497(folder,'error',str(e) if type(e) is RuntimeError else 'Không mở được RTMP; kiểm tra cấu hình trên Mac.')
     finally:
         rtmp_end_child499(capture)
-        if relay:relay.close()
+        if relay and not relay.closed.is_set():relay.close()
         if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
 
 if __name__=='__main__':
@@ -357,6 +364,12 @@ if __name__=='__main__':
         assert rtmp_watch_url507({'watch':'https://t.me/c/123/1'})
         assert not rtmp_watch_url507({'watch':'https://t.me/+secret'})
         rtmp_codec_smoke501()
+        # Regression: terminate a child that ignores SIGTERM and reap it.
+        p=subprocess.Popen(['/bin/sh','-c','trap "" TERM; exec /bin/sleep 60'])
+        try:
+            time.sleep(.2);rtmp_end_child499(p);assert p.poll() is not None
+        finally:rtmp_end_child499(p)
+        print('ASO2_STOP_CHILD_PASS',flush=True)
     elif len(sys.argv)==5 and sys.argv[1]=='run':
         rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
     else:sys.exit(2)

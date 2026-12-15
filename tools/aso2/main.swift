@@ -43,6 +43,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var botFolder: URL?
     private var lastBotState = ""
     private var stopping = false
+    private var stopStarted: Date?
+    private let updateStatus = NSTextField(wrappingLabelWithString: "Cập nhật: sẵn sàng")
     private var quitting = false
 
     private func read(_ url: URL) -> [String: Any] {
@@ -118,7 +120,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else { showWindow() }
     }
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 790), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 850), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
         window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
@@ -130,16 +132,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         server.placeholderString = "rtmps://dc…rtmp.t.me/s/"
         watch.placeholderString = "https://t.me/c/…/… (tùy chọn)"
         let streamSettings = NSStackView(views: [resolution, rate, duration, encoder]); streamSettings.spacing = 8
-        let controls = NSStackView(views: [button("Bắt đầu phát", #selector(startScreen)),button("Test màu 60s", #selector(startTest)),button("Dừng", #selector(stop)),button("Mở kênh LIVE", #selector(openWatch))])
+        let controls = NSStackView(views: [button("Bắt đầu phát", #selector(startScreen)),button("Test màu 60s", #selector(startTest)),button("Dừng Live", #selector(stopAll)),button("Mở kênh LIVE", #selector(openWatch))])
         controls.distribution = .fillEqually; controls.spacing = 6
         let divider = NSBox(); divider.boxType = .separator
         let privacy = NSTextField(wrappingLabelWithString: "Chỉ dùng kênh riêng. Không tự phát khi đăng nhập. Không thu micro. Cấp quyền Screen & System Audio Recording khi macOS yêu cầu.")
         privacy.textColor = .secondaryLabelColor
-        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),privacy])
+        let stack = NSStackView(views: [header,subtitle,row("Server URL",server),row("Stream Key",key),row("Link xem",watch),row("Chất lượng",streamSettings),controls,status,divider,login,hidden,remote,row("Bot Token",token),botConnection,ownerLabel,mediaConsent,mediaStatus,button("Mở chat bot Telegram",#selector(openBotChat)),button("Tạo mã ghép đôi /pair",#selector(pair)),button("Lưu cấu hình",#selector(savePreferences)),button("Kiểm tra / cập nhật ASO2",#selector(updateFromUI)),updateStatus,privacy])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); window.contentView = content; content.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
-        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === botConnection || v === mediaStatus || v === updateStatus || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
     }
     // Native responder-chain editing shortcuts for the field editor.
@@ -177,7 +179,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "ASO2"
         let menu = NSMenu()
-        for (title, action) in [("Mở ASO2",#selector(showWindow)),("Bắt đầu phát",#selector(startScreen)),("Test màu 60 giây",#selector(startTest)),("Dừng phát",#selector(stop)),("Mở kênh LIVE",#selector(openWatch)),("Thoát",#selector(quit))] {
+        for (title, action) in [("Mở ASO2",#selector(showWindow)),("Bắt đầu phát",#selector(startScreen)),("Test màu 60 giây",#selector(startTest)),("Dừng Live",#selector(stopAll)),("Cập nhật ASO2",#selector(updateFromUI)),("Mở kênh LIVE",#selector(openWatch)),("Thoát",#selector(quit))] {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
         }
         item.menu = menu
@@ -254,19 +256,37 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             env["ALLSELF_RTMP_ENCODER501"] = (encoder.selectedItem?.representedObject as? String) == "hw" ? "h264_videotoolbox" : "libx264"
             p.environment = env
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-            try p.run(); process = p; session = folder; lastEvent = ""; stopping = false
+            try p.run(); process = p; session = folder; lastEvent = ""; stopping = false; stopStarted = nil
             setStatus(test ? "Đang mở test màu 60 giây…" : "Đang phát qua Python TLS…")
         } catch { try? fm.removeItem(at: folder); setStatus("Không khởi động được bộ stream tích hợp.") }
     }
+    @objc private func stopAll() {
+        if let folder = botFolder {
+            try? Data().write(to:folder.appendingPathComponent("stop-media"),options:.atomic)
+        }
+        stop()
+    }
     @objc private func stop() {
         guard let p = process, p.isRunning else { return }
-        stopping = true; p.terminate(); setStatus("Đang dừng phát…")
+        if let folder = session {
+            try? Data().write(to:folder.appendingPathComponent("stop.request"),options:.atomic)
+        }
+        if !stopping {
+            stopping = true; stopStarted = Date(); p.terminate(); setStatus("Đang dừng phát…")
+        }
     }
     private func tick() {
         tickBot()
+        tickUpdate()
+        if stopping, let started = stopStarted, Date().timeIntervalSince(started) > 20, let p = process, p.isRunning {
+            // Repeat the scoped request, never kill unrelated FFmpeg processes.
+            p.terminate()
+            stopStarted = Date()
+            setStatus("RTMP đang dọn tiến trình; chưa xác nhận đã dừng.")
+        }
         if let p = process, let folder = session {
             let d = read(folder.appendingPathComponent("rtmp-state.json"))
-            if let m = d["message"] as? String, m != lastEvent {
+            if let m = d["message"] as? String, m != lastEvent, !stopping || !p.isRunning {
                 lastEvent = m; setStatus(m)
                 if let owner = botOwner, remote.state == .on, config["quiet"] as? Bool != true {
                     var params: [String:Any] = ["chat_id":owner,"text":m]
@@ -278,11 +298,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
             if !p.isRunning {
-                process = nil; session = nil; stopping = false
+                let wasStopping = stopping
+                process = nil; session = nil; stopping = false; stopStarted = nil
                 try? fm.removeItem(at: folder)
-                if d["phase"] as? String != "error" && d["phase"] as? String != "ended" { setStatus("Đã dừng phát.") }
+                if wasStopping {
+                    setStatus("RTMP đã dừng.")
+                    if let owner = botOwner, remote.state == .on { botAPI("sendMessage",params:["chat_id":owner,"text":"RTMP đã dừng."]) { _ in } }
+                } else if d["phase"] as? String != "error" && d["phase"] as? String != "ended" { setStatus("Đã dừng phát.") }
                 else { item.button?.title = "ASO2" }
-                if quitting { NSApp.reply(toApplicationShouldTerminate: true) }
+                if quitting { stopBot(); NSApp.reply(toApplicationShouldTerminate: true) }
             }
         }
     }
@@ -364,8 +388,32 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Lưu cấu hình để kết nối lại.") } }
     }
+    @objc private func updateFromUI() { requestUpdate(botOwner ?? 0) }
+    private func tickUpdate() {
+        if let p = updateProcess, p.isRunning {
+            let url = root.appendingPathComponent("update-worker.log")
+            if let handle = try? FileHandle(forReadingFrom:url) {
+                defer { try? handle.close() }
+                let size = (try? handle.seekToEnd()) ?? 0
+                try? handle.seek(toOffset:size > 8192 ? size-8192 : 0)
+                if let data = try? handle.readToEnd(), let log = String(data:data,encoding:.utf8),
+                   let line = log.components(separatedBy:.newlines).last(where:{$0.contains("[Tổng")}) {
+                    updateStatus.stringValue = line
+                }
+            }
+        }
+        let url = root.appendingPathComponent("update-result.json")
+        let result = read(url)
+        if let message = result["message"] as? String {
+            updateStatus.stringValue = message
+            if (result["owner"] as? NSNumber)?.int64Value == 0 { try? fm.removeItem(at:url) }
+        }
+    }
     private func requestUpdate(_ uid: Int64) {
-        func reply(_ message:String) { botAPI("sendMessage",params:["chat_id":uid,"text":message]) { _ in } }
+        func reply(_ message:String) {
+            updateStatus.stringValue = message
+            if uid != 0 { botAPI("sendMessage",params:["chat_id":uid,"text":message]) { _ in } }
+        }
         guard updateProcess?.isRunning != true, let url = Bundle.main.url(forResource:"update-worker",withExtension:"sh"), let script = try? String(contentsOf:url,encoding:.utf8) else { reply("Bộ cập nhật đang chạy hoặc không khả dụng.");return }
         do {
             let logURL = root.appendingPathComponent("update-worker.log")
@@ -400,6 +448,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             reply("ASO2 · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+status.stringValue); return
         }
         if ["/updateaso","/updateaso2"].contains(text) { requestUpdate(uid); return }
+        if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
         if text == "/settings" {
             reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")); return
         }
@@ -429,7 +478,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh\n/liveoff · dừng Live ảnh\n/updateaso2 · cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
-        if cmd == "off" { stop(); reply(process == nil ? "RTMP đã tắt." : "Đã yêu cầu dừng."); return }
+        if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }
         if cmd == "status" { reply(status.stringValue); return }
         if cmd == "diag" { reply(read(root.appendingPathComponent("rtmp-last-diagnostic.json"))["message"] as? String ?? "Chưa có lỗi."); return }
         if cmd == "view" || cmd == "open" {
@@ -453,8 +502,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        stopBot()
-        if let p = process, p.isRunning { quitting = true; stop(); return .terminateLater }
+        if let p = process, p.isRunning { quitting = true; stopAll(); return .terminateLater }
+        stopAll(); stopBot()
         return .terminateNow
     }
 }

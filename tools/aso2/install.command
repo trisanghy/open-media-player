@@ -66,7 +66,7 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo 'ASO2 installer r7 — % tải thực tế + % tổng theo các bước hoàn thành'
+echo 'ASO2 installer r8 — % tải thực tế + % tổng theo các bước hoàn thành'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -215,7 +215,7 @@ function run(argv) {
     })
 }
 JXA
-        for ((i=0;i<80;i++)); do
+        for ((i=0;i<180;i++)); do
             [[ -z "$(running_pids)" ]] && break
             sleep 0.25
         done

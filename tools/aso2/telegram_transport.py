@@ -8,7 +8,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.1.1",
+    "version": "1.1.2",
     "commands": [
         {
             "command": "start",
@@ -245,6 +245,10 @@ DEFAULT_LAUNCHER = {
         {
             "command": "rtmp120",
             "description": "Phát RTMP 120 phút"
+        },
+        {
+            "command": "stoplive",
+            "description": "Dừng toàn bộ Live ASO2"
         }
     ],
     "groups": {
@@ -256,7 +260,7 @@ DEFAULT_LAUNCHER = {
                 ],
                 [
                     "⏹ Tắt Live",
-                    "rtmpoff"
+                    "stoplive"
                 ]
             ],
             [
@@ -277,10 +281,6 @@ DEFAULT_LAUNCHER = {
                 [
                     "RTMP",
                     "rtmpmenu"
-                ],
-                [
-                    "WebRTC",
-                    "streammenu"
                 ]
             ],
             [
@@ -309,24 +309,14 @@ DEFAULT_LAUNCHER = {
                     "run"
                 ],
                 [
-                    "Cập nhật ASO",
+                    "Cập nhật ASO2",
                     "updateaso"
                 ]
             ],
             [
                 [
-                    "Cài đặt ASO",
+                    "Cài đặt ASO2",
                     "settingsmenu"
-                ]
-            ],
-            [
-                [
-                    "✨ Control Center",
-                    "control"
-                ],
-                [
-                    "Đóng Center",
-                    "controloff"
                 ]
             ]
         ],
@@ -520,56 +510,6 @@ DEFAULT_LAUNCHER = {
                 ]
             ]
         ],
-        "streammenu": [
-            [
-                [
-                    "Bật WebRTC",
-                    "st"
-                ],
-                [
-                    "Trạng thái",
-                    "ststatus"
-                ],
-                [
-                    "Tắt",
-                    "stoff"
-                ]
-            ],
-            [
-                [
-                    "480p",
-                    "st480"
-                ],
-                [
-                    "720p",
-                    "st720"
-                ],
-                [
-                    "1080p",
-                    "st1080"
-                ]
-            ],
-            [
-                [
-                    "15 FPS",
-                    "stfps15"
-                ],
-                [
-                    "30 FPS",
-                    "stfps30"
-                ]
-            ],
-            [
-                [
-                    "localhost.run",
-                    "stlhr"
-                ],
-                [
-                    "Cloudflare",
-                    "stcf"
-                ]
-            ]
-        ],
         "runner": [
             [
                 [
@@ -645,7 +585,7 @@ DEFAULT_LAUNCHER = {
                     "version"
                 ],
                 [
-                    "Cập nhật",
+                    "Cập nhật Launcher",
                     "update"
                 ]
             ],
@@ -661,7 +601,7 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "Cập nhật toàn bộ All Self",
+                    "Cập nhật toàn bộ ASO2",
                     "updateaso"
                 ]
             ]
@@ -718,7 +658,7 @@ DEFAULT_LAUNCHER = {
 }
 ALLOWED_COMMANDS = frozenset(c['command'] for c in DEFAULT_LAUNCHER['commands'])
 GROUP_ACTIONS = {g:frozenset(a for row in rows for _,a in row) for g,rows in DEFAULT_LAUNCHER['groups'].items()}
-TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','streammenu':'WebRTC · Live View','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram','settingsmenu':'Cài đặt All Self'}
+TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram','settingsmenu':'Cài đặt All Self'}
 def launcher_version(v):
     if not isinstance(v,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',v):raise ValueError('launcher version')
     return tuple(map(int,v.split('.')))
@@ -920,6 +860,8 @@ def run(root,folder):
         commands_ready=False; commands_retry=0.0
         while alive():
             try:
+                if (folder/'stop-media').exists():
+                    media.stop(); (folder/'stop-media').unlink(missing_ok=True)
                 if offset is None:
                     name=api('getMe').get('username','')
                     if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{5,32}',name):
@@ -958,7 +900,7 @@ def run(root,folder):
                             text='/launcher'
                         elif action=='reload' and group=='modulemenu':
                             text='/launcher'
-                        elif action not in MEDIA_COMMANDS and action not in ('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','log','quiet','unquiet') and rtmp_command497('/'+action) is None:
+                        elif action not in MEDIA_COMMANDS and action not in ('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','stoplive','log','quiet','unquiet') and rtmp_command497('/'+action) is None:
                             api('sendMessage',{'chat_id':owner,'text':'Chức năng này thuộc ASO gốc, chưa được tích hợp vào ASO2.'})
                             continue
                         else:text='/'+action
@@ -967,6 +909,8 @@ def run(root,folder):
                     if event is not None:
                         m=event['message']; uid=m['from']['id']
                         owner=read(root/'settings.json').get('owner')
+                        if type(owner) is int and uid==owner and m['text']=='/stoplive':
+                            media.stop()
                         if type(owner) is int and uid==owner and media.command(uid,m['text'][1:]):
                             continue
                         if type(owner) is int and uid==owner and m['text'] in ('/launcher','/reload','/update'):
@@ -1004,7 +948,7 @@ def selftest():
     media_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='▶ Bật / xem Live'
-    assert len(d['groups'])==9 and sum(len(row) for rows in d['groups'].values() for row in rows)==92
+    assert len(d['groups'])==8 and sum(len(row) for rows in d['groups'].values() for row in rows)==79
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     assert launcher_version('1.10.0')>launcher_version('1.2.0')

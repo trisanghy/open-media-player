@@ -10,3 +10,5 @@ Tách Telegram transport và RTMPS ra khỏi ASO. Không chạy OMP, Chrome, Cod
 - CI tạo ZIP/DMG riêng arm64 và x86_64, đóng gói FFmpeg, kiểm tra Telegram offline, FLV encode/decode 15/60 FPS, RTMP loopback, TLS. Cần xác minh CI và thử Screen Recording trên Mac thật trước khi coi là ổn định.
 
 License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia sẻ bí mật lên GitHub.
+
+1.0.9: local and Telegram app update, separate launcher 1.1.2, global Live stop, no WebRTC or Control Center menu. ARM64 only.
