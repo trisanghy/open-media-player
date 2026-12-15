@@ -8,8 +8,64 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.0",
+    "version": "1.2.1",
     "commands": [
+        {
+            "command": "update",
+            "description": "Ưu tiên cập nhật ASO2"
+        },
+        {
+            "command": "updateaso2",
+            "description": "Cập nhật toàn bộ ASO2"
+        },
+        {
+            "command": "stoplive",
+            "description": "Dừng toàn bộ Live ASO2"
+        },
+        {
+            "command": "live",
+            "description": "Live ảnh không giới hạn"
+        },
+        {
+            "command": "rtmp",
+            "description": "Phát RTMP không giới hạn"
+        },
+        {
+            "command": "s",
+            "description": "Chụp màn hình Mac"
+        },
+        {
+            "command": "menu",
+            "description": "Bảng điều khiển ASO"
+        },
+        {
+            "command": "status",
+            "description": "Trạng thái ASO2"
+        },
+        {
+            "command": "launcher",
+            "description": "Cập nhật menu Telegram riêng"
+        },
+        {
+            "command": "settings",
+            "description": "Xem cài đặt"
+        },
+        {
+            "command": "liveoff",
+            "description": "Tắt Live ảnh"
+        },
+        {
+            "command": "rtmpoff",
+            "description": "Dừng phát"
+        },
+        {
+            "command": "version",
+            "description": "Phiên bản ASO2"
+        },
+        {
+            "command": "help",
+            "description": "Hướng dẫn"
+        },
         {
             "command": "start",
             "description": "Mở ASO2"
@@ -19,322 +75,12 @@ DEFAULT_LAUNCHER = {
             "description": "Ghép đôi với Mac"
         },
         {
-            "command": "menu",
-            "description": "Bảng điều khiển ASO"
-        },
-        {
-            "command": "launcher",
-            "description": "Cập nhật menu Telegram riêng"
-        },
-        {
-            "command": "help",
-            "description": "Hướng dẫn"
-        },
-        {
-            "command": "h",
-            "description": "Hướng dẫn nhanh"
-        },
-        {
-            "command": "status",
-            "description": "Trạng thái ASO2"
-        },
-        {
-            "command": "s",
-            "description": "Chụp màn hình Mac"
-        },
-        {
-            "command": "rtmp",
-            "description": "Phát RTMP không giới hạn"
-        },
-        {
-            "command": "rtmp5",
-            "description": "Phát 5 phút"
-        },
-        {
-            "command": "rtmp10",
-            "description": "Phát 10 phút"
-        },
-        {
-            "command": "rtmpoff",
-            "description": "Dừng phát"
-        },
-        {
-            "command": "rtmptest",
-            "description": "Test màu 60 giây"
-        },
-        {
-            "command": "rtmpstatus",
-            "description": "Trạng thái phát"
-        },
-        {
-            "command": "rtmpview",
-            "description": "Mở kênh LIVE"
-        },
-        {
-            "command": "rtmpp480",
-            "description": "Phát 480p"
-        },
-        {
-            "command": "rtmpp720",
-            "description": "Phát 720p"
-        },
-        {
-            "command": "rtmpp1080",
-            "description": "Phát 1080p"
-        },
-        {
-            "command": "rtmpfps15",
-            "description": "Phát 15 FPS"
-        },
-        {
-            "command": "rtmpfps30",
-            "description": "Phát 30 FPS"
-        },
-        {
-            "command": "rtmpfps60",
-            "description": "Phát 60 FPS"
-        },
-        {
-            "command": "rtmpsw",
-            "description": "Phát bằng CPU"
-        },
-        {
-            "command": "rtmphw",
-            "description": "Phát bằng GPU"
-        },
-        {
-            "command": "rtmpdiag",
-            "description": "Chẩn đoán RTMP"
-        },
-        {
-            "command": "version",
-            "description": "Phiên bản ASO2"
-        },
-        {
             "command": "hide",
             "description": "Ẩn bàn phím"
-        },
-        {
-            "command": "r5",
-            "description": "Quay màn hình 5 giây"
-        },
-        {
-            "command": "r15",
-            "description": "Quay màn hình 15 giây"
-        },
-        {
-            "command": "r30",
-            "description": "Quay màn hình 30 giây"
-        },
-        {
-            "command": "r60",
-            "description": "Quay màn hình 60 giây"
-        },
-        {
-            "command": "live",
-            "description": "Live ảnh không giới hạn"
-        },
-        {
-            "command": "liveoff",
-            "description": "Tắt Live ảnh"
-        },
-        {
-            "command": "livestatus",
-            "description": "Trạng thái Live ảnh"
-        },
-        {
-            "command": "livei1",
-            "description": "Live ảnh mỗi giây"
-        },
-        {
-            "command": "livei2",
-            "description": "Live ảnh mỗi 2 giây"
-        },
-        {
-            "command": "livei5",
-            "description": "Live ảnh mỗi 5 giây"
-        },
-        {
-            "command": "livep480",
-            "description": "Live ảnh 480p"
-        },
-        {
-            "command": "livep720",
-            "description": "Live ảnh 720p"
-        },
-        {
-            "command": "livep1080",
-            "description": "Live ảnh 1080p"
-        },
-        {
-            "command": "liveq45",
-            "description": "JPEG 45%"
-        },
-        {
-            "command": "liveq65",
-            "description": "JPEG 65%"
-        },
-        {
-            "command": "liveq85",
-            "description": "JPEG 85%"
-        },
-        {
-            "command": "liveinfo",
-            "description": "Bật tắt thông tin Live ảnh"
-        },
-        {
-            "command": "loginon",
-            "description": "Mở cùng hệ thống"
-        },
-        {
-            "command": "loginoff",
-            "description": "Tắt mở cùng hệ thống"
-        },
-        {
-            "command": "hiddenon",
-            "description": "Mở ẩn"
-        },
-        {
-            "command": "hiddenoff",
-            "description": "Hiện cửa sổ khi khởi động"
-        },
-        {
-            "command": "settings",
-            "description": "Xem cài đặt"
-        },
-        {
-            "command": "updateaso",
-            "description": "Cập nhật ASO2"
-        },
-        {
-            "command": "updateaso2",
-            "description": "Cập nhật toàn bộ ASO2"
-        },
-        {
-            "command": "reload",
-            "description": "Nạp lại menu Telegram"
-        },
-        {
-            "command": "log",
-            "description": "Xem chẩn đoán ASO2"
-        },
-        {
-            "command": "quiet",
-            "description": "Tắt thông báo tiến độ"
-        },
-        {
-            "command": "unquiet",
-            "description": "Bật thông báo tiến độ"
-        },
-        {
-            "command": "rtmpauto",
-            "description": "Encoder GPU tự động"
-        },
-        {
-            "command": "rtmp1",
-            "description": "Phát RTMP 1 phút"
-        },
-        {
-            "command": "rtmp30",
-            "description": "Phát RTMP 30 phút"
-        },
-        {
-            "command": "rtmp60",
-            "description": "Phát RTMP 60 phút"
-        },
-        {
-            "command": "rtmp120",
-            "description": "Phát RTMP 120 phút"
-        },
-        {
-            "command": "stoplive",
-            "description": "Dừng toàn bộ Live ASO2"
-        },
-        {
-            "command": "live1",
-            "description": "Live ảnh 1 phút"
-        },
-        {
-            "command": "live2",
-            "description": "Live ảnh 2 phút"
-        },
-        {
-            "command": "live5",
-            "description": "Live ảnh 5 phút"
-        },
-        {
-            "command": "live10",
-            "description": "Live ảnh 10 phút"
-        },
-        {
-            "command": "live30",
-            "description": "Live ảnh 30 phút"
-        },
-        {
-            "command": "live60",
-            "description": "Live ảnh 60 phút"
-        },
-        {
-            "command": "livem5",
-            "description": "Live ảnh 5 phút"
-        },
-        {
-            "command": "livem10",
-            "description": "Live ảnh 10 phút"
-        },
-        {
-            "command": "livem30",
-            "description": "Live ảnh 30 phút"
         }
     ],
     "groups": {
         "main": [
-            [
-                [
-                    "▶ Bật / xem Live",
-                    "rtmpopen"
-                ],
-                [
-                    "⏹ Tắt Live",
-                    "stoplive"
-                ]
-            ],
-            [
-                [
-                    "Trạng thái",
-                    "status"
-                ],
-                [
-                    "Chụp / quay",
-                    "capture"
-                ]
-            ],
-            [
-                [
-                    "Live ảnh",
-                    "photo"
-                ],
-                [
-                    "RTMP",
-                    "rtmpmenu"
-                ]
-            ],
-            [
-                [
-                    "Nhật ký",
-                    "logs"
-                ]
-            ],
-            [
-                [
-                    "Module Telegram",
-                    "modulemenu"
-                ],
-                [
-                    "Hướng dẫn",
-                    "h"
-                ]
-            ],
             [
                 [
                     "Cập nhật ASO2",
@@ -343,7 +89,33 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "Cài đặt ASO2",
+                    "Dừng toàn bộ Live",
+                    "stoplive"
+                ]
+            ],
+            [
+                [
+                    "Live ảnh",
+                    "live"
+                ],
+                [
+                    "RTMP",
+                    "rtmpmenu"
+                ]
+            ],
+            [
+                [
+                    "Chụp / quay",
+                    "capture"
+                ],
+                [
+                    "Trạng thái",
+                    "status"
+                ]
+            ],
+            [
+                [
+                    "Cài đặt",
                     "settingsmenu"
                 ]
             ]
@@ -503,10 +275,6 @@ DEFAULT_LAUNCHER = {
                 [
                     "GPU",
                     "rtmphw"
-                ],
-                [
-                    "Auto",
-                    "rtmpauto"
                 ]
             ],
             [
@@ -529,20 +297,6 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "60 phút",
-                    "rtmp60"
-                ],
-                [
-                    "120 phút",
-                    "rtmp120"
-                ],
-                [
-                    "Test màu",
-                    "rtmptest"
-                ]
-            ],
-            [
-                [
                     "Chẩn đoán lỗi",
                     "rtmpdiag"
                 ],
@@ -550,47 +304,11 @@ DEFAULT_LAUNCHER = {
                     "Mở kênh LIVE",
                     "rtmpview"
                 ]
-            ]
-        ],
-        "logs": [
-            [
-                [
-                    "Xem log",
-                    "log"
-                ]
             ],
             [
                 [
-                    "Im lặng tiến độ",
-                    "quiet"
-                ],
-                [
-                    "Bật tiến độ",
-                    "unquiet"
-                ]
-            ]
-        ],
-        "modulemenu": [
-            [
-                [
-                    "Phiên bản",
-                    "version"
-                ],
-                [
-                    "Cập nhật Launcher",
-                    "update"
-                ]
-            ],
-            [
-                [
-                    "Nạp lại menu",
-                    "reload"
-                ]
-            ],
-            [
-                [
-                    "Cập nhật toàn bộ ASO2",
-                    "updateaso"
+                    "Test màu",
+                    "rtmptest"
                 ]
             ]
         ],
@@ -620,13 +338,33 @@ DEFAULT_LAUNCHER = {
                     "Xem trạng thái",
                     "settings"
                 ]
+            ],
+            [
+                [
+                    "Cập nhật Launcher",
+                    "launcher"
+                ],
+                [
+                    "Phiên bản",
+                    "version"
+                ]
+            ],
+            [
+                [
+                    "Chẩn đoán",
+                    "log"
+                ],
+                [
+                    "Hướng dẫn",
+                    "h"
+                ]
             ]
         ]
     }
 }
 ALLOWED_COMMANDS = frozenset(c['command'] for c in DEFAULT_LAUNCHER['commands'])
 GROUP_ACTIONS = {g:frozenset(a for row in rows for _,a in row) for g,rows in DEFAULT_LAUNCHER['groups'].items()}
-TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','logs':'Nhật ký ASO2','modulemenu':'Quản lý module Telegram','settingsmenu':'Cài đặt ASO2'}
+TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','settingsmenu':'Cài đặt ASO2'}
 def launcher_version(v):
     if not isinstance(v,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',v):raise ValueError('launcher version')
     return tuple(map(int,v.split('.')))
@@ -664,8 +402,7 @@ def launcher_menu(d,uid,prefix='',group='main',settings=None):
     def button(label,action):
         return {'text':('✓ ' if group=='rtmpmenu' and action in selected else '')+label,'callback_data':'a2:'+group+':'+action}
     rows=[[button(label,action) for label,action in row] for row in d['groups'][group]]
-    if group=='main':rows.append([button('Cập nhật Launcher','launcher')])
-    else:rows.append([button('← Menu','main')])
+    if group!='main':rows.append([button('← Menu','main')])
     rows.append([button('↻ Làm mới',group)])
     title=TITLES[group]+'\nLauncher '+d['version']
     if group in ('capture','photo'):
@@ -690,10 +427,26 @@ def callback_action(u,owner,launcher):
 SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet'))
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
-    if action=='launcher' or (group=='modulemenu' and action in ('update','reload')):return 'launcher','/launcher'
+    if action=='launcher':return 'launcher','/launcher'
     if action in MEDIA_COMMANDS or live_minutes(action) is not None:return 'media','/'+action
     if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None:return 'swift','/'+action
     return 'unsupported',action
+UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
+UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
+def update_priority(u,owner,launcher,name):
+    if type(owner) is not int:return 1
+    if 'callback_query' in u:
+        cb=callback_action(u,owner,launcher)
+        return 0 if cb and menu_route(cb[2],cb[3],launcher)[1] in UPDATE_ACTIONS else 1
+    event=normalize(u,name)
+    if event and event['message']['from']['id']==owner and event['message']['text'] in UPDATE_ACTIONS:return 0
+    return 1
+def update_worker_running(root):
+    try:
+        pid=int((root/'update-worker-v2.lock'/'pid').read_text())
+        if pid<=1:return False
+        os.kill(pid,0);return True
+    except (OSError,ValueError):return False
 def load_launcher(root):
     try:
         d=validate_launcher(read(root/'launcher.json'))
@@ -859,7 +612,9 @@ def run(root,folder):
                         else:
                             api('sendMessage',d)
                 updates=api('getUpdates',{'offset':offset,'timeout':2,'allowed_updates':['message','callback_query']}) or []
-                for u in updates:
+                owner=read(root/'settings.json').get('owner')
+                update_seen=False
+                for u in sorted(updates,key=lambda u:update_priority(u,owner,launcher,name)):
                     offset=max(offset,u['update_id']+1)
                     owner=read(root/'settings.json').get('owner')
                     if 'callback_query' in u:
@@ -874,6 +629,9 @@ def run(root,folder):
                         try:api('answerCallbackQuery',{'callback_query_id':qid})
                         except BotError:pass
                         route,value=menu_route(group,action,launcher)
+                        if (update_seen or (folder/'update-pending').exists() or update_worker_running(root)) and value not in UPDATE_ALLOWED:
+                            api('sendMessage',{'chat_id':owner,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
+                            continue
                         if route=='group':
                             params=launcher_menu(launcher,owner,group=value,settings=read(root/'settings.json'))
                             try:api('editMessageText',dict(params,message_id=mid))
@@ -889,11 +647,25 @@ def run(root,folder):
                     if event is not None:
                         m=event['message']; uid=m['from']['id']
                         owner=read(root/'settings.json').get('owner')
+                        if type(owner) is int and uid==owner:
+                            command=m['text']
+                            busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                            if busy and command not in UPDATE_ALLOWED:
+                                api('sendMessage',{'chat_id':uid,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
+                                continue
+                            if command in UPDATE_ACTIONS:
+                                if busy:
+                                    api('sendMessage',{'chat_id':uid,'text':'ASO2 đang cập nhật; dùng /status để kiểm tra.'})
+                                    continue
+                                media.stop();update_seen=True
+                                # Update has a reserved queue slot and is processed before ordinary commands.
+                                write(folder/'in'/('00000000000000000000-%020d.json'%u['update_id']),event)
+                                continue
                         if type(owner) is int and uid==owner and m['text']=='/stoplive':
                             media.stop()
                         if type(owner) is int and uid==owner and media.command(uid,m['text'][1:]):
                             continue
-                        if type(owner) is int and uid==owner and m['text'] in ('/launcher','/reload','/update'):
+                        if type(owner) is int and uid==owner and m['text'] in ('/launcher','/reload'):
                             try:
                                 candidate=remote_launcher()
                                 if launcher_version(candidate['version'])<launcher_version(launcher['version']):
@@ -929,8 +701,8 @@ def selftest():
     from media import selftest as media_selftest
     media_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
-    assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='▶ Bật / xem Live'
-    assert len(d['groups'])==7 and sum(len(row) for rows in d['groups'].values() for row in rows)==65
+    assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
+    assert len(d['groups'])==5 and sum(len(row) for rows in d['groups'].values() for row in rows)==55
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     tested=0
@@ -947,8 +719,13 @@ def selftest():
                 tested+=1
     assert menu_route('capture','s',d)==('media','/s')
     assert menu_route('main','stoplive',d)==('swift','/stoplive')
-    assert menu_route('modulemenu','update',d)==('launcher','/launcher')
+    assert menu_route('settingsmenu','launcher',d)==('launcher','/launcher')
     assert menu_route('main','updateaso',d)==('swift','/updateaso')
+    cb['callback_query']['data']='a2:main:updateaso'
+    assert update_priority(cb,8,d,'aso2bot')==0 and update_priority(cb,9,d,'aso2bot')==1
+    u={'update_id':2,'message':{'chat':{'type':'private','id':8},'from':{'id':8},'date':time.time(),'text':'/update'}}
+    assert update_priority(u,8,d,'aso2bot')==0
+    assert update_priority(dict(u,message=dict(u['message'],text='/live')),8,d,'aso2bot')==1
     assert menu_route('rtmpmenu','rtmpoff',d)==('swift','/rtmpoff')
     assert menu_route('main','run',d)[0]=='unsupported'
     print('ASO2_ALL_MENU_ROUTES_PASS buttons='+str(tested),flush=True)

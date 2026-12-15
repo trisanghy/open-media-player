@@ -18,3 +18,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.11: installer reuses the exact valid installed Keychain signing identity (or a verified local ASO/OMP identity for ad-hoc migration), checks prior designated requirement before replacement, and exposes native screen recording permission status/request. No TCC modification; ad-hoc fallback explicitly warns; one-time reauthorization may be necessary.
 
 1.0.12: /live and /rtmp run until stopped; numeric suffix means minutes (1–1440); livei1/2/5 and livep/rtmpp resolution commands avoid ambiguity. Photo messages carry inline controls and current selections. Existing consent and owner checks remain required.
+
+1.0.13: simplified launcher 1.2.1; prioritize authorized app update, stop active media and RTMP, pause other bot commands, report update phase and distinguish current version from installation. ARM64 only.

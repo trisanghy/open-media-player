@@ -26,6 +26,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let mediaConsent = NSButton(checkboxWithTitle: "Cho phép chụp/quay và Live ảnh qua bot", target: nil, action: nil)
     private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
     private var updateProcess: Process?
+    private var pendingUpdateOwner: Int64?
+    private var pendingUpdateSince = Date.distantPast
+    private var updateBusy: Bool { pendingUpdateOwner != nil || updateProcess?.isRunning == true }
+    private let updateActions: Set<String> = ["/update","/updateaso","/updateaso2","/install"]
     private var config: [String: Any] = [:]
     private var process: Process?
     private var session: URL?
@@ -264,6 +268,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func startScreen() { start(test: false) }
     @objc private func startTest() { start(test: true) }
     private func start(test: Bool) {
+        guard !updateBusy else { setStatus("Đang ưu tiên cập nhật ASO2."); return }
         guard process == nil else { setStatus("Đang có phiên phát; dừng trước khi đổi cấu hình."); return }
         guard save(), let resources = Bundle.main.resourceURL else { return }
         let c = read(root.appendingPathComponent("rtmp.json"))
@@ -418,6 +423,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func updateFromUI() { requestUpdate(botOwner ?? 0) }
     private func tickUpdate() {
+        if let uid = pendingUpdateOwner {
+            let sharing = botFolder.map { read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true } ?? false
+            if Date().timeIntervalSince(pendingUpdateSince) > 120 {
+                finishUpdateGate()
+                reportUpdate(uid,"Không thể cập nhật: phiên Live chưa dừng sau 120 giây. Giữ nguyên ứng dụng.")
+            } else if process?.isRunning != true && !sharing {
+                pendingUpdateOwner = nil
+                launchUpdate(uid)
+            }
+        }
+        if let p = updateProcess, !p.isRunning {
+            let rc = p.terminationStatus
+            updateProcess = nil
+            finishUpdateGate()
+            if rc != 0 && read(root.appendingPathComponent("update-result.json")).isEmpty {
+                reportUpdate(botOwner ?? 0,"Trình cập nhật thoát với mã "+String(rc)+". Kiểm tra trạng thái hoặc thử lại.")
+            }
+        }
         if let p = updateProcess, p.isRunning {
             let url = root.appendingPathComponent("update-worker.log")
             if let handle = try? FileHandle(forReadingFrom:url) {
@@ -437,12 +460,27 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if (result["owner"] as? NSNumber)?.int64Value == 0 { try? fm.removeItem(at:url) }
         }
     }
+    private func reportUpdate(_ uid: Int64,_ message: String) {
+        updateStatus.stringValue = message
+        if uid != 0 { botAPI("sendMessage",params:["chat_id":uid,"text":message]) { _ in } }
+    }
+    private func finishUpdateGate() {
+        pendingUpdateOwner = nil
+        if let folder = botFolder { try? fm.removeItem(at:folder.appendingPathComponent("update-pending")) }
+    }
     private func requestUpdate(_ uid: Int64) {
-        func reply(_ message:String) {
-            updateStatus.stringValue = message
-            if uid != 0 { botAPI("sendMessage",params:["chat_id":uid,"text":message]) { _ in } }
+        guard !updateBusy else { reportUpdate(uid,"ASO2 đang cập nhật. Dùng /status để kiểm tra."); return }
+        if let folder = botFolder {
+            do { try Data().write(to:folder.appendingPathComponent("update-pending"),options:.atomic) }
+            catch { reportUpdate(uid,"Không khóa được hàng đợi cập nhật; giữ nguyên app."); return }
         }
-        guard updateProcess?.isRunning != true, let url = Bundle.main.url(forResource:"update-worker",withExtension:"sh"), let script = try? String(contentsOf:url,encoding:.utf8) else { reply("Bộ cập nhật đang chạy hoặc không khả dụng.");return }
+        pendingUpdateOwner = uid; pendingUpdateSince = Date()
+        stopAll()
+        reportUpdate(uid,"Ưu tiên cập nhật ASO2: đang dừng toàn bộ Live, tạm ngừng các lệnh khác.")
+    }
+    private func launchUpdate(_ uid: Int64) {
+        func reply(_ message:String) { reportUpdate(uid,message) }
+        guard let url = Bundle.main.url(forResource:"update-worker",withExtension:"sh"), let script = try? String(contentsOf:url,encoding:.utf8) else { finishUpdateGate(); reply("Bộ cập nhật không khả dụng.");return }
         do {
             let logURL = root.appendingPathComponent("update-worker.log")
             guard fm.createFile(atPath:logURL.path,contents:nil,attributes:[.posixPermissions:0o600]) else { throw CocoaError(.fileWriteUnknown) }
@@ -451,10 +489,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             p.arguments = ["-c",script,"aso2-update",root.path,String(uid)]
             p.standardInput = FileHandle.nullDevice; p.standardOutput = handle; p.standardError = handle
             try p.run(); try? handle.close(); updateProcess = p
-            reply("Đã yêu cầu cập nhật ASO2. Bộ cài kiểm tra bản mới trước khi thoát ứng dụng.")
-        } catch { reply("Không khởi động được bộ cập nhật ASO2.") }
+            reply("Các phiên Live đã dừng. Đang kiểm tra và cập nhật ASO2.")
+        } catch { finishUpdateGate(); reply("Không khởi động được bộ cập nhật ASO2.") }
     }
-    private func sendBotMenu(to uid: Int64, prefix: String = "ASO2 · Điều khiển RTMP") {
+    private func sendBotMenu(to uid: Int64, prefix: String = "") {
         // Transport resolves the current data-only Telegram launcher layout.
         botAPI("sendMessage",params:["chat_id":uid,"text":prefix,"_aso2_menu":true]) { _ in }
     }
@@ -471,12 +509,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }; return
         }
         guard uid == botOwner else { return }
+        if updateActions.contains(text) { requestUpdate(uid); return }
+        if updateBusy && !["/status","/stoplive","/liveoff","/rtmpoff"].contains(text) {
+            reply("Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy."); return
+        }
         if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
         if text == "/status" {
             let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
             reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+screenPermission.stringValue+"\n"+updateStatus.stringValue); return
         }
-        if ["/updateaso","/updateaso2"].contains(text) { requestUpdate(uid); return }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
         if text == "/settings" {
             reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")); return
@@ -504,7 +545,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/updateaso2 · cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }

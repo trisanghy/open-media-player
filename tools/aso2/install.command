@@ -125,7 +125,7 @@ if [[ -n "$identity" ]]; then
 else
     echo 'CẢNH BÁO: Không có chứng chỉ ký ổn định khả dụng. Dùng chữ ký CI ad-hoc; macOS có thể hỏi lại quyền khi cập nhật.'
 fi
-echo 'ASO2 installer r9 — % tải thực tế + % tổng theo các bước hoàn thành'
+echo 'ASO2 installer r10 — % tải thực tế + % tổng theo các bước hoàn thành'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -190,7 +190,7 @@ if [[ -d "$target" ]]; then
         IFS=. read -r x y z <<<"$version"
         if (( 10#$a > 10#$x || (10#$a == 10#$x && 10#$b > 10#$y) || (10#$a == 10#$x && 10#$b == 10#$y && 10#$c >= 10#$z) )); then
             if [[ "$installed" != "$version" || "$existing_adhoc" != 1 || -z "$identity" ]]; then
-                if checkapp "$target"; then open "$target"; progress 100 "ASO2 $installed đã là bản mới nhất và đã gửi lệnh mở."; exit 0; fi
+                if checkapp "$target"; then open "$target"; progress 100 "ASO2 $installed đã là bản mới nhất và đã gửi lệnh mở."; echo ASO2_UPDATE_OUTCOME=current; exit 0; fi
                 [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
             fi
         fi
@@ -311,3 +311,4 @@ committed=1
 if [[ -n "$backup" && -d "$backup" ]]; then rm -rf "$backup"; fi
 progress 100 "Đã cài ASO2 $version và gửi lệnh mở. Cấu hình được giữ nguyên."
 echo "Vị trí: $target"
+echo ASO2_UPDATE_OUTCOME=installed

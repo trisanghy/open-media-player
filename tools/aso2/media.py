@@ -28,7 +28,7 @@ class Media:
         self.cancel=threading.Event();self.thread=None;self.mode='';self.interval=5;self.height=720;self.quality=65;self.details=False;self.minutes=0;self.deadline=float('inf');self.lock=threading.Lock()
     def authorized(self,uid):
         d=self.read(self.root/'settings.json')
-        return self.alive() and not (self.folder/'stop-media').exists() and d.get('remote') is True and d.get('owner')==uid and d.get('token')==self.token and self.read(self.root/'media-consent.json').get('enabled') is True
+        return self.alive() and not (self.folder/'stop-media').exists() and not (self.folder/'update-pending').exists() and d.get('remote') is True and d.get('owner')==uid and d.get('token')==self.token and self.read(self.root/'media-consent.json').get('enabled') is True
     def state(self,message,active=False):
         with contextlib.suppress(OSError):
             self.write(self.folder/'media-state.json',{'message':message,'active':active})
