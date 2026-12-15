@@ -1,0 +1,146 @@
+{
+  "abi": 1,
+  "version": "1.0.0",
+  "commands": [
+    {
+      "command": "start",
+      "description": "Mở ASO2"
+    },
+    {
+      "command": "pair",
+      "description": "Ghép đôi với Mac"
+    },
+    {
+      "command": "menu",
+      "description": "Hiện bàn phím điều khiển"
+    },
+    {
+      "command": "launcher",
+      "description": "Cập nhật menu Telegram riêng"
+    },
+    {
+      "command": "help",
+      "description": "Hướng dẫn"
+    },
+    {
+      "command": "h",
+      "description": "Hướng dẫn nhanh"
+    },
+    {
+      "command": "status",
+      "description": "Trạng thái ASO2"
+    },
+    {
+      "command": "s",
+      "description": "Trạng thái nhanh"
+    },
+    {
+      "command": "rtmp",
+      "description": "Bắt đầu phát RTMP"
+    },
+    {
+      "command": "rtmp5",
+      "description": "Phát 5 phút"
+    },
+    {
+      "command": "rtmp10",
+      "description": "Phát 10 phút"
+    },
+    {
+      "command": "rtmpoff",
+      "description": "Dừng phát"
+    },
+    {
+      "command": "rtmptest",
+      "description": "Test màu 60 giây"
+    },
+    {
+      "command": "rtmpstatus",
+      "description": "Trạng thái phát"
+    },
+    {
+      "command": "rtmpview",
+      "description": "Mở kênh LIVE"
+    },
+    {
+      "command": "rtmp480",
+      "description": "Phát 480p"
+    },
+    {
+      "command": "rtmp720",
+      "description": "Phát 720p"
+    },
+    {
+      "command": "rtmp1080",
+      "description": "Phát 1080p"
+    },
+    {
+      "command": "rtmpfps15",
+      "description": "Phát 15 FPS"
+    },
+    {
+      "command": "rtmpfps30",
+      "description": "Phát 30 FPS"
+    },
+    {
+      "command": "rtmpfps60",
+      "description": "Phát 60 FPS"
+    },
+    {
+      "command": "rtmpsw",
+      "description": "Phát bằng CPU"
+    },
+    {
+      "command": "rtmphw",
+      "description": "Phát bằng GPU"
+    },
+    {
+      "command": "rtmpdiag",
+      "description": "Chẩn đoán RTMP"
+    },
+    {
+      "command": "version",
+      "description": "Phiên bản ASO2"
+    },
+    {
+      "command": "hide",
+      "description": "Ẩn bàn phím"
+    }
+  ],
+  "keyboard": [
+    [
+      "/s",
+      "/h",
+      "/launcher"
+    ],
+    [
+      "/rtmp",
+      "/rtmp5",
+      "/rtmpoff"
+    ],
+    [
+      "/rtmpstatus",
+      "/rtmptest",
+      "/rtmpview"
+    ],
+    [
+      "/rtmp480",
+      "/rtmp720",
+      "/rtmp1080"
+    ],
+    [
+      "/rtmpfps15",
+      "/rtmpfps30",
+      "/rtmpfps60"
+    ],
+    [
+      "/rtmpsw",
+      "/rtmphw",
+      "/rtmpdiag"
+    ],
+    [
+      "/menu",
+      "/hide"
+    ]
+  ]
+}
