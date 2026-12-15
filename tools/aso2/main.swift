@@ -45,6 +45,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let encoder = NSPopUpButton()
     private let login = NSButton(checkboxWithTitle: "Mở cùng hệ thống", target: nil, action: nil)
     private let hidden = NSButton(checkboxWithTitle: "Ẩn cửa sổ khi mở ứng dụng", target: nil, action: nil)
+    private let menuBarVisible = NSSwitch()
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
     private var lastScreenPermission: Bool?
@@ -139,6 +140,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         key.placeholderString = stream["key"] == nil ? "Stream Key Telegram" : "Đã lưu · để trống để giữ khóa cũ"
         watch.stringValue = stream["watch"] as? String ?? ""
         hidden.state = (config["hidden"] as? Bool == true) ? .on : .off
+        menuBarVisible.state = Self.menuBarPreference(config) ? .on : .off
+        menuBarVisible.target=self;menuBarVisible.action=#selector(changeMenuBarVisibility)
         remote.state = (config["remote"] as? Bool == true) ? .on : .off
         mediaConsent.state = read(root.appendingPathComponent("media-consent.json"))["enabled"] as? Bool == true ? .on : .off
         mediaConsent.target = self; mediaConsent.action = #selector(changeMediaConsent)
@@ -166,7 +169,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             queueLifecycleNotice("launch")
             startBot()
         }
-        if hidden.state == .on { NSApp.setActivationPolicy(.accessory) }
+        if hidden.state == .on { applyBackgroundActivationPolicy() }
         else { showWindow() }
     }
     // Native controls are kept alive; the advanced panel owns its fields separately.
@@ -420,7 +423,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         addPage("settings",vertical([
             heading("Cài đặt",size:27),
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
-            card("Khởi động","power",[login,hidden,detail("Tự thông báo cho chủ bot khi ASO2 mở hoặc Mac thức dậy.")]),
+            card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("Khi ẩn biểu tượng, vẫn mở ASO2 từ Dock hoặc Applications. Bot và Live tiếp tục hoạt động.")]),
             card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
             card("Cập nhật ASO2","arrow.clockwise",[dashboardButton("Kiểm tra và cập nhật",#selector(updateFromUI),"arrow.down.circle",primary:true),updateStatus,advancedStatus])
         ],spacing:14))
@@ -515,12 +518,37 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
         }
         item.menu = menu
+        item.isVisible=Self.menuBarPreference(config)
+    }
+    private static func menuBarPreference(_ settings:[String:Any]) -> Bool {
+        settings["menuBarVisible"] as? Bool ?? true
+    }
+    private func applyBackgroundActivationPolicy() {
+        // Keep a normal Dock entry when the menu-bar item is hidden.
+        NSApp.setActivationPolicy(Self.menuBarPreference(config) ? .accessory : .regular)
+    }
+    @objc private func changeMenuBarVisibility() {
+        var next=config
+        next["menuBarVisible"]=menuBarVisible.state == .on
+        do {
+            try write(next,"settings.json");config=next
+            item?.isVisible=Self.menuBarPreference(config)
+            if window?.isVisible != true {applyBackgroundActivationPolicy()}
+            setStatus(Self.menuBarPreference(config) ? "Đã hiện ASO2 trên thanh menu." : "Đã ẩn biểu tượng ASO2. Ứng dụng vẫn chạy.")
+        } catch {
+            menuBarVisible.state=Self.menuBarPreference(config) ? .on : .off
+            setStatus("Không lưu được tùy chọn thanh menu.")
+        }
+    }
+    static func menuBarSelftest() -> Bool {
+        menuBarPreference([:]) && menuBarPreference(["menuBarVisible":true]) &&
+        !menuBarPreference(["menuBarVisible":false])
     }
     @objc func showWindow() {
         NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil); NSApp.setActivationPolicy(.accessory); return false
+        sender.orderOut(nil); applyBackgroundActivationPolicy(); return false
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
     @objc private func changeLogin() {
@@ -1135,7 +1163,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }
         if text == "/settings" {
-            reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")); return
+            reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")+"\nHiện trên thanh menu Mac: "+(Self.menuBarPreference(config) ? "Bật" : "Tắt")); return
         }
         if ["/loginon","/loginoff"].contains(text) {
             login.state = text == "/loginon" ? .on : .off; changeLogin()
@@ -1160,7 +1188,70 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
         }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/launcher · cập nhật menu Telegram riêng\n/status · trạng thái ASO2\n/files · quản lý file chia sẻ\n/apps · ứng dụng Mac\n/awake · giữ sáng liên tục\n/awake 30 · giữ sáng 30 phút\n/awakeoff · tắt giữ sáng\n/s · chụp màn hình\n/live · Live ảnh không giới hạn\n/live5 · Live ảnh 5 phút\n/livei1 /livei2 /livei5 · khoảng cách ảnh\n/livep480 /livep720 /livep1080 · độ phân giải\n/liveoff · dừng Live ảnh\n/update · ưu tiên cập nhật ứng dụng\n/hide · ẩn bàn phím\n/rtmp · phát không giới hạn\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmpp480 /rtmpp720 /rtmpp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) {
+            reply("""
+            ASO2 · Toàn bộ lệnh hỗ trợ
+
+            ĐIỀU KHIỂN
+            /menu · bảng điều khiển
+            /start · bắt đầu
+            /status · trạng thái
+            /version · phiên bản
+            /settings · xem cài đặt
+            /update · cập nhật ASO2
+            /launcher · cập nhật riêng menu Telegram
+            /help · hướng dẫn
+
+            LIVE ẢNH & CHỤP/QUAY
+            /live · không giới hạn
+            /live5 hoặc /live 5 · số phút (1–1440)
+            /livestatus · trạng thái Live ảnh
+            /liveoff · dừng Live ảnh
+            /livei1 /livei2 /livei5 · khoảng cách ảnh
+            /livep480 /livep720 /livep1080 · độ phân giải
+            /liveq45 /liveq65 /liveq85 · chất lượng JPEG
+            /liveinfo · bật/tắt thông tin ảnh
+            /s · chụp màn hình
+            /r5 /r15 /r30 /r60 · quay màn hình theo giây
+            /stoplive · dừng toàn bộ Live
+
+            RTMP
+            /rtmp · phát không giới hạn
+            /rtmp5 hoặc /rtmp 5 · số phút (1–1440)
+            /rtmpoff · dừng phát
+            /rtmpstatus · trạng thái
+            /rtmpp480 /rtmpp720 /rtmpp1080 · độ phân giải
+            /rtmpfps15 /rtmpfps30 /rtmpfps60 · tốc độ khung hình
+            /rtmpsw /rtmphw /rtmpauto · bộ mã hóa
+            /rtmptest · test màu 60 giây
+            /rtmpdiag · lỗi gần nhất
+            /rtmpview · mở kênh LIVE
+            /rtmpopen · bắt đầu phát và mở kênh
+
+            FILE & ỨNG DỤNG
+            /files · duyệt thư mục cơ bản
+            /files Downloads · mở thư mục
+            /get Downloads/tên_file · tải file
+            /mkdir Downloads/tên_thư_mục · tạo thư mục
+            /put · hướng dẫn nhận file; gửi file trực tiếp để lưu Downloads
+            /apps · danh sách ứng dụng
+            /apps 1 · trang thứ hai (trang đầu là 0)
+
+            GIỮ SÁNG & CÀI ĐẶT
+            /awake · giữ sáng liên tục
+            /awake30 hoặc /awake 30 · giữ sáng theo phút (1–1440)
+            /awakeoff · tắt giữ sáng
+            /awakestatus · thời gian còn lại
+            /loginon /loginoff · mở cùng hệ thống
+            /hiddenon /hiddenoff · mở ẩn cửa sổ
+            /quiet /unquiet · tắt/bật thông báo RTMP
+            /log · chẩn đoán RTMP
+            /hide · ẩn bàn phím
+            /pair mã_6_số · ghép đôi khi chưa có chủ sở hữu
+
+            Lệnh tương thích cũ: /updateaso, /updateaso2, /install = /update; /h = /help; /livem5 = /live5.
+            """);return
+        }
         guard let cmd = u["aso2_rtmp"] as? String else { reply("Lệnh này chưa được tích hợp vào ASO2. Dùng /menu để xem."); return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process?.isRunning == true ? "Đã yêu cầu dừng RTMP; sẽ báo khi đã dừng." : "RTMP đã tắt."); return }
@@ -1196,7 +1287,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 if CommandLine.arguments.dropFirst().first == "--app-page-selftest" {
-    let ok=Controller.appPageSelftest()
+    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest()
+    if ok {print("ASO2_MENU_BAR_PREFERENCE_PASS")}
     if ok {print("ASO2_APP_PAGE_100_PASS")}
     exit(ok ? 0 : 1)
 }

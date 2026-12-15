@@ -9,95 +9,63 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.5",
+    "version": "1.2.6",
     "commands": [
         {
-            "command": "update",
-            "description": "Ưu tiên cập nhật ASO2"
-        },
-        {
-            "command": "updateaso2",
-            "description": "Cập nhật toàn bộ ASO2"
-        },
-        {
-            "command": "stoplive",
-            "description": "Dừng toàn bộ Live ASO2"
+            "command": "menu",
+            "description": "Mở bảng điều khiển"
         },
         {
             "command": "live",
-            "description": "Live ảnh không giới hạn"
-        },
-        {
-            "command": "rtmp",
-            "description": "Phát RTMP không giới hạn"
+            "description": "Live ảnh màn hình"
         },
         {
             "command": "s",
-            "description": "Chụp màn hình Mac"
+            "description": "Chụp ảnh màn hình"
+        },
+        {
+            "command": "rtmp",
+            "description": "Live RTMP"
         },
         {
             "command": "files",
-            "description": "Duyệt thư mục chia sẻ trên Mac"
+            "description": "Quản lý file"
         },
         {
             "command": "apps",
-            "description": "Xem và mở ứng dụng Mac đã cho phép"
+            "description": "Mở ứng dụng Mac"
         },
         {
             "command": "awake",
-            "description": "Giữ màn hình sáng liên tục"
-        },
-        {
-            "command": "awakeoff",
-            "description": "Tắt giữ màn hình sáng"
-        },
-        {
-            "command": "awakestatus",
-            "description": "Kiểm tra thời gian giữ sáng"
-        },
-        {
-            "command": "menu",
-            "description": "Bảng điều khiển ASO"
-        },
-        {
-            "command": "status",
-            "description": "Trạng thái ASO2"
-        },
-        {
-            "command": "launcher",
-            "description": "Cập nhật menu Telegram riêng"
+            "description": "Giữ màn hình sáng"
         },
         {
             "command": "settings",
             "description": "Xem cài đặt"
         },
         {
-            "command": "liveoff",
-            "description": "Tắt Live ảnh"
-        },
-        {
-            "command": "rtmpoff",
-            "description": "Dừng phát"
+            "command": "status",
+            "description": "Trạng thái ASO2"
         },
         {
             "command": "version",
             "description": "Phiên bản ASO2"
         },
         {
-            "command": "help",
-            "description": "Hướng dẫn"
+            "command": "update",
+            "description": "Cập nhật ASO2"
+        },
+        {
+            "command": "launcher",
+            "description": "Cập nhật Launcher Telegram"
         },
         {
             "command": "start",
-            "description": "Mở ASO2"
+            "description": "Bắt đầu sử dụng ASO2"
         },
         {
-            "command": "pair",
-            "description": "Ghép đôi với Mac"
-        },
-        {
-            "command": "hide",
-            "description": "Ẩn bàn phím"
+            "command": "help",
+            "description": "Tất cả lệnh được hỗ trợ"
         }
     ],
     "groups": {
@@ -450,7 +418,7 @@ def validate_launcher(d):
         name=c.get('command');desc=c.get('description')
         if not isinstance(name,str) or name not in ALLOWED_COMMANDS or name in seen or not isinstance(desc,str) or not 1<=len(desc)<=256:raise ValueError('command')
         clean.append({'command':name,'description':desc});seen.add(name)
-    if not {'start','pair','menu','launcher','hide','rtmpoff'}<=seen:raise ValueError('required commands')
+    if seen != ALLOWED_COMMANDS:raise ValueError('required commands')
     result={}
     for group,rows in groups.items():
         if not isinstance(rows,list) or not 1<=len(rows)<=16:raise ValueError('rows')
@@ -466,7 +434,8 @@ def validate_launcher(d):
             result[group].append(clean_row)
     return {'abi':2,'version':d['version'],'commands':clean,'groups':result}
 def command_payload(d=None):
-    return {'commands':(d or DEFAULT_LAUNCHER)['commands']}
+    selected={c['command']:c for c in (d or DEFAULT_LAUNCHER)['commands']}
+    return {'commands':[selected.get(c['command'],c) for c in DEFAULT_LAUNCHER['commands']]}
 def launcher_menu(d,uid,prefix='',group='main',settings=None):
     settings=settings or {}
     selected={'rtmpp'+str(settings.get('height',720)),'rtmpfps'+str(settings.get('fps',15)),'rtmp'+str(settings.get('encoder','sw'))}
@@ -937,7 +906,13 @@ def selftest():
     commands=command_payload(d)['commands']
     assert len(commands)==len({c['command'] for c in commands}) and len(commands)<=100
     assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
-    assert {'update','menu','s','rtmp','rtmpoff','files','launcher'} <= {c['command'] for c in commands}
+    assert [c['command'] for c in commands]==['menu','live','s','rtmp','files','apps','awake','settings','status','version','update','launcher','start','help']
+    assert not {'updateaso','updateaso2','liveoff','rtmpoff','hide','pair'} & {c['command'] for c in commands}
+    reversed_launcher=dict(d,commands=list(reversed(d['commands'])))
+    assert command_payload(reversed_launcher)==command_payload(d)
+    for alias in ('/updateaso','/updateaso2','/install'):
+        assert update_priority(dict(u,message=dict(u['message'],text=alias)),8,d,'aso2bot')==0
+    print('ASO2_CLEAN_COMMAND_ORDER_PASS',flush=True)
     assert menu_route('main','files',d)==('files','/files')
     assert menu_route('main','apps',d)==('swift','/apps')
     assert menu_route('main','awakemenu',d)==('group','awakemenu')
