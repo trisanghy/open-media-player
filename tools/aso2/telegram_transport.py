@@ -716,7 +716,7 @@ def run(root,folder):
         while alive():
             try:
                 if (folder/'stop-media').exists():
-                    media.stop(); (folder/'stop-media').unlink(missing_ok=True)
+                    media.stop(); (folder/'auto-request.json').unlink(missing_ok=True); (folder/'stop-media').unlink(missing_ok=True)
                 if offset is None:
                     name=api('getMe').get('username','')
                     if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{5,32}',name):
@@ -870,6 +870,10 @@ def run(root,folder):
                 for uid,docs,caption,overflow in albums.due(time.monotonic()):
                     deliver_batch(uid,docs,caption,update_seen or (folder/'update-pending').exists() or update_worker_running(root),overflow)
                 status('Bot @'+name+' · đã kết nối',ready=True)
+                request_path=folder/'auto-request.json'
+                if request_path.exists():
+                    request=read(request_path);request_path.unlink(missing_ok=True)
+                    if isinstance(request,dict) and not update_seen and not update_worker_running(root):media.automatic(request)
                 if time.monotonic()>=lifecycle_retry:
                     if not send_lifecycle_notices(root,folder,token,launcher,api):
                         lifecycle_retry=time.monotonic()+30
@@ -888,8 +892,8 @@ def run(root,folder):
 def selftest():
     from ai_chat import selftest as ai_selftest
     ai_selftest()
-    from media import selftest as media_selftest
-    media_selftest()
+    from media import selftest as media_selftest, auto_capture_selftest
+    media_selftest();auto_capture_selftest()
     from shared_files import selftest as files_selftest
     files_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)

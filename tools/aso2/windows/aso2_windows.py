@@ -13,8 +13,8 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.42-win.1"
-MAC_CHECKPOINT = "18900d13cc49b0bf0ff29a6f4b0b7dac86db392b"
+VERSION = "1.0.43-win.1"
+MAC_CHECKPOINT = "d5c308b8d7387147dd0a180b40681c292d0740e0"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -44,6 +44,41 @@ Gửi file không có /c hoặc /chat · Downloads
 /pair mã · ghép đôi
 RTMP, quay video, launcher độc lập và tự cập nhật chưa hỗ trợ trên Windows."""
 FOLDERS=("Downloads","Desktop","Documents","Pictures","Videos","Music")
+AUTO_DELAYS=(5,10,15,30,60,120,300)
+def auto_binding(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+def auto_config_valid(cfg,token,uid):
+    return (isinstance(cfg,dict) and cfg.get("enabled") is True and type(uid) is int and uid>0 and cfg.get("owner")==uid and
+            cfg.get("binding")==auto_binding(token) and type(cfg.get("delay")) is int and cfg["delay"] in AUTO_DELAYS)
+def sleep_offset():
+    if os.name!="nt":return None
+    try:
+        api=ctypes.windll.kernel32
+        api.GetTickCount64.restype=ctypes.c_ulonglong
+        value=ctypes.c_ulonglong()
+        if not api.QueryUnbiasedInterruptTime(ctypes.byref(value)):return None
+        return int(api.GetTickCount64())-value.value//10000
+    except (OSError,AttributeError):return None
+def resumed(before,after):
+    return before is not None and after is not None and after-before>=1000
+def desktop_unlocked():
+    if os.name!="nt":return False
+    from ctypes import wintypes
+    try:
+        user=ctypes.windll.user32
+        user.OpenInputDesktop.argtypes=(wintypes.DWORD,wintypes.BOOL,wintypes.DWORD)
+        user.OpenInputDesktop.restype=wintypes.HANDLE
+        user.GetUserObjectInformationW.argtypes=(wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(wintypes.DWORD))
+        user.GetUserObjectInformationW.restype=wintypes.BOOL
+        user.CloseDesktop.argtypes=(wintypes.HANDLE,)
+        desktop=user.OpenInputDesktop(0,False,1)
+        if not desktop:return False
+        try:
+            name=ctypes.create_unicode_buffer(256);needed=wintypes.DWORD()
+            return bool(user.GetUserObjectInformationW(desktop,2,name,ctypes.sizeof(name),ctypes.byref(needed))) and name.value.casefold()=="default"
+        finally:user.CloseDesktop(desktop)
+    except (OSError,AttributeError):return False
+
 def media_document(m):
     doc=m.get("document");kind="document"
     if not isinstance(doc,dict):
@@ -133,6 +168,7 @@ class Bot:
         self.token=token; self.events=events; self.stop=threading.Event()
         self.owner=None; self.code=None; self.expires=0; self.attempts=0; self.enabled=False
         self.capture=False; self.incoming=False; self.awake=False; self.directory=None
+        self.connected=False;self.auto_config={};self.auto_generation=0
         self.live_stop=threading.Event(); self.live_thread=None; self.name=""
         self.net=opener()
         self.ai_config={"provider":"off"};self.albums=AlbumRouter()
@@ -335,16 +371,19 @@ class Bot:
         return self.code
     def permitted(self,uid):
         return type(uid) is int and not self.stop.is_set() and self.enabled and self.owner==uid
-    def photo(self,uid):
-        if not self.permitted(uid) or not self.capture: return
+    def photo(self,uid,guard=None):
+        if not self.permitted(uid) or not self.capture or (guard is not None and not guard()):return False
         import io
         img=ImageGrab.grab()
         img.thumbnail((1280,720))
         buf=io.BytesIO(); img.convert("RGB").save(buf,format="JPEG",quality=65)
-        if not self.permitted(uid) or not self.capture: return
+        if not self.permitted(uid) or not self.capture or (guard is not None and not guard()):return False
         b="aso2-"+uuid.uuid4().hex
         body=(f"--{b}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{uid}\r\n--{b}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"screen.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").encode()+buf.getvalue()+f"\r\n--{b}--\r\n".encode()
         self.api("sendPhoto",body=body,ctype="multipart/form-data; boundary="+b)
+        return True
+    def automatic_allowed(self,uid,generation):
+        return (self.connected and self.permitted(uid) and self.capture and self.auto_generation==generation and auto_config_valid(self.auto_config,self.token,uid) and desktop_unlocked() and not (self.live_thread and self.live_thread.is_alive()))
     def live(self,uid,minutes):
         self.deadline=time.monotonic()+minutes*60 if minutes else float("inf")
         if self.live_thread and self.live_thread.is_alive(): return
@@ -400,6 +439,7 @@ class Bot:
                 if self.owner!=uid:
                     self.enabled=False;self.capture=False;self.incoming=False;self.file_allowed=False;self.apps_allowed=False
                     self.drive_allowed={};self.actions.clear();self.albums=AlbumRouter();self.live_stop.set()
+                    self.auto_config={};self.auto_generation=getattr(self,"auto_generation",0)+1
                 self.owner=uid;self.code=None;self.events.put(("pair",uid));self.reply(uid,"Đã ghép đôi ASO2 Windows. Bật quyền điều khiển trên máy.");return
         if not self.permitted(uid):return
         doc=media_document(m)
@@ -435,6 +475,7 @@ class Bot:
             else:self.reply(uid,"Bật quyền chia sẻ màn hình trên máy trước.")
             return
         if cmd in ("/liveoff","/stoplive"):
+            self.auto_generation=getattr(self,"auto_generation",0)+1
             self.live_stop.set();self.reply(uid,"Đã yêu cầu dừng Live ảnh.");return
         if cmd.startswith("/live"):
             n=timed_command(cmd,args,"/live")
@@ -454,6 +495,7 @@ class Bot:
                     self.api("setMyCommands",{"commands":[{"command":c,"description":d} for c,d in COMMANDS]})
                     old=self.api("getUpdates",{"offset":-1,"timeout":0,"allowed_updates":["message","callback_query"]}) or []
                     offset=max([0]+[u["update_id"]+1 for u in old])
+                self.connected=True
                 self.events.put(("status","Bot @"+self.name+" · đã kết nối"))
                 updates=self.api("getUpdates",{"offset":offset,"timeout":3,"allowed_updates":["message","callback_query"]}) or []
                 for u in updates:
@@ -464,6 +506,7 @@ class Bot:
                     except Exception: self.events.put(("status","Một yêu cầu không thực hiện được"))
                 for uid,docs,caption,overflow in self.albums.due(time.monotonic()):self.deliver_batch(uid,docs,caption,overflow)
             except Exception:
+                self.connected=False
                 self.events.put(("status","Bot mất kết nối · đang thử lại"))
                 self.stop.wait(3)
 
@@ -480,6 +523,7 @@ class App:
         saved=self.cfg.get("ai_provider","off")
         self.ai_config={"provider":saved if saved in ("chatgpt","gemini_cli") else "off","openai_model":self.cfg.get("openai_model",""),"gemini_model":self.cfg.get("gemini_model","")}
         self.ai_window=None;self.ai_task=None
+        self.auto_config=self.cfg.get("auto_capture",{});self.auto_pending=None;self.auto_banner=None;self.auto_thread=None;self.auto_result=queue.Queue();self.sleep_sample=sleep_offset()
         self.sidebar=tk.Frame(root,bg=PANEL,width=185); self.sidebar.pack(side="left",fill="y"); self.sidebar.pack_propagate(False)
         tk.Label(self.sidebar,text="ASO2",font=("Segoe UI",23,"bold"),bg=PANEL,fg=FG).pack(anchor="w",padx=20,pady=(24,5))
         tk.Label(self.sidebar,text="WINDOWS",bg=PANEL,fg="#b4a3df").pack(anchor="w",padx=22,pady=(0,20))
@@ -488,6 +532,7 @@ class App:
             tk.Button(self.sidebar,text=page,anchor="w",bg=PANEL,fg=FG,activebackground=PURPLE,activeforeground="white",bd=0,padx=22,pady=13,command=lambda p=page:self.show(p)).pack(fill="x")
         tk.Label(self.sidebar,text=VERSION,bg=PANEL,fg="#a69cb7").pack(side="bottom",pady=15)
         self.show("Trang chủ"); root.after(200,self.tick); root.protocol("WM_DELETE_WINDOW",self.close)
+        root.after(100,self.resume_auto)
     def label(self,text,**kw):
         tk.Label(self.body,text=text,bg=BG,fg=FG,anchor="w",font=("Segoe UI",11),**kw).pack(fill="x",pady=6)
     def button(self,text,cmd):
@@ -508,7 +553,7 @@ class App:
             self.label("",textvariable=self.live_state)
             self.check("Cho phép chụp và Live màn hình từ Telegram",self.capture)
             self.label("Live ảnh 5 giây/lần · chỉ khi đã ghép đôi và cấp quyền tại máy.")
-            self.button("Dừng Live",lambda:self.bot.live_stop.set() if self.bot else None)
+            self.button("Dừng Live",self.stop_local_live)
             self.label("Quay video và RTMPS: chưa chuyển sang Windows.")
         elif page=="File":
             self.label("Thư mục nhận tệp Telegram")
@@ -529,6 +574,7 @@ class App:
             try: self.entry.insert(0,keyring.get_password("ASO2-Windows","telegram") or "")
             except Exception: pass
             self.button("Cài đặt ChatGPT / Gemini",self.configure_ai)
+            self.button("Ảnh khi khởi động / thức dậy",self.configure_auto_capture)
             self.button("Kết nối bot",self.connect)
             self.button("Tạo mã ghép đôi 6 số",self.pair)
             self.button("Ngắt kết nối và thu hồi quyền",self.disconnect)
@@ -616,6 +662,102 @@ class App:
             if win.winfo_exists():
                 refresh_models();win.after(120000,periodic)
         if refresh:win.after(50,periodic)
+    def auto_config_save(self,value):
+        try:
+            cfg=dict(self.cfg,auto_capture=value);save(cfg);self.cfg=cfg;self.auto_config=value
+            if self.bot:self.bot.auto_config=dict(value)
+            return True
+        except Exception:
+            self.status.set("Không lưu được tùy chọn ảnh tự động.");return False
+    def cancel_auto(self):
+        self.auto_pending=None
+        if self.bot:self.bot.auto_generation+=1
+        if self.auto_banner is not None:
+            with contextlib.suppress(tk.TclError):self.auto_banner.destroy()
+            self.auto_banner=None
+    def disable_auto(self):
+        self.cancel_auto()
+        self.auto_config={}
+        if self.bot:self.bot.auto_config={}
+        self.auto_config_save({})
+    def configure_auto_capture(self):
+        win=tk.Toplevel(self.root);win.title("Ảnh khi khởi động / thức dậy");win.geometry("520x300")
+        enabled=tk.BooleanVar(value=bool(isinstance(self.auto_config,dict) and self.auto_config.get("enabled")))
+        delay=tk.StringVar(value=str(self.auto_config.get("delay",30) if isinstance(self.auto_config,dict) else 30))
+        ttk.Checkbutton(win,text="Tự gửi một ảnh màn hình sau khi bot sẵn sàng",variable=enabled).pack(anchor="w",padx=16,pady=14)
+        ttk.Label(win,text="Thời gian chờ (giây)").pack(anchor="w",padx=16)
+        ttk.Combobox(win,state="readonly",values=tuple(map(str,AUTO_DELAYS)),textvariable=delay).pack(anchor="w",padx=16,pady=6)
+        ttk.Label(win,text="Chỉ gửi khi màn hình mở khóa, bot đã ghép đôi, không đang Live. Khi mở ASO2 lần sau, tự kết nối lại với quyền màn hình đã lưu; không khôi phục quyền file/app.",wraplength=480).pack(anchor="w",padx=16,pady=8)
+        def apply():
+            if not enabled.get():self.disable_auto();win.destroy();return
+            bot=self.bot
+            if not bot or not bot.permitted(bot.owner) or not bot.capture:
+                messagebox.showwarning("ASO2","Ghép đôi bot và bật chia sẻ màn hình trên máy trước.",parent=win);return
+            if not auto_config_valid(self.auto_config,bot.token,bot.owner):
+                if not messagebox.askyesno("ASO2","Cho phép gửi một ảnh tự động tới chủ bot sau khởi động/thức dậy, và lưu quyền kết nối màn hình cho lần mở ASO2 sau?",parent=win):return
+            if delay.get() not in tuple(map(str,AUTO_DELAYS)):return
+            self.cancel_auto()
+            if self.auto_config_save({"enabled":True,"owner":bot.owner,"binding":auto_binding(bot.token),"delay":int(delay.get())}):
+                self.status.set("Đã bật ảnh tự động cho lần khởi động/thức dậy tiếp theo.");win.destroy()
+        ttk.Button(win,text="Lưu",command=apply).pack(pady=10)
+    def resume_auto(self):
+        if self.bot or not isinstance(self.auto_config,dict):return
+        try:token=keyring.get_password("ASO2-Windows","telegram") or ""
+        except Exception:return
+        uid=self.auto_config.get("owner")
+        if not TOKEN.fullmatch(token) or not auto_config_valid(self.auto_config,token,uid):return
+        bot=Bot(token,self.events);bot.owner=uid;bot.ai_config=dict(self.ai_config)
+        self.bot=bot;self.remote.set(True);self.capture.set(True);self.sync()
+        threading.Thread(target=bot.run,daemon=True).start()
+        self.schedule_auto("launch")
+    def schedule_auto(self,kind):
+        bot=self.bot
+        if not bot or not bot.permitted(bot.owner) or not bot.capture or not auto_config_valid(bot.auto_config,bot.token,bot.owner):return
+        self.cancel_auto()
+        self.auto_pending=[bot,bot.owner,bot.auto_generation,kind,time.monotonic()+600,None]
+    def tick_auto(self):
+        current=sleep_offset()
+        if resumed(self.sleep_sample,current):self.schedule_auto("wake")
+        self.sleep_sample=current
+        try:
+            while True:
+                ok=self.auto_result.get_nowait()
+                self.status.set("Đã gửi ảnh tự động." if ok else "Đã bỏ qua hoặc không gửi được ảnh tự động.")
+        except queue.Empty:pass
+        if self.auto_thread is not None and not self.auto_thread.is_alive():
+            self.auto_thread=None
+            if self.auto_banner is not None:
+                with contextlib.suppress(tk.TclError):self.auto_banner.destroy()
+                self.auto_banner=None
+        if not self.auto_pending:return
+        bot,uid,generation,kind,expires,due=self.auto_pending
+        now=time.monotonic()
+        if self.bot is not bot or bot.auto_generation!=generation or not bot.permitted(uid) or not bot.capture or not auto_config_valid(bot.auto_config,bot.token,uid) or now>=expires:
+            self.cancel_auto();return
+        if not bot.connected:
+            self.auto_pending[5]=None
+            if self.auto_banner is not None:self.auto_banner.destroy();self.auto_banner=None
+            return
+        if due is None:
+            self.auto_pending[5]=now+bot.auto_config["delay"]
+            if desktop_unlocked():
+                banner=tk.Toplevel(self.root);self.auto_banner=banner
+                banner.title("ASO2 · Ảnh tự động");banner.geometry("420x130");banner.attributes("-topmost",True)
+                ttk.Label(banner,text="ASO2 sẽ gửi một ảnh màn hình sau "+str(bot.auto_config["delay"])+" giây.",wraplength=390).pack(pady=12)
+                ttk.Button(banner,text="Hủy lần chụp này",command=self.cancel_auto).pack()
+                banner.protocol("WM_DELETE_WINDOW",self.cancel_auto)
+            return
+        if now<due:return
+        self.auto_pending=None
+        if self.auto_banner is None or not bot.automatic_allowed(uid,generation) or self.auto_thread is not None:
+            self.cancel_auto();self.status.set("Đã bỏ qua ảnh tự động: màn hình chưa sẵn sàng hoặc đang Live.");return
+        def send():
+            try:
+                guard=lambda:bot.automatic_allowed(uid,generation)
+                if guard():bot.reply(uid,"ASO2: ảnh tự động sau khởi động/thức dậy theo cài đặt trên Windows.")
+                self.auto_result.put(bool(bot.photo(uid,guard=guard)))
+            except Exception:self.auto_result.put(False)
+        self.auto_thread=threading.Thread(target=send,daemon=True);self.auto_thread.start()
     def connect(self):
         token=self.entry.get().strip()
         if not TOKEN.fullmatch(token): messagebox.showerror("ASO2","Token không hợp lệ"); return
@@ -627,7 +769,9 @@ class App:
     def pair(self):
         if not self.bot: messagebox.showinfo("ASO2","Kết nối bot trước."); return
         code=self.bot.pair(); messagebox.showinfo("ASO2","Gửi /pair "+code+" vào bot riêng trong 5 phút.")
-    def disconnect(self):
+    def disconnect(self,revoke=True):
+        if revoke:self.disable_auto()
+        else:self.cancel_auto()
         if self.bot:self.bot.stop.set();self.bot.live_stop.set()
         self.bot=None; self.remote.set(False); self.capture.set(False); self.receive.set(False);self.file_allowed.set(False);self.apps_allowed.set(False)
         self.selected_drives={};self.drive_status.set("Chưa chọn ổ chia sẻ")
@@ -636,7 +780,13 @@ class App:
         if self.bot:
             self.bot.enabled=self.remote.get(); self.bot.capture=self.capture.get(); self.bot.incoming=self.receive.get(); self.bot.directory=self.folder.get()
             self.bot.file_allowed=self.file_allowed.get();self.bot.apps_allowed=self.apps_allowed.get();self.bot.drive_allowed=dict(self.selected_drives)
-            if not self.bot.enabled or not self.bot.capture:self.bot.live_stop.set()
+            if not self.bot.enabled or not self.bot.capture:
+                self.bot.live_stop.set()
+                if self.auto_config:self.disable_auto()
+            self.bot.auto_config=dict(self.auto_config) if isinstance(self.auto_config,dict) else {}
+    def stop_local_live(self):
+        self.cancel_auto()
+        if self.bot:self.bot.live_stop.set()
     def choose_drives(self):
         available=local_drives()
         win=tk.Toplevel(self.root);win.title("Chọn ổ đĩa chia sẻ");win.geometry("460x460")
@@ -684,13 +834,15 @@ class App:
                         threading.Thread(target=bot.reply,args=(uid,"Đã áp dụng tùy chọn giữ sáng." if ok else "Windows từ chối tùy chọn giữ sáng."),daemon=True).start()
             elif k=="pair" and self.bot and self.bot.owner==v:
                 if not self.bot.enabled:
+                    self.disable_auto()
                     for var in (self.remote,self.capture,self.receive,self.file_allowed,self.apps_allowed):var.set(False)
                     self.selected_drives={};self.drive_status.set("Chưa chọn ổ chia sẻ");self.sync()
                 self.status.set("Đã ghép đôi chủ sở hữu · bật quyền tại Trang chủ")
         if self.awake_until is not None and time.monotonic()>=self.awake_until:self.keep_awake(None)
+        self.tick_auto()
         self.root.after(200,self.tick)
     def close(self):
-        self.disconnect()
+        self.disconnect(revoke=False)
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
         self.root.destroy()
 
@@ -799,6 +951,19 @@ def selftest():
             assert bot.receive_doc(1,doc)
             assert bot.receive_doc(1,doc)
             assert (dest/"a.txt").read_bytes()==b"abc" and (dest/"a (1).txt").read_bytes()==b"abc"
+    token="12345:"+("x"*30)
+    cfg={"enabled":True,"owner":1,"binding":auto_binding(token),"delay":30}
+    assert auto_config_valid(cfg,token,1) and not auto_config_valid(cfg,token,2)
+    assert not auto_config_valid(cfg,token+"x",1)
+    assert not auto_config_valid(dict(cfg,enabled=False),token,1)
+    assert not auto_config_valid(dict(cfg,delay=0),token,1)
+    assert resumed(1000,3000) and not resumed(1000,1005) and not resumed(None,5000)
+    bot.token=token;bot.owner=1;bot.enabled=True;bot.capture=True;bot.connected=True;bot.auto_config=cfg;bot.auto_generation=4
+    with patch(__name__+".desktop_unlocked",return_value=True):
+        assert bot.automatic_allowed(1,4) and not bot.automatic_allowed(2,4) and not bot.automatic_allowed(1,3)
+        bot.capture=False;assert not bot.automatic_allowed(1,4);bot.capture=True
+    with patch(__name__+".desktop_unlocked",return_value=False):assert not bot.automatic_allowed(1,4)
+    print("ASO2_WINDOWS_AUTO_CAPTURE_SCOPE_PASS")
     print("ASO2_WINDOWS_REGRESSION_PASS")
     print("ASO2_WINDOWS_SELFTEST_PASS")
 
