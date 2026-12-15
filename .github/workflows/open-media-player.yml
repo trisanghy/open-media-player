@@ -157,7 +157,7 @@ jobs:
             open-media-player/dist/playback-real.png
             open-media-player/dist/VLCKIT-ARCHIVE-SHA256.txt
       - name: Archive first-party local-test package and evidence (no VLCKit binary)
-        if: ${{ always() && !cancelled() && steps.local_package.outcome == 'success' }}
+        if: ${{ github.ref == 'refs/heads/experiment/open-media-player-lab' && always() && !cancelled() && steps.local_package.outcome == 'success' }}
         env:
           CAPTURE_RESULT: ${{ steps.capture.outcome }}
           HOME_RESULT: ${{ steps.home.outcome }}
