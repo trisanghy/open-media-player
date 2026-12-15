@@ -102,7 +102,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         login.target = self; login.action = #selector(changeLogin)
         hidden.target = self; hidden.action = #selector(savePreferences)
         remote.target = self; remote.action = #selector(savePreferences)
-        buildWindow(); buildMenu()
+        buildMainMenu(); buildWindow(); buildMenu()
         updatePairLabel()
         timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
         if remote.state == .on { startBot() }
@@ -111,10 +111,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func buildWindow() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 640), styleMask: [.titled,.closable,.miniaturizable], backing: .buffered, defer: false)
-        window.title = "ASO2 · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
+        window.title = "ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram Live"; window.isReleasedWhenClosed = false; window.delegate = self
         let header = label("ASO2"); header.font = .systemFont(ofSize: 27, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Phát màn hình Mac tới kênh Telegram riêng · Python TLS tích hợp · không cần Homebrew.")
         subtitle.textColor = .secondaryLabelColor
+        for field in [server, key, watch, token] {
+            field.isEditable = true
+            field.isSelectable = true
+        }
         server.placeholderString = "rtmps://dc…rtmp.t.me/s/"
         watch.placeholderString = "https://t.me/c/…/… (tùy chọn)"
         let streamSettings = NSStackView(views: [resolution, rate, duration, encoder]); streamSettings.spacing = 8
@@ -129,6 +133,37 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 22),stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -22),stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 18),stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -18)])
         for v in stack.arrangedSubviews where v is NSStackView || v is NSBox || v === status || v === subtitle || v === privacy { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         window.center()
+    }
+    // Native responder-chain editing shortcuts for the field editor.
+    // Secure fields retain the system restrictions on copying secrets.
+    private func buildMainMenu() {
+        let main = NSMenu(title: "Main")
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "ASO2")
+        let quitItem = NSMenuItem(title: "Thoát ASO2", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Sửa")
+        func command(_ title: String, _ action: String, _ key: String, shift: Bool = false) {
+            let item = NSMenuItem(title: title, action: NSSelectorFromString(action), keyEquivalent: key)
+            item.target = nil
+            item.keyEquivalentModifierMask = shift ? [.command, .shift] : [.command]
+            edit.addItem(item)
+        }
+        command("Hoàn tác", "undo:", "z")
+        command("Làm lại", "redo:", "z", shift: true)
+        edit.addItem(.separator())
+        command("Cắt", "cut:", "x")
+        command("Sao chép", "copy:", "c")
+        command("Dán", "paste:", "v")
+        command("Chọn tất cả", "selectAll:", "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
     }
     private func buildMenu() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -293,7 +328,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }; return
         }
         guard uid == botOwner else { return }
-        if text == "/version" { reply("ASO2 1.0.1 · Telegram core 1.0.36"); return }
+        if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
         if ["/start","/help","/h"].contains(text) { reply("/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
