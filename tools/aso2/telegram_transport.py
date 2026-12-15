@@ -690,8 +690,8 @@ def run(root,folder):
         stopped=True
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     def alive():return not stopped and os.getppid()==parent and folder.is_dir()
-    name=''
-    def status(s,ready=False):write(folder/'state.json',{'status':s,'username':name,'ready':ready})
+    name='';launcher=None
+    def status(s,ready=False):write(folder/'state.json',{'status':s,'username':name,'ready':ready,'launcher_version':launcher['version'] if isinstance(launcher,dict) else ''})
     try:
         lock=open(root/'telegram.lock','a')
         until=time.monotonic()+8

@@ -13,7 +13,23 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let fm = FileManager.default
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/ASO2", isDirectory: true)
     private var window: NSWindow!
-    private var advancedWindow: NSPanel?
+    private let accent = NSColor(calibratedRed:0.53,green:0.32,blue:0.94,alpha:1)
+    private let pageHost=NSView()
+    private var pages:[String:NSView]=[:]
+    private var navButtons:[String:NSButton]=[:]
+    private var currentPage="home"
+    private let homeConnection=NSTextField(labelWithString:"Đang kết nối Telegram…")
+    private let homeVersion=NSTextField(labelWithString:"Launcher: —")
+    private let homeBot=NSTextField(wrappingLabelWithString:"Chưa kết nối")
+    private let homeScreen=NSTextField(labelWithString:"Đang kiểm tra")
+    private let homeActivity=NSTextField(wrappingLabelWithString:"Sẵn sàng")
+    private let homeUptime=NSTextField(labelWithString:"")
+    private let homeReady=NSTextField(labelWithString:"Đang khởi động")
+    private let awakeChoice=NSPopUpButton()
+    private let awakeDetail=NSTextField(labelWithString:"Tắt")
+    private let liveButton=NSButton()
+    private let openedAt=Date()
+    private var activeLauncherVersion=""
     private let advancedStatus = NSTextField(wrappingLabelWithString: "Sẵn sàng.")
     private let downloadsSwitch = NSSwitch()
     private var item: NSStatusItem!
@@ -105,6 +121,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func setStatus(_ s: String) {
         status.stringValue = s
         advancedStatus.stringValue = s
+        homeActivity.stringValue = s
         item?.button?.title = process != nil && !stopping ? "● ASO2" : "ASO2"
     }
     private func selectedInt(_ p: NSPopUpButton, fallback: Int) -> Int { Int(p.selectedItem?.representedObject as? String ?? "") ?? fallback }
@@ -178,13 +195,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let symbol=symbol,let image=NSImage(systemSymbolName:symbol,accessibilityDescription:nil) {
             b.image=image;b.imagePosition = .imageLeading
         }
-        if primary {b.bezelColor=NSColor.systemGreen;b.keyEquivalent="\r"}
+        if primary {b.bezelColor=accent}
         b.heightAnchor.constraint(greaterThanOrEqualToConstant:32).isActive=true
         return b
     }
     private func sectionTitle(_ title:String,_ symbol:String) -> NSStackView {
         let image=NSImageView(image:NSImage(systemSymbolName:symbol,accessibilityDescription:nil) ?? NSImage(size:NSSize(width:18,height:18)))
-        image.contentTintColor = .systemGreen
+        image.contentTintColor = accent
         image.widthAnchor.constraint(equalToConstant:22).isActive=true
         image.heightAnchor.constraint(equalToConstant:22).isActive=true
         let text=heading(title)
@@ -193,9 +210,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func card(_ title:String,_ symbol:String,_ views:[NSView]) -> NSView {
         let panel=NSView();panel.wantsLayer=true
-        panel.layer?.backgroundColor=NSColor(calibratedWhite:0.135,alpha:1).cgColor
+        panel.layer?.backgroundColor=NSColor(calibratedRed:0.115,green:0.118,blue:0.155,alpha:1).cgColor
         panel.layer?.cornerRadius=12;panel.layer?.borderWidth=1
-        panel.layer?.borderColor=NSColor(calibratedWhite:0.24,alpha:1).cgColor
+        panel.layer?.borderColor=NSColor(calibratedRed:0.23,green:0.23,blue:0.29,alpha:1).cgColor
         let stack=vertical([sectionTitle(title,symbol)]+views,spacing:9)
         stack.translatesAutoresizingMaskIntoConstraints=false;panel.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -212,116 +229,243 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         control.setContentHuggingPriority(.defaultHigh,for:.horizontal)
         return horizontal([text,control])
     }
-    private func mountDashboard(_ stack:NSStackView,in target:NSWindow) {
-        let content=NSView();content.wantsLayer=true
-        content.layer?.backgroundColor=NSColor(calibratedWhite:0.085,alpha:1).cgColor
-        target.appearance=NSAppearance(named:.darkAqua)
-        target.contentView=content
-        let scroll=NSScrollView();scroll.translatesAutoresizingMaskIntoConstraints=false
+    private func symbol(_ name:String,size:CGFloat=24,color:NSColor = .white) -> NSImageView {
+        let image=NSImage(systemSymbolName:name,accessibilityDescription:nil) ?? NSImage(size:NSSize(width:size,height:size))
+        let view=NSImageView(image:image)
+        view.contentTintColor=color;view.imageScaling = .scaleProportionallyUpOrDown
+        NSLayoutConstraint.activate([view.widthAnchor.constraint(equalToConstant:size),view.heightAnchor.constraint(equalToConstant:size)])
+        return view
+    }
+    private func spacerView() -> NSView {
+        let view=NSView()
+        view.setContentHuggingPriority(.defaultLow,for:.horizontal)
+        view.setContentHuggingPriority(.defaultLow,for:.vertical)
+        return view
+    }
+    private func surface(_ content:NSView,inset:CGFloat=16) -> NSView {
+        let view=NSView();view.wantsLayer=true
+        view.layer?.backgroundColor=NSColor(calibratedRed:0.115,green:0.118,blue:0.155,alpha:1).cgColor
+        view.layer?.borderColor=NSColor(calibratedRed:0.23,green:0.23,blue:0.29,alpha:1).cgColor
+        view.layer?.cornerRadius=14;view.layer?.borderWidth=1
+        content.translatesAutoresizingMaskIntoConstraints=false;view.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo:view.leadingAnchor,constant:inset),
+            content.trailingAnchor.constraint(equalTo:view.trailingAnchor,constant:-inset),
+            content.topAnchor.constraint(equalTo:view.topAnchor,constant:inset),
+            content.bottomAnchor.constraint(equalTo:view.bottomAnchor,constant:-inset)
+        ])
+        return view
+    }
+    private func tile(_ title:String,_ icon:String,_ control:NSView,_ sub:NSView) -> NSView {
+        let text=NSTextField(wrappingLabelWithString:title)
+        text.font = .systemFont(ofSize:15,weight:.semibold);text.alignment = .center
+        let stack=NSStackView(views:[symbol(icon,size:32),text,control,sub])
+        stack.orientation = .vertical;stack.alignment = .centerX;stack.spacing=13
+        text.widthAnchor.constraint(equalTo:stack.widthAnchor).isActive=true
+        let view=surface(stack,inset:12)
+        view.heightAnchor.constraint(greaterThanOrEqualToConstant:154).isActive=true
+        return view
+    }
+    private func pageScroll(_ stack:NSStackView) -> NSScrollView {
+        let scroll=NSScrollView()
         scroll.drawsBackground=false;scroll.hasVerticalScroller=true;scroll.autohidesScrollers=true
         let document=DashboardDocumentView()
         document.translatesAutoresizingMaskIntoConstraints=false
-        scroll.documentView=document;content.addSubview(scroll)
+        scroll.documentView=document
         stack.translatesAutoresizingMaskIntoConstraints=false;document.addSubview(stack)
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo:content.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo:content.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo:content.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo:content.bottomAnchor),
             document.leadingAnchor.constraint(equalTo:scroll.contentView.leadingAnchor),
             document.topAnchor.constraint(equalTo:scroll.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor),
-            stack.leadingAnchor.constraint(equalTo:document.leadingAnchor,constant:18),
-            stack.trailingAnchor.constraint(equalTo:document.trailingAnchor,constant:-18),
-            stack.topAnchor.constraint(equalTo:document.topAnchor,constant:16),
-            stack.bottomAnchor.constraint(equalTo:document.bottomAnchor,constant:-16)
+            stack.leadingAnchor.constraint(equalTo:document.leadingAnchor,constant:22),
+            stack.trailingAnchor.constraint(equalTo:document.trailingAnchor,constant:-22),
+            stack.topAnchor.constraint(equalTo:document.topAnchor,constant:22),
+            stack.bottomAnchor.constraint(equalTo:document.bottomAnchor,constant:-22)
         ])
+        return scroll
+    }
+    private func addPage(_ name:String,_ content:NSStackView) {
+        let page=pageScroll(content)
+        page.translatesAutoresizingMaskIntoConstraints=false;pageHost.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.leadingAnchor.constraint(equalTo:pageHost.leadingAnchor),
+            page.trailingAnchor.constraint(equalTo:pageHost.trailingAnchor),
+            page.topAnchor.constraint(equalTo:pageHost.topAnchor),
+            page.bottomAnchor.constraint(equalTo:pageHost.bottomAnchor)
+        ])
+        pages[name]=page;page.isHidden=true
+    }
+    private func showPage(_ name:String) {
+        guard pages[name] != nil else {return}
+        // Finish editing the field editor before hiding a page.
+        window.makeFirstResponder(nil)
+        currentPage=name
+        for (key,page) in pages {page.isHidden = key != name}
+        for (key,button) in navButtons {
+            button.layer?.backgroundColor=(key==name ? accent : NSColor.clear).cgColor
+            button.contentTintColor=key==name ? .white : .secondaryLabelColor
+        }
+    }
+    @objc private func navigate(_ sender:NSButton) {
+        guard let name=sender.identifier?.rawValue else {return}
+        showPage(name)
+    }
+    private func navButton(_ key:String,_ title:String,_ icon:String) -> NSButton {
+        let b=NSButton(title:title,target:self,action:#selector(navigate(_:)))
+        b.identifier=NSUserInterfaceItemIdentifier(key);b.isBordered=false;b.alignment = .left
+        b.font = .systemFont(ofSize:14,weight:.semibold)
+        b.image=NSImage(systemSymbolName:icon,accessibilityDescription:nil);b.imagePosition = .imageLeading
+        b.wantsLayer=true;b.layer?.cornerRadius=9
+        b.heightAnchor.constraint(equalToConstant:42).isActive=true
+        navButtons[key]=b;return b
+    }
+    private func buildHomePage() -> NSStackView {
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
+        let name=Host.current().localizedName ?? "Mac"
+        homeConnection.font = .systemFont(ofSize:13);homeConnection.textColor = .secondaryLabelColor
+        homeVersion.font = .systemFont(ofSize:12,weight:.medium);homeVersion.textColor = .secondaryLabelColor
+        homeVersion.setContentHuggingPriority(.required,for:.horizontal)
+        let host=horizontal([symbol("laptopcomputer",size:36),vertical([heading(name,size:22),homeConnection],spacing:4),spacerView(),homeVersion],spacing:14)
+        let header=surface(host)
+        fill(awakeChoice,[("Tắt","off"),("15 phút","15"),("30 phút","30"),("60 phút","60"),("120 phút","120"),("Luôn bật","always"),("Tùy chỉnh…","custom"),("Đang hẹn giờ","active")],selected:"off")
+        awakeChoice.target=self;awakeChoice.action=#selector(changeAwakeChoice)
+        awakeDetail.font = .systemFont(ofSize:11);awakeDetail.textColor = .secondaryLabelColor
+        awakeChoice.widthAnchor.constraint(equalToConstant:142).isActive=true
+        let tiles=horizontal([
+            tile("Live ảnh qua bot","play.rectangle",mediaConsent,detail("Cho phép chụp / quay")),
+            tile("Nhận file","arrow.down.arrow.up",downloadsSwitch,detail("~/Downloads")),
+            tile("Giữ màn hình sáng","sun.max",awakeChoice,awakeDetail)
+        ],equal:true,spacing:12)
+        tiles.alignment = .top
+        liveButton.target=self;liveButton.action=#selector(toggleLiveFromHome)
+        liveButton.title="Bắt đầu Live";liveButton.bezelStyle = .rounded
+        liveButton.controlSize = .large;liveButton.bezelColor=accent
+        liveButton.font = .systemFont(ofSize:18,weight:.semibold)
+        liveButton.image=NSImage(systemSymbolName:"play.fill",accessibilityDescription:nil);liveButton.imagePosition = .imageLeading
+        liveButton.heightAnchor.constraint(equalToConstant:52).isActive=true
+        homeBot.font = .systemFont(ofSize:12);homeBot.textColor = .secondaryLabelColor
+        homeScreen.font = .systemFont(ofSize:12);homeScreen.textColor = .secondaryLabelColor
+        let telegram=vertical([horizontal([symbol("paperplane.fill",size:19,color:.systemBlue),heading("Telegram",size:14)]),homeBot],spacing:8)
+        let files=vertical([horizontal([symbol("folder",size:19),heading("Thư mục nhận file",size:14)]),detail("~/Downloads")],spacing:8)
+        let permission=vertical([horizontal([symbol("rectangle.on.rectangle",size:19),heading("Ghi màn hình",size:14)]),homeScreen],spacing:8)
+        let summary=surface(horizontal([telegram,files,permission],equal:true,spacing:14))
+        homeUptime.font = .systemFont(ofSize:11);homeUptime.textColor = .secondaryLabelColor
+        homeActivity.font = .systemFont(ofSize:12);homeActivity.textColor = .secondaryLabelColor
+        homeVersion.stringValue="ASO2 "+version+"  |  Launcher —"
+        return vertical([header,tiles,liveButton,summary,homeActivity,homeUptime],spacing:16)
     }
     private func buildWindow() {
         let visible=NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1000,height:760)
-        let width=min(940,max(740,visible.width-50))
-        let height=min(690,max(480,visible.height-50))
+        let width=min(1120,max(860,visible.width-50))
+        let height=min(730,max(510,visible.height-50))
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:width,height:height),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-        window.title="ASO2 · "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?")
-        window.contentMinSize=NSSize(width:740,height:440);window.isReleasedWhenClosed=false;window.delegate=self
+        window.title="ASO2 "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?")
+        window.contentMinSize=NSSize(width:860,height:500);window.isReleasedWhenClosed=false;window.delegate=self
+        window.appearance=NSAppearance(named:.darkAqua)
         for field in [server,key,watch,token] {field.isEditable=true;field.isSelectable=true;field.controlSize = .regular}
         server.placeholderString="rtmps://…rtmp.t.me/s/"
         watch.placeholderString="https://t.me/c/…/… (tùy chọn)"
         downloadsSwitch.target=self;downloadsSwitch.action=#selector(toggleDownloads)
-        status.font = .systemFont(ofSize:12);status.textColor = .secondaryLabelColor
-        botConnection.font = .systemFont(ofSize:14,weight:.medium)
-        ownerLabel.font = .systemFont(ofSize:12);ownerLabel.textColor = .secondaryLabelColor
-        ownerLabel.lineBreakMode = .byTruncatingTail
-        for field in [screenPermission,fileStatus,updateStatus,mediaStatus,appsStatus,advancedStatus] {
+        for field in [status,ownerLabel,screenPermission,fileStatus,updateStatus,mediaStatus,appsStatus,advancedStatus] {
             field.font = .systemFont(ofSize:12);field.textColor = .secondaryLabelColor
         }
-        let brand=vertical([heading("ASO2",size:29),detail("Phát LIVE và điều khiển Mac qua Telegram")],spacing:3)
-        brand.setContentHuggingPriority(.defaultLow,for:.horizontal)
-        let advanced=dashboardButton("Nâng cao",#selector(showAdvanced),"gearshape")
-        let top=horizontal([brand,advanced],spacing:14)
-
-        let inputs=vertical([row("Server URL",server),row("Stream Key",key),row("Link xem",watch)],spacing:8)
-        inputs.setContentHuggingPriority(.defaultLow,for:.horizontal)
-        let quality=vertical([heading("Chất lượng",size:13),horizontal([resolution,rate],equal:true),horizontal([duration,encoder],equal:true)],spacing:7)
-        quality.widthAnchor.constraint(equalToConstant:250).isActive=true
-        let stream=horizontal([inputs,quality],spacing:18);stream.alignment = .top
-        let controls=horizontal([
-            dashboardButton("Bắt đầu phát",#selector(startScreen),"play.fill",primary:true),
-            dashboardButton("Dừng Live",#selector(stopAll),"stop.fill"),
-            dashboardButton("Mở kênh LIVE",#selector(openWatch),"arrow.up.right.square")
-        ],equal:true)
-        let liveCard=card("Phát LIVE","dot.radiowaves.left.and.right",[stream,controls,status])
-
-        let botCard=card("Telegram Bot","paperplane.fill",[
-            botConnection,ownerLabel,
-            dashboardButton("Mở chat bot",#selector(openBotChat),"paperplane"),
-            dashboardButton("Cài đặt bot",#selector(showAdvanced),"gearshape")
+        botConnection.font = .systemFont(ofSize:14,weight:.medium)
+        ownerLabel.lineBreakMode = .byTruncatingTail
+        let content=NSView();content.wantsLayer=true
+        content.layer?.backgroundColor=NSColor(calibratedRed:0.067,green:0.071,blue:0.10,alpha:1).cgColor
+        window.contentView=content
+        let sidebar=NSView();sidebar.wantsLayer=true
+        sidebar.layer?.backgroundColor=NSColor(calibratedRed:0.096,green:0.099,blue:0.135,alpha:1).cgColor
+        let logo=horizontal([symbol("play.circle.fill",size:34,color:accent),vertical([heading("ASO2",size:25),detail("Mac ↔ Telegram")],spacing:3)],spacing:9)
+        homeReady.font = .systemFont(ofSize:12);homeReady.textColor = .secondaryLabelColor
+        let nav=vertical([logo,navButton("home","Trang chủ","house"),navButton("live","Live","play.circle"),navButton("files","File","folder"),navButton("apps","Ứng dụng","square.grid.2x2"),navButton("settings","Cài đặt","gearshape"),spacerView(),homeReady],spacing:13)
+        sidebar.translatesAutoresizingMaskIntoConstraints=false;pageHost.translatesAutoresizingMaskIntoConstraints=false
+        nav.translatesAutoresizingMaskIntoConstraints=false;sidebar.addSubview(nav)
+        content.addSubview(sidebar);content.addSubview(pageHost)
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo:content.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo:content.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo:content.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant:184),
+            nav.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:12),
+            nav.trailingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:-12),
+            nav.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:25),
+            nav.bottomAnchor.constraint(equalTo:sidebar.bottomAnchor,constant:-18),
+            pageHost.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor),
+            pageHost.trailingAnchor.constraint(equalTo:content.trailingAnchor),
+            pageHost.topAnchor.constraint(equalTo:content.topAnchor),
+            pageHost.bottomAnchor.constraint(equalTo:content.bottomAnchor)
         ])
-        let permissionCard=card("Quyền & Chia sẻ","checkmark.shield",[
-            horizontal([screenPermission,button("Kiểm tra",#selector(requestScreenPermission))]),
-            settingRow("Chụp / quay qua bot",mediaConsent),
-            settingRow("Nhận file vào Downloads",downloadsSwitch),
-            settingRow("Thư mục cơ bản",button("Chọn",#selector(chooseFileFolder))),
-            fileStatus
-        ])
-        let middle=horizontal([botCard,permissionCard],equal:true,spacing:12)
-        middle.alignment = .top
-        let tools=card("Cập nhật & Công cụ","arrow.down.circle",[
-            horizontal([
-                dashboardButton("Cập nhật ASO2",#selector(updateFromUI),"arrow.clockwise"),
-                dashboardButton("Giữ màn hình sáng",#selector(configureAwake),"sun.max"),
-                dashboardButton("Lưu RTMP",#selector(saveRTMPFromUI),"checkmark")
-            ],equal:true),updateStatus
-        ])
-        mountDashboard(vertical([top,liveCard,middle,tools],spacing:12),in:window)
-        buildAdvancedWindow()
-        window.center()
+        addPage("home",buildHomePage())
+        addPage("live",vertical([
+            heading("Live",size:27),detail("Cấu hình phát màn hình lên kênh Telegram riêng."),
+            card("Kết nối RTMP","dot.radiowaves.left.and.right",[row("Server URL",server),row("Stream Key",key),row("Link xem",watch)]),
+            card("Chất lượng","slider.horizontal.3",[settingRow("Độ phân giải",resolution),settingRow("FPS",rate),settingRow("Thời lượng",duration),settingRow("Bộ mã hóa",encoder)]),
+            horizontal([dashboardButton("Lưu cấu hình",#selector(saveRTMPFromUI),"checkmark",primary:true),dashboardButton("Test màu 60s",#selector(startTest)),dashboardButton("Mở kênh LIVE",#selector(openWatch),"arrow.up.right.square")],equal:true),
+            detail("Bật hoặc dừng phiên Live tại Trang chủ."),status
+        ],spacing:14))
+        addPage("files",vertical([
+            heading("File",size:27),detail("Quản lý file qua Telegram, nhận tài liệu tự động vào Downloads."),
+            card("Thư mục nhận file","arrow.down.to.line",[detail("~/Downloads"),dashboardButton("Mở Downloads",#selector(openDownloadsFolder),"folder")]),
+            card("Thư mục chia sẻ","folder",[fileStatus,horizontal([dashboardButton("Chọn thư mục",#selector(chooseFileFolder)),dashboardButton("Tắt chia sẻ",#selector(disableFileSharing))],equal:true)]),
+            detail("Chỉ chủ bot đã ghép đôi được truy cập thư mục đã cho phép. Bật hoặc tắt nhận file ở Trang chủ.")
+        ],spacing:14))
+        addPage("apps",vertical([
+            heading("Ứng dụng",size:27),detail("Chọn ứng dụng cho phép mở từ xa bằng Telegram."),
+            card("Quyền mở ứng dụng","square.grid.2x2",[appsStatus,dashboardButton("Chọn ứng dụng",#selector(chooseRemoteApps),"plus.circle",primary:true),dashboardButton("Tắt mở app từ xa",#selector(disableRemoteApps))]),
+            detail("Danh sách ứng dụng được hiển thị trong menu Ứng dụng Mac của bot.")
+        ],spacing:14))
+        addPage("settings",vertical([
+            heading("Cài đặt",size:27),
+            card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
+            card("Khởi động","power",[login,hidden,detail("Tự thông báo cho chủ bot khi ASO2 mở hoặc Mac thức dậy.")]),
+            card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
+            card("Cập nhật ASO2","arrow.clockwise",[dashboardButton("Kiểm tra và cập nhật",#selector(updateFromUI),"arrow.down.circle",primary:true),updateStatus,advancedStatus])
+        ],spacing:14))
+        showPage("home");refreshDashboard();window.center()
     }
-    private func buildAdvancedWindow() {
-        let panel=NSPanel(contentRect:NSRect(x:0,y:0,width:590,height:600),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
-        panel.title="ASO2 · Nâng cao";panel.isReleasedWhenClosed=false
-        panel.contentMinSize=NSSize(width:500,height:360)
-        let bot=card("Kết nối bot","paperplane",[
-            remote,row("Bot Token",token),
-            horizontal([dashboardButton("Lưu cài đặt bot",#selector(savePreferences)),dashboardButton("Ghép đôi",#selector(pair))],equal:true)
-        ])
-        let startup=card("Khởi động","power",[login,hidden])
-        let permission=card("Chia sẻ & Ứng dụng","folder",[
-            mediaStatus,appsStatus,
-            horizontal([button("Chọn app từ xa",#selector(chooseRemoteApps)),button("Tắt mở app",#selector(disableRemoteApps))],equal:true),
-            horizontal([button("Thư mục cơ bản",#selector(chooseFileFolder)),button("Tắt chia sẻ file",#selector(disableFileSharing))],equal:true)
-        ])
-        let diagnostics=card("Công cụ","wrench.and.screwdriver",[
-            horizontal([button("Test màu 60s",#selector(startTest)),button("Tắt giữ sáng",#selector(disableAwake))],equal:true),
-            advancedStatus,detail("Chỉ dùng kênh Telegram riêng. Không tự phát khi đăng nhập. Không thu micro. Quyền hệ thống do macOS quản lý.")
-        ])
-        mountDashboard(vertical([bot,startup,permission,diagnostics],spacing:12),in:panel)
-        advancedWindow=panel
+    @objc private func showAdvanced() {showPage("settings");showWindow()}
+    @objc private func openDownloadsFolder() {
+        NSWorkspace.shared.open(fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads",isDirectory:true))
     }
-    @objc private func showAdvanced() {
-        guard let panel=advancedWindow else {return}
-        if !panel.isVisible {panel.center()}
-        panel.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+    @objc private func toggleLiveFromHome() {
+        let sharing=botFolder.map{read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true} ?? false
+        if process?.isRunning == true || sharing {stopAll()}
+        else {startScreen()}
+        refreshDashboard()
+    }
+    @objc private func changeAwakeChoice() {
+        let value=awakeChoice.selectedItem?.representedObject as? String ?? "off"
+        switch value {
+        case "off":disableAwake()
+        case "always":setStatus(setAwake(nil))
+        case "custom":configureAwake()
+        case "active":break
+        default:if let n=Int(value){setStatus(setAwake(n))}
+        }
+        refreshDashboard()
+    }
+    private func refreshDashboard() {
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
+        let launcher=activeLauncherVersion.isEmpty ? "—" : activeLauncherVersion
+        homeVersion.stringValue="ASO2 "+version+"  |  Launcher "+launcher
+        homeConnection.stringValue=botReady ? "Đã kết nối Telegram" : (botActive ? "Đang kết nối Telegram…" : "Telegram chưa kết nối")
+        homeBot.stringValue=botUsername.isEmpty ? "Chưa kết nối" : "@"+botUsername+" · "+(botReady ? "Đã kết nối" : "Đang kết nối")
+        homeReady.stringValue=botReady ? "● Đang hoạt động" : "● Chưa kết nối"
+        homeReady.textColor=botReady ? .systemGreen : .secondaryLabelColor
+        homeScreen.stringValue=lastScreenPermission == true ? "Đã cấp quyền" : "Chưa cấp quyền"
+        homeScreen.textColor=lastScreenPermission == true ? .systemGreen : .secondaryLabelColor
+        let sharing=botFolder.map{read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true} ?? false
+        let active=process?.isRunning == true || sharing
+        liveButton.title=stopping ? "Đang dừng…" : (active ? "Dừng Live" : "Bắt đầu Live")
+        liveButton.image=NSImage(systemSymbolName:active ? "stop.fill" : "play.fill",accessibilityDescription:nil)
+        liveButton.bezelColor=active ? .systemRed : accent
+        liveButton.isEnabled = !updateBusy && !stopping
+        let awakeValue=displayAssertion == nil ? "off" : (displayDeadline == nil ? "always" : "active")
+        if awakeChoice.selectedItem?.representedObject as? String != awakeValue,let found=awakeChoice.itemArray.first(where:{$0.representedObject as? String == awakeValue}) {awakeChoice.select(found)}
+        awakeDetail.stringValue=displayAssertion == nil ? "Tắt" : (displayDeadline == nil ? "Đến khi tắt" : awakeSummary().replacingOccurrences(of:"Giữ màn hình sáng: ",with:""))
+        let uptime=Int(ProcessInfo.processInfo.systemUptime)
+        homeUptime.stringValue="Mac hoạt động: \(uptime/3600) giờ \((uptime%3600)/60) phút  ·  Lần mở: "+openedAt.formatted(date:.abbreviated,time:.shortened)
     }
     @objc private func toggleDownloads() {
         if downloadsSwitch.state == .on {enableDownloads()}else{disableDownloads()}
@@ -374,7 +518,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        advancedWindow?.orderOut(nil); sender.orderOut(nil); NSApp.setActivationPolicy(.accessory); return false
+        sender.orderOut(nil); NSApp.setActivationPolicy(.accessory); return false
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool { showWindow(); return true }
     @objc private func changeLogin() {
@@ -706,6 +850,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func tick() {
+        defer {if window?.isVisible == true {refreshDashboard()}}
         tickBot()
         tickUpdate()
         tickAwake()
@@ -765,7 +910,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         catch { completion(nil) }
     }
     private func stopBot() {
-        botActive = false; botReady = false; botUsername = ""
+        botActive = false; botReady = false; botUsername = ""; activeLauncherVersion = ""
         botConnection.stringValue = "Bot chưa kết nối."
         if let p = botProcess, p.isRunning { p.terminate() }
         botProcess = nil
@@ -844,6 +989,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let name = state["username"] as? String ?? ""
         if textMatch(name, #"^[A-Za-z0-9_]{5,32}$"#) { botUsername = name }
         botReady = state["ready"] as? Bool == true
+        if let v=state["launcher_version"] as? String,textMatch(v,#"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$"#) {activeLauncherVersion=v}
         if p.isRunning { flushLifecycleNotices(folder,sharing:sharing) }
         if let s = state["status"] as? String {
             botConnection.stringValue = botUsername.isEmpty || s.contains("@"+botUsername) ? s : "@"+botUsername+" · "+s

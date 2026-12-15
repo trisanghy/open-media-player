@@ -36,3 +36,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.21: receive Telegram photo arrays (largest resolution), video, animation, audio, voice and documents into Downloads; generate missing filenames, handle optional file size with bounded streaming, report batch outcomes and test actual file writing using mocked network. Existing paired-owner and local consent checks retained.
 
 1.0.22: paired-owner startup and macOS system-wake notifications with local event time, app and active launcher versions, RTMP/media/awake/permission status. Separate retry queue until Telegram reconnects; no notification on window focus. No credentials transmitted.
+
+1.0.23: approved purple sidebar dashboard with five real pages (Home/Live/File/Apps/Settings); one contextual Live start/stop button, native permission/receive controls, awake selector, actual active launcher version and connection status, RTMP/Python/FFmpeg architecture unchanged. No duplicate advanced panel.
