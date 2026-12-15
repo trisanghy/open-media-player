@@ -140,7 +140,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let autoScreenshotStatus=NSTextField(wrappingLabelWithString:"Tự gửi ảnh: tắt.")
     private var autoPending:(owner:Int64,kind:String,id:String,expires:Date,due:Date?)?
     private var autoCaptureUntil=Date.distantPast
-    private static let autoDelays=[5,10,15,30,60,120,300]
+    private static let autoDelays=[5,10,15,30,60,120,300,600,1200,1800,3600]
+    private static func autoExpiry(_ delay:Int)->TimeInterval {Double(delay+600)}
+    static func autoDelaySelftest()->Bool {autoDelays.contains(3600) && autoDelays.allSatisfy{autoExpiry($0)>Double($0)} && autoExpiry(3600)==4200}
     private func autoBinding()->String {SHA256.hash(data:Data(botToken.utf8)).map{String(format:"%02x",$0)}.joined()}
     private func autoConfig()->[String:Any] {read(root.appendingPathComponent("auto-capture.json"))}
     private func autoEnabled(_ d:[String:Any])->Bool {
@@ -193,7 +195,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let d=autoConfig()
         guard autoEnabled(d),autoScreenshot.state == .on,mediaConsent.state == .on,let owner=botOwner,let id=d["id"] as? String else{return}
         cancelAutoCapture()
-        autoPending=(owner,kind,id,Date().addingTimeInterval(600),nil)
+        autoPending=(owner,kind,id,Date().addingTimeInterval(Self.autoExpiry(d["delay"] as? Int ?? 30)),nil)
     }
     private func tickAutoCapture(_ folder:URL,sharing:Bool) {
         let d=autoConfig(),now=Date()
@@ -1724,7 +1726,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 if CommandLine.arguments.dropFirst().first == "--app-page-selftest" {
-    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && Controller.rtmpKeyboardSelftest() && AIModelCatalog.selftest()
+    let ok=Controller.appPageSelftest() && Controller.menuBarSelftest() && Controller.rtmpKeyboardSelftest() && Controller.autoDelaySelftest() && AIModelCatalog.selftest()
     if ok {print("ASO2_AI_MODEL_CATALOG_PARSE_PASS")}
     if ok {print("ASO2_MENU_BAR_PREFERENCE_PASS")}
     if ok {print("ASO2_RTMP_INLINE_CONTROLS_PASS")}

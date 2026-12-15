@@ -78,3 +78,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.42: split each 100-item file page across up to two 50-item Telegram messages to respect inline keyboard limits. Both halves refresh together when selecting files; stale second half cleared on short pages. Add message-count, button-limit and paired-edit regression coverage.
 
 1.0.43: optional local-consent single screenshot after launch/wake, selectable delay after Telegram readiness, bound to paired owner/token. Visible automatic capture status; skip locked/inactive sessions, active Live and updates. No automatic enabling or OS permission modification. Short-lived local readiness check before capture/upload and mocked scope test. Physical wake/lock behavior still needs device validation.
+
+1.0.44: extend optional wake/start screenshot delay to 10, 20, 30 and 60 minutes, retain existing choices, and extend pending lifetime by selected delay plus the existing 10-minute connection allowance. Existing local opt-in, paired owner, visible status, unlocked desktop and cancellation checks unchanged. Add delay regression selftest.
