@@ -1,5 +1,5 @@
 """Owner-only conversational AI. No tools, execution, filesystem context or media."""
-import base64, contextlib, json, queue, re, threading, time, urllib.request, urllib.error
+import base64, contextlib, json, mimetypes, queue, re, threading, time, urllib.request, urllib.error
 from pathlib import PurePath
 
 class ChatError(Exception):pass
@@ -62,22 +62,29 @@ class AlbumRouter:
             result.append((key[0],docs,caption,overflow))
         return result
 
-def attachment_type(name,provider):
-    ext=PurePath(name).suffix.lower()
-    images={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}
-    if ext in images:return images[ext]
-    if ext=='.pdf':return 'application/pdf'
-    if ext in ('.txt','.csv','.md','.json','.log','.xml','.html','.py','.swift','.js'):return 'text/plain'
-    if provider=='openai':
-        return {'.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pptx':'application/vnd.openxmlformats-officedocument.presentationml.presentation'}.get(ext)
-    return None
+def attachment_prompt(extra=''):
+    return 'Phân tích tài liệu này.'+('\nYêu cầu bổ sung: '+extra.strip() if extra.strip() else '')
+
+def attachment_type(name,provider,declared=None,data=b''):
+    # Detect common signatures before relying on extension or Telegram's MIME.
+    if data.startswith(b'%PDF-'):return 'application/pdf'
+    if data.startswith(b'\xff\xd8\xff'):return 'image/jpeg'
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):return 'image/png'
+    if data.startswith((b'GIF87a',b'GIF89a')):return 'image/gif'
+    if data[:4]==b'RIFF' and data[8:12]==b'WEBP':return 'image/webp'
+    if data and len(data)<=512*1024:
+        try:
+            text=data.decode('utf-8-sig')
+            if text and all(ord(c)>=32 or c in '\t\r\n' for c in text):return 'text/plain'
+        except UnicodeError:pass
+    guessed=mimetypes.guess_type(name,strict=False)[0]
+    if isinstance(declared,str) and declared!='application/octet-stream' and re.fullmatch(r'[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+',declared):return declared.lower()
+    return guessed or 'application/octet-stream'
 
 def fetch_attachment(opener,api,token,doc,provider,remaining,allowed):
     name=doc.get('file_name','');fid=doc.get('file_id','');size=doc.get('file_size')
     if not isinstance(name,str) or len(name)>255 or not isinstance(fid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,512}',fid):raise ChatError('Thông tin file không hợp lệ.')
     name=PurePath(name.replace('\\','/')).name
-    mime=attachment_type(name,provider)
-    if mime is None:raise ChatError('AI chưa hỗ trợ định dạng: '+name[:100])
     if size is not None and (type(size) is not int or not 0<size<=remaining):raise ChatError('Lô AI vượt giới hạn 12 MB hoặc file rỗng.')
     if not allowed():raise ChatError('Phiên AI đã thay đổi.')
     try:
@@ -94,7 +101,8 @@ def fetch_attachment(opener,api,token,doc,provider,remaining,allowed):
                 data.extend(chunk)
                 if len(data)>remaining or (actual is not None and len(data)>actual):raise ChatError('Lô AI vượt giới hạn 12 MB.')
         if not data or (actual is not None and len(data)!=actual):raise ChatError('File tải về không đủ.')
-        return name,mime,bytes(data)
+        raw=bytes(data)
+        return name,attachment_type(name,provider,doc.get('mime_type'),raw),raw
     except ChatError:raise
     except Exception:raise ChatError('Không tải được file từ Telegram.') from None
 
@@ -110,7 +118,7 @@ def attachment_parts(provider,attachments):
             continue
         encoded=base64.b64encode(data).decode('ascii')
         if provider=='openai':
-            if mime.startswith('image/'):result.append({'type':'input_image','image_url':'data:'+mime+';base64,'+encoded})
+            if mime in ('image/jpeg','image/png','image/webp','image/gif'):result.append({'type':'input_image','image_url':'data:'+mime+';base64,'+encoded})
             else:result.append({'type':'input_file','filename':name,'file_data':'data:'+mime+';base64,'+encoded})
         else:result.extend([{'text':'Tệp '+name},{'inline_data':{'mime_type':mime,'data':encoded}}])
     return result
@@ -156,7 +164,7 @@ def ask(opener,config,history,text,attachments=()):
         if len(data)>2_000_000:raise ChatError('Phản hồi AI quá lớn.')
         return parse_response(config[0],json.loads(data))
     except urllib.error.HTTPError as e:
-        messages={400:'Model hoặc yêu cầu không hợp lệ.',401:'API key không hợp lệ.',403:'API key chưa có quyền sử dụng model.',404:'Không tìm thấy model.',429:'Đã hết hạn mức hoặc bị giới hạn API.'}
+        messages={400:'Model từ chối yêu cầu hoặc định dạng file. Thử model khác; file không được lưu vào Downloads.',401:'API key không hợp lệ.',403:'API key chưa có quyền sử dụng model.',404:'Không tìm thấy model.',429:'Đã hết hạn mức hoặc bị giới hạn API.'}
         raise ChatError(messages.get(e.code,'Dịch vụ AI đang gặp lỗi.')) from None
     except (OSError,ValueError):raise ChatError('Không kết nối được AI. Kiểm tra mạng và API key.') from None
 
@@ -254,6 +262,15 @@ def selftest():
     assert parse_response('gemini',{'candidates':[{'content':{'parts':[{'text':'private thought','thought':True},{'text':'Hello'}]}}]})=='Hello'
     assert configuration({'provider':'gemini','gemini_key':'test-key-123456','gemini_model':'../other'}) is None
     assert chat_caption('/c Tóm tắt')=='Tóm tắt' and chat_caption('/chat')==''
+    assert attachment_prompt(chat_caption('/c'))==attachment_prompt(chat_caption('/chat'))=='Phân tích tài liệu này.'
+    assert attachment_prompt('Tóm tắt')=='Phân tích tài liệu này.\nYêu cầu bổ sung: Tóm tắt'
+    assert attachment_type('unknown.xyz','gemini',data=b'hello')=='text/plain'
+    assert attachment_type('no-extension','openai',data=b'\x00\xff')=='application/octet-stream'
+    assert attachment_type('unknown','gemini',data=b'%PDF-1.7')=='application/pdf'
+    assert attachment_type('sample.custom','gemini','application/x-custom',b'\x00')=='application/x-custom'
+    for config_ in (cfg,g):
+        req=build_request(config_,[],'Analyze',[('arbitrary.unknown','application/octet-stream',b'\x00\xff')])
+        assert b'AP8=' in req.data
     assert chat_caption('/chat@other','bot') is None and chat_caption('/chatty') is None
     router=AlbumRouter()
     assert router.add(7,'album',{'file_id':'one'},None,0)
@@ -276,7 +293,7 @@ def selftest():
             assert req.full_url.startswith('https://api.telegram.org/file/bot')
             return io.BytesIO(b'abc')
     doc={'file_name':'a.png','file_id':'abc','file_size':3}
-    assert fetch_attachment(Fake(),lambda *a:{'file_path':'photos/a.png','file_size':3},'token',doc,'openai',10,lambda:True)==('a.png','image/png',b'abc')
+    assert fetch_attachment(Fake(),lambda *a:{'file_path':'photos/a.png','file_size':3},'token',doc,'openai',10,lambda:True)==('a.png','text/plain',b'abc')
     for remaining in (2,0):
         try:fetch_attachment(Fake(),lambda *a:{},'token',doc,'openai',remaining,lambda:True)
         except ChatError:pass

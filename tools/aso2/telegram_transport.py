@@ -4,7 +4,7 @@ import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile,
 import certifi
 from media import Media, MEDIA_COMMANDS, live_minutes
 from shared_files import SharedFiles, document_message
-from ai_chat import AIChat, plain_text, chat_caption, AlbumRouter
+from ai_chat import AIChat, plain_text, chat_caption, AlbumRouter, attachment_prompt
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
@@ -694,7 +694,7 @@ def run(root,folder):
             if overflow:
                 files.reply(uid,'Lô có quá nhiều file; gửi lại tối đa 10 file.');return
             if caption is not None:
-                ai.submit(uid,caption or 'Hãy xem và phân tích các ảnh hoặc tài liệu đính kèm.',docs)
+                ai.submit(uid,attachment_prompt(caption),docs)
             else:
                 for item in docs:
                     try:files.background(uid,'put','',files.incoming(uid),item)
