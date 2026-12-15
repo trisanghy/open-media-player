@@ -35,6 +35,7 @@ mountpoint=""
 mounted=0
 old_stopped=0
 committed=0
+screen_permission=unknown
 cleanup(){
     rc=$?
     trap - EXIT
@@ -113,7 +114,8 @@ function run(argv){
         if(d.nonce!==argv[1] || d.version!==argv[2] || d.path!==path) return 'no'
         var app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(d.pid))
         if(!app || app.terminated || ObjC.unwrap(app.bundleIdentifier)!=='com.trisanghy.aso2') return 'no'
-        return ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path)===path ? 'yes':'no'
+        if(ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path)!==path) return 'no'
+        return d.screenPermission===true ? 'yes:granted' : d.screenPermission===false ? 'yes:not-granted' : 'yes:unknown'
     } catch(e){return 'no'}
 }
 JXA
@@ -127,7 +129,10 @@ open_verified(){
         pids="$(running_aso2 target)" || return 1
         if [[ "$v" =~ ^1\.0\.[0-9]+$ ]] && ((10#$patch>=32)); then
             answer="$(receipt_ok "$nonce" "$v")" || return 1
-            [[ "$answer" == yes && -n "$pids" ]] && return 0
+            if [[ "$answer" == yes:* && -n "$pids" ]]; then
+                screen_permission="$(printf '%s' "$answer" | cut -d: -f2)"
+                return 0
+            fi
         else
             [[ -n "$pids" ]] && { sleep 1; [[ -n "$(running_aso2 target)" ]] && return 0; }
         fi
@@ -191,13 +196,21 @@ if [[ -z "$identity" ]]; then
         if identity_available "$candidate"; then identity="$candidate"; break; fi
     done
 fi
+report_permission(){
+    case "$screen_permission" in
+        granted) echo 'Quyền ghi màn hình: macOS xác nhận đã cấp khi khởi động.';;
+        not-granted) echo 'Quyền ghi màn hình: macOS chưa xác nhận. Mở Cài đặt hệ thống > Privacy & Security > Screen & System Audio Recording, bật ASO2 rồi Quit & Reopen nếu macOS yêu cầu.';;
+        *) echo 'Quyền ghi màn hình: chưa có kết quả xác minh từ phiên bản đang chạy.';;
+    esac
+    echo "ASO2_SCREEN_PERMISSION=$screen_permission"
+}
 if [[ -n "$identity" ]]; then
     echo 'Chữ ký: sử dụng chứng chỉ ổn định có sẵn trong Keychain.'
     if [[ "$existing_adhoc" == 1 ]]; then echo 'Chuyển từ ad-hoc: macOS có thể cần cấp quyền lại một lần.'; fi
 else
     echo 'CẢNH BÁO: Không có chứng chỉ ký ổn định khả dụng. Dùng chữ ký CI ad-hoc; macOS có thể hỏi lại quyền khi cập nhật.'
 fi
-echo 'ASO2 installer r11 — % tải thực tế + % tổng theo các bước hoàn thành'
+echo 'ASO2 installer r12 — kiểm tra định danh chữ ký và quyền sau khởi động'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -265,6 +278,7 @@ if [[ -d "$target" ]]; then
                     open_verified "$installed" || fail "Không xác minh được ASO2 $installed đã khởi động."
                     committed=1
                     progress 100 "ASO2 $installed đã được khởi động lại từ đúng đường dẫn."
+                    report_permission
                     echo ASO2_UPDATE_OUTCOME=current; exit 0
                 fi
                 [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
@@ -338,7 +352,10 @@ if [[ -n "$identity" ]]; then
     [[ "$(certificate_fingerprint "$stage/ASO2.app" || true)" == "$identity" ]] || fail 'Chứng chỉ mới không đúng định danh đã chọn.'
     if [[ -n "$previous_requirement" ]]; then
         /usr/bin/codesign --verify --strict -R="$previous_requirement" "$stage/ASO2.app" || fail 'Bản mới không thỏa định danh chữ ký cũ; không thay thế.'
-        echo 'Định danh chữ ký cũ đã được xác minh.'
+        new_requirement="$(/usr/bin/codesign -d -r- "$stage/ASO2.app" 2>&1 | sed -n 's/^designated => //p')"
+        [[ -n "$new_requirement" ]] || fail 'Không đọc được định danh chữ ký mới.'
+        /usr/bin/codesign --verify --strict -R="$new_requirement" "$target" || fail 'Định danh chữ ký mới không tương thích với bản cũ; giữ nguyên bản cũ.'
+        echo 'Định danh chữ ký cũ và mới đã được xác minh hai chiều.'
     fi
 fi
 progress 90 'Ứng dụng hợp lệ. Đang cài đặt hoặc thay thế ASO2...'
@@ -360,4 +377,5 @@ committed=1
 if [[ -n "$backup" && -d "$backup" ]]; then rm -rf "$backup"; fi
 progress 100 "Đã cài và xác minh ASO2 $version đang chạy. Cấu hình được giữ nguyên."
 echo "Vị trí: $target"
+report_permission
 echo ASO2_UPDATE_OUTCOME=installed

@@ -376,7 +376,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let index=args.firstIndex(of:"--aso2-install-receipt"),index+1<args.count else {return}
         let nonce=args[index+1]
         guard UUID(uuidString:nonce) != nil else {return}
-        try? write(["nonce":nonce,"pid":Int(ProcessInfo.processInfo.processIdentifier),"version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "","path":Bundle.main.bundleURL.resolvingSymlinksInPath().path],"install-receipt.json")
+        try? write(["nonce":nonce,"pid":Int(ProcessInfo.processInfo.processIdentifier),"version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "","path":Bundle.main.bundleURL.resolvingSymlinksInPath().path,"screenPermission":CGPreflightScreenCaptureAccess()],"install-receipt.json")
     }
     // Native controls are kept alive; the advanced panel owns its fields separately.
     private func heading(_ text:String, size:CGFloat = 17) -> NSTextField {
@@ -641,7 +641,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 aiStatus,detail("Dùng hạn mức gói ChatGPT đủ điều kiện. Không tự chuyển sang API trả phí. Gemini dùng Antigravity chính thức; bản thử nghiệm hỗ trợ chat và file văn bản. Không tự chuyển API trả phí.")
             ]),
             card("Khởi động & giao diện","power",[login,hidden,settingRow("Hiện ASO2 trên thanh menu",menuBarVisible),detail("ASO2 không hiện ở Dock. Mở lại từ Applications. Khi chia sẻ màn hình, thanh menu vẫn báo đang hoạt động."),dashboardButton("Thoát ASO2",#selector(quit),"power")]),
-            card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
+            card("Quyền hệ thống","checkmark.shield",[screenPermission,mediaStatus,dashboardButton("Mở cài đặt quyền ghi màn hình",#selector(openScreenPrivacy)),dashboardButton("Kiểm tra quyền ghi màn hình",#selector(requestScreenPermission))]),
             card("Cập nhật ASO2","arrow.clockwise",[dashboardButton("Kiểm tra và cập nhật",#selector(updateFromUI),"arrow.down.circle",primary:true),updateStatus,advancedStatus])
         ],spacing:14))
         showPage("home");refreshDashboard();window.center()
@@ -1001,8 +1001,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let allowed = CGPreflightScreenCaptureAccess()
         if lastScreenPermission != allowed {
             lastScreenPermission = allowed
-            screenPermission.stringValue = allowed ? "Quyền ghi màn hình ASO2: đã cấp." : "Quyền ghi màn hình ASO2: chưa cấp hoặc cần mở lại ứng dụng."
+            screenPermission.stringValue = allowed ? "Quyền ghi màn hình ASO2: macOS xác nhận đã cấp." : "Quyền ghi màn hình ASO2: macOS chưa xác nhận. Bật quyền rồi Quit & Reopen nếu được yêu cầu."
         }
+    }
+    @objc private func openScreenPrivacy() {
+        if let url=URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+        setStatus("Bật ASO2 trong Cài đặt hệ thống. Nếu macOS yêu cầu, chọn Quit & Reopen; đóng cửa sổ ASO2 không phải thoát ứng dụng.")
     }
     @objc private func requestScreenPermission() {
         refreshScreenPermission()
@@ -1010,10 +1016,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             _ = CGRequestScreenCaptureAccess()
             refreshScreenPermission()
             if lastScreenPermission != true {
-                if let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                    NSWorkspace.shared.open(url)
-                }
-                setStatus("Bật quyền cho ASO2 trong Cài đặt hệ thống, rồi thoát và mở lại ASO2 nếu macOS yêu cầu.")
+                openScreenPrivacy()
             }
         } else { setStatus("macOS xác nhận ASO2 đã có quyền ghi màn hình.") }
     }

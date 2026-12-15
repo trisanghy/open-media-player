@@ -14,7 +14,13 @@ finish(){
     trap - EXIT
     if [[ "$rc" == 0 && "$result" == 1 ]];then
         if [[ "$outcome" == current ]]; then message='ASO2 đã ở phiên bản mới nhất.'
-        else message='Đã cài và xác minh ASO2 mới đang chạy. Dùng /status kiểm tra kết nối.';fi
+        else message='Đã cài và xác minh ASO2 mới đang chạy.';fi
+        permission="$(grep -a '^ASO2_SCREEN_PERMISSION=' "$root/update-worker.log" 2>/dev/null | tail -1 || true)"
+        case "$permission" in
+            ASO2_SCREEN_PERMISSION=granted) message="$message macOS xác nhận quyền ghi màn hình khi khởi động.";;
+            ASO2_SCREEN_PERMISSION=not-granted) message="$message Quyền ghi màn hình chưa được macOS xác nhận; kiểm tra Cài đặt hệ thống và Quit & Reopen nếu được yêu cầu.";;
+            *) message="$message Chưa xác minh được quyền ghi màn hình; xem /status.";;
+        esac
     else
         # Fixed labels only; never forward raw logs or credentials.
         last="$(grep -a '^\[Tổng' "$root/update-worker.log" 2>/dev/null | tail -1 || true)"

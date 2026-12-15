@@ -64,3 +64,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.35: fix two Swift compiler errors in the Gemini setup alert comparisons found in macOS ARM64 CI 49522293020; no functional or permission changes.
 
 1.0.36: separate documented standalone agy models catalog command from inference-only flags; accept bare model IDs and expose sanitized CLI failure categories. Keep login and usage checks and inference permissions unchanged. Add mocked command sequence regression test. Real account verification still required.
+
+1.0.37: update audit: validate signed old/new designated requirements in both directions before replacement when a stable existing signing identity is available; installer launch receipt reports actual CGPreflightScreenCaptureAccess result, and Telegram update status distinguishes app launch from OS consent. Add direct local privacy-settings button and explicit Quit & Reopen guidance. No TCC changes or guarantees for ad-hoc or OS reauthorization. Existing local signing identity selection remains unchanged.
