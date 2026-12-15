@@ -49,6 +49,11 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 work="$(mktemp -d "$parent/.aso2-download.XXXXXXXX")"
 curl_get(){ /usr/bin/curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 600 "$1" -o "$2"; }
+curl_download(){
+    # Native curl meter: real percentage, received bytes, speed and remaining time.
+    /usr/bin/curl --proto '=https' --proto-redir '=https' --fail --show-error --location --retry 3 --connect-timeout 15 --max-time 600 "$1" -o "$2"
+}
+
 plist(){ /usr/libexec/PlistBuddy -c "Print $2" "$1/Contents/Info.plist" 2>/dev/null; }
 checkapp(){
     [[ -d "$1" && ! -L "$1" && "$(plist "$1" CFBundleIdentifier)" == "$id" ]] &&
@@ -57,7 +62,7 @@ checkapp(){
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
-echo '[1/5] Kiểm tra bản ASO2 mới nhất... (installer r3 · nguồn tải trực tiếp)'
+echo '[1/5] Kiểm tra bản ASO2 mới nhất... (installer r4 · hiển thị tiến trình)'
 version=""
 source=release
 download_base=""
@@ -130,10 +135,10 @@ base="https://github.com/$repo/releases/download/aso2-v$version"
 echo "[2/5] Tải DMG $version ($arch)..."
 if [[ "$source" == download ]]; then
     curl_get "$download_base/SHA256SUMS" "$work/SHA256SUMS"
-    curl_get "$download_base/$name" "$work/$name"
+    curl_download "$download_base/$name" "$work/$name"
 elif [[ "$source" == release ]]; then
     curl_get "$base/SHA256SUMS" "$work/SHA256SUMS"
-    curl_get "$base/$name" "$work/$name"
+    curl_download "$base/$name" "$work/$name"
 else
     if [[ "$arch" == arm64 ]]; then
         artifact=16840926551
@@ -143,10 +148,19 @@ else
         zipsha=f8ef44e2706ffdee175805821376b47c32a5fe0c3a4f28480fde2fffde03e18f
     fi
     if command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then
-        gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$work/artifact.zip"
+        echo 'Đang tải artifact CI (tiến trình theo dung lượng đã nhận)...'
+        gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$work/artifact.zip" &
+        download_pid=$!
+        while kill -0 "$download_pid" 2>/dev/null; do
+            bytes="$(wc -c < "$work/artifact.zip" | tr -d ' ')"
+            printf '\rĐã tải %s MiB...' "$((bytes / 1048576))" >&2
+            sleep 1
+        done
+        printf '\n' >&2
+        wait "$download_pid"
     else
         # A release may have appeared during discovery. Try the public exact tag.
-        if curl_get "$base/SHA256SUMS" "$work/SHA256SUMS" && curl_get "$base/$name" "$work/$name"; then
+        if curl_get "$base/SHA256SUMS" "$work/SHA256SUMS" && curl_download "$base/$name" "$work/$name"; then
             source=release
         else
             fail 'Release công khai chưa có; GitHub yêu cầu đăng nhập để tải artifact CI. Không tải từ nguồn không xác minh.'
@@ -158,16 +172,20 @@ else
         unzip -p "$work/artifact.zip" "$name" > "$work/$name"
     fi
 fi
+echo "    Tải xong — đang kiểm tra SHA-256..."
 expected="$(awk -v n="$name" '$2==n {print $1}' "$work/SHA256SUMS")"
 [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Thiếu checksum hợp lệ.'
 actual="$(shasum -a 256 "$work/$name" | awk '{print $1}')"
 [[ "$actual" == "$expected" ]] || fail 'Checksum không khớp; giữ nguyên app cũ.'
 echo '[3/5] Kiểm tra ứng dụng tải về...'
+echo "    Đang mở DMG..."
 mountpoint="$work/mount"; mkdir "$mountpoint"
 hdiutil attach "$work/$name" -nobrowse -readonly -mountpoint "$mountpoint" -quiet
 mounted=1
 stage="$(mktemp -d "$parent/.aso2-stage.XXXXXXXX")"
+echo "    Đang sao chép ứng dụng vào vùng cài đặt..."
 ditto "$mountpoint/ASO2.app" "$stage/ASO2.app"
+echo "    Đang xác minh chữ ký ứng dụng..."
 checkapp "$stage/ASO2.app" || fail 'Chữ ký hoặc định danh không hợp lệ.'
 [[ "$(plist "$stage/ASO2.app" CFBundleShortVersionString)" == "$version" ]] || fail 'Phiên bản DMG không khớp.'
 file "$stage/ASO2.app/Contents/MacOS/ASO2" | grep -q "$arch" || fail 'DMG không đúng kiến trúc.'
@@ -187,6 +205,7 @@ function run(){
 }
 JXA
 old_stopped=1
+echo "    ASO2 cũ đã thoát. Đang thay thế ứng dụng..."
 if [[ -d "$target" ]]; then
     backup="$stage/old.app"
     mv "$target" "$backup"
