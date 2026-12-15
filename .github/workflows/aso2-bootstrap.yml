@@ -1,4 +1,4 @@
-name: ASO2 bootstrap verified release
+name: ASO2 bootstrap verified download
 on:
   push:
     branches: [tools/aso2]
@@ -12,11 +12,15 @@ jobs:
     if: github.ref == 'refs/heads/tools/aso2'
     runs-on: ubuntu-latest
     concurrency:
-      group: aso2-release
+      group: aso2-downloads
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: tools/aso2-downloads
+          path: distribution
       - name: Publish previously verified 1.0.1 DMGs
         shell: bash
         run: |
@@ -36,10 +40,23 @@ jobs:
           done
           cd release
           sha256sum *.dmg > SHA256SUMS
-          tag=aso2-v1.0.1
-          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
-            echo 'Release already exists; not replacing published artifacts.'
-            exit 0
+          dest="$GITHUB_WORKSPACE/distribution/downloads"
+          if [[ -f "$dest/version.txt" ]]; then
+            current="$(cat "$dest/version.txt")"
+            [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if [[ "$(printf '%s\n' "$current" 1.0.1 | sort -V | tail -1)" == "$current" ]]; then
+              (cd "$dest" && sha256sum -c SHA256SUMS)
+              echo "Verified download $current already published."
+              exit 0
+            fi
           fi
-          gh release create "$tag" -R "$repo" --target "$sha" --draft --latest=false --title "ASO2 1.0.1" --notes "Verified ARM64 and Intel DMGs from successful CI run $run; source $sha." *.dmg SHA256SUMS
-          gh release edit "$tag" -R "$repo" --draft=false --latest=false
+          mkdir -p "$dest"
+          cp *.dmg SHA256SUMS "$dest/"
+          printf '1.0.1\n' > "$dest/version.txt"
+          printf '%s\n' "$sha" > "$dest/source-sha.txt"
+          git -C "$GITHUB_WORKSPACE/distribution" config user.name 'github-actions[bot]'
+          git -C "$GITHUB_WORKSPACE/distribution" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$GITHUB_WORKSPACE/distribution" add downloads
+          git -C "$GITHUB_WORKSPACE/distribution" commit -m "Publish verified ASO2 1.0.1 DMGs"
+          git -C "$GITHUB_WORKSPACE/distribution" push origin HEAD:refs/heads/tools/aso2-downloads
+          echo 'ASO2_DOWNLOAD_PUBLISHED'
