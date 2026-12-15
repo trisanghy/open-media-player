@@ -293,7 +293,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }; return
         }
         guard uid == botOwner else { return }
-        if text == "/version" { reply("ASO2 1.0.0 · Telegram core 1.0.36"); return }
+        if text == "/version" { reply("ASO2 1.0.1 · Telegram core 1.0.36"); return }
         if ["/start","/help","/h"].contains(text) { reply("/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }

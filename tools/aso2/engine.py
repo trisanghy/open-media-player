@@ -295,22 +295,7 @@ def rtmp_worker497(folder,height,fps):
                         if capture.poll() is not None:break
                         if now>=deadline:reason=timeout_message;break
                         content=tunnel_log490(folder/'progress')
-                        matches=re.findall(r'(?m)^frame=\s*(\d+)\s*
-if __name__=='__main__':
-    if len(sys.argv)==4 and sys.argv[1]=='telegram':
-        from telegram_transport import run
-        run(pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[3]));sys.exit(0)
-    if sys.argv[1:]==['telegram-selftest']:
-        from telegram_transport import selftest
-        selftest();sys.exit(0)
-    if sys.argv[1:]==['selftest']:
-        assert rtmp_watch_url507({'watch':'https://t.me/c/123/1'})
-        assert not rtmp_watch_url507({'watch':'https://t.me/+secret'})
-        rtmp_codec_smoke501()
-    elif len(sys.argv)==5 and sys.argv[1]=='run':
-        rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
-    else:sys.exit(2)
-,content)
+                        matches=re.findall(r'(?m)^frame=\s*(\d+)\s*$',content)
                         count=int(matches[-1]) if matches else 0
                         if count>last_frame:
                             last_frame=count;last_progress=now
@@ -362,6 +347,12 @@ if __name__=='__main__':
         if os.getppid()!=parent:shutil.rmtree(folder,ignore_errors=True)
 
 if __name__=='__main__':
+    if len(sys.argv)==4 and sys.argv[1]=='telegram':
+        from telegram_transport import run
+        run(pathlib.Path(sys.argv[2]),pathlib.Path(sys.argv[3]));sys.exit(0)
+    if sys.argv[1:]==['telegram-selftest']:
+        from telegram_transport import selftest
+        selftest();sys.exit(0)
     if sys.argv[1:]==['selftest']:
         assert rtmp_watch_url507({'watch':'https://t.me/c/123/1'})
         assert not rtmp_watch_url507({'watch':'https://t.me/+secret'})
