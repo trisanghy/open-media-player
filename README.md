@@ -54,3 +54,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.30: AI model dropdowns fetched directly with local user API keys, Gemini pagination and generateContent filtering, OpenAI text-model heuristic filter; refresh when Settings opens, every two minutes while visible and manually. Preserve existing selection on refresh, no hardcoded new-install model. Compact 880x550 window, close hides rather than quits, respect existing startup-hidden setting. Catalog parsing selftest; live API entitlement not guaranteed by listing.
 
 1.0.31: accessory activation policy removes Dock icon even while the compact window is open; reopen through Applications. Close hides window, explicit local Quit in Settings. Retain status-bar indication during active screen capture/RTMP regardless of idle menu preference. No changes to pairing, permissions, or OS privacy indicators.
+
+1.0.32: verified application restart; no obsolete artifact fallback. AI dropdowns only show current authenticated catalog entries for the corresponding key and omit unverified saved model IDs. Model listing does not guarantee generation quota. Existing permissions unchanged.

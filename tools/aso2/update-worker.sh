@@ -14,7 +14,7 @@ finish(){
     trap - EXIT
     if [[ "$rc" == 0 && "$result" == 1 ]];then
         if [[ "$outcome" == current ]]; then message='ASO2 đã ở phiên bản mới nhất.'
-        else message='Đã cài ASO2 và gửi lệnh mở bản mới. Dùng /status kiểm tra phiên bản.';fi
+        else message='Đã cài và xác minh ASO2 mới đang chạy. Dùng /status kiểm tra kết nối.';fi
     else
         # Fixed labels only; never forward raw logs or credentials.
         last="$(grep -a '^\[Tổng' "$root/update-worker.log" 2>/dev/null | tail -1 || true)"

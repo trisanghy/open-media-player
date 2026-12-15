@@ -19,16 +19,17 @@ enum AIModelCatalog {
             let ids=rows.compactMap{$0["id"] as? String}.filter{ id in
                 let lower=id.lowercased()
                 return validID(id) && (lower.hasPrefix("gpt-") || lower.hasPrefix("chatgpt-") || lower.range(of:#"^o[0-9]"#,options:.regularExpression) != nil || lower.hasPrefix("ft:gpt-")) &&
-                    !["embedding","transcribe","whisper","tts","realtime","audio","image","moderation","search","computer-use"].contains(where:{lower.contains($0)})
+                    !["embedding","transcribe","whisper","tts","realtime","audio","image","moderation","search","computer-use","instruct","deprecated"].contains(where:{lower.contains($0)})
             }
             return (ids,nil)
         }
         let rows=object["models"] as? [[String:Any]] ?? []
         let ids=rows.compactMap{ row -> String? in
             guard (row["supportedGenerationMethods"] as? [String] ?? []).contains("generateContent"),
+                  (row["outputTokenLimit"] as? Int ?? 1)>0,
                   let name=row["name"] as? String,name.hasPrefix("models/") else {return nil}
             let id=String(name.dropFirst(7)),lower=id.lowercased()
-            guard validID(id),!["embedding","tts","image","audio","native-audio","robotics","veo"].contains(where:{lower.contains($0)}) else {return nil}
+            guard validID(id),!["embedding","tts","image","audio","native-audio","robotics","veo","deprecated"].contains(where:{lower.contains($0)}) else {return nil}
             return id
         }
         return (ids,object["nextPageToken"] as? String)
@@ -125,6 +126,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var modelRefreshGeneration:[String:Int]=[:]
     private var modelRefreshTasks:[String:Task<Void,Never>]=[:]
     private var modelRefreshAt=Date.distantPast
+    private var catalogKeys:[String:String]=[:]
+    private var catalogIDs:[String:Set<String>]=[:]
+    private var botRetryAt=Date.distantPast
     private let aiStatus=NSTextField(wrappingLabelWithString:"AI đang tắt.")
     private let remote = NSButton(checkboxWithTitle: "Cho phép điều khiển qua bot Telegram riêng", target: nil, action: nil)
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
@@ -212,12 +216,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func setModelChoices(_ popup:NSPopUpButton,ids:[String],saved:String) {
         var values=[("Chọn model…","")]
         values += ids.map{($0,$0)}
-        if !saved.isEmpty && !ids.contains(saved) {values.append((saved+" · đã lưu (chưa xác minh)",saved))}
-        fill(popup,values,selected:saved)
+        fill(popup,values,selected:ids.contains(saved) ? saved : "")
         popup.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
     }
     private func loadAISettings() {
         let d=read(root.appendingPathComponent("ai-chat.json"))
+        catalogKeys.removeAll();catalogIDs.removeAll()
         fill(aiProvider,[("Tắt","off"),("ChatGPT","openai"),("Gemini","gemini")],selected:d["provider"] as? String ?? "off")
         setModelChoices(openAIModel,ids:[],saved:d["openai_model"] as? String ?? "")
         setModelChoices(geminiModel,ids:[],saved:d["gemini_model"] as? String ?? "")
@@ -236,6 +240,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let generation=(modelRefreshGeneration[provider] ?? 0)+1
             modelRefreshGeneration[provider]=generation
             modelRefreshTasks[provider]?.cancel()
+            if catalogKeys[provider] != key {
+                catalogKeys.removeValue(forKey:provider);catalogIDs.removeValue(forKey:provider)
+                setModelChoices(popup,ids:[],saved:"")
+            }
             if key.isEmpty {status.stringValue="Nhập API key để tải model.";continue}
             guard textMatch(key,#"^[!-~]{12,512}$"#) else {status.stringValue="API key không đúng định dạng.";continue}
             status.stringValue="Đang tải danh sách model từ API…"
@@ -245,10 +253,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     guard !Task.isCancelled else {return}
                     DispatchQueue.main.async {
                         guard let self=self,self.modelRefreshGeneration[provider]==generation else {return}
+                        let currentKey=self.trim(field.stringValue)
+                        let persisted=self.read(self.root.appendingPathComponent("ai-chat.json"))
+                        guard (currentKey.isEmpty ? persisted[provider+"_key"] as? String ?? "" : currentKey)==key else {return}
                         let previous=self.selectedModel(popup)
-                        self.setModelChoices(popup,ids:ids,saved:previous)
+                        let preferred=previous.isEmpty ? persisted[provider+"_model"] as? String ?? "" : previous
+                        self.catalogKeys[provider]=key;self.catalogIDs[provider]=Set(ids)
+                        self.setModelChoices(popup,ids:ids,saved:preferred)
                         if ids.isEmpty {status.stringValue="API không trả về model chat phù hợp."}
-                        else if !previous.isEmpty && !ids.contains(previous) {status.stringValue="\(ids.count) model · model đã lưu không có trong danh sách mới."}
+                        else if !preferred.isEmpty && !ids.contains(preferred) {status.stringValue="\(ids.count) model · model cũ đã bị loại, hãy chọn lại."}
                         else {status.stringValue="\(ids.count) model · vừa cập nhật từ API."}
                     }
                 } catch {
@@ -259,7 +272,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     } else {message="Không tải được danh sách model. Kiểm tra kết nối."}
                     DispatchQueue.main.async {
                         guard let self=self,self.modelRefreshGeneration[provider]==generation else {return}
-                        status.stringValue=message+" Giữ lựa chọn hiện tại."
+                        self.catalogKeys.removeValue(forKey:provider);self.catalogIDs.removeValue(forKey:provider)
+                        self.setModelChoices(popup,ids:[],saved:"")
+                        status.stringValue=message+" Không hiện model chưa xác minh."
                     }
                 }
             }
@@ -274,10 +289,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let m1=selectedModel(openAIModel),m2=selectedModel(geminiModel)
         guard [k1,k2].allSatisfy({$0.isEmpty || textMatch($0,#"^[!-~]{12,512}$"#)}),
               [m1,m2].allSatisfy({$0.isEmpty || AIModelCatalog.validID($0)}),
-              (provider != "openai" || (!k1.isEmpty && !m1.isEmpty)),(provider != "gemini" || (!k2.isEmpty && !m2.isEmpty))
+              (provider != "openai" || (!k1.isEmpty && catalogKeys["openai"]==k1 && catalogIDs["openai"]?.contains(m1)==true)),
+              (provider != "gemini" || (!k2.isEmpty && catalogKeys["gemini"]==k2 && catalogIDs["gemini"]?.contains(m2)==true))
         else {aiStatus.stringValue="Nhập key, bấm Tải danh sách model rồi chọn model trước khi lưu.";refreshAIModels();return}
         do {
-            try write(["provider":provider,"openai_key":k1,"gemini_key":k2,"openai_model":m1,"gemini_model":m2],"ai-chat.json")
+            try write(["provider":provider,"openai_key":k1,"gemini_key":k2,"openai_model":m1.isEmpty ? old["openai_model"] as? String ?? "" : m1,"gemini_model":m2.isEmpty ? old["gemini_model"] as? String ?? "" : m2],"ai-chat.json")
             for (field,key) in [(openAIKey,k1),(geminiKey,k2)] {field.stringValue="";field.placeholderString=key.isEmpty ? "Nhập API key" : "Đã lưu · để trống giữ key"}
             aiStatus.stringValue=provider=="off" ? "Đã tắt AI." : "Đã lưu AI. Gửi tin nhắn thường vào bot để thử."
             refreshAIModels()
@@ -340,6 +356,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if hidden.state == .on { applyBackgroundActivationPolicy() }
         else { showWindow() }
+        writeInstallReceipt()
+    }
+    private func writeInstallReceipt() {
+        let args=CommandLine.arguments
+        guard let index=args.firstIndex(of:"--aso2-install-receipt"),index+1<args.count else {return}
+        let nonce=args[index+1]
+        guard UUID(uuidString:nonce) != nil else {return}
+        try? write(["nonce":nonce,"pid":Int(ProcessInfo.processInfo.processIdentifier),"version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "","path":Bundle.main.bundleURL.resolvingSymlinksInPath().path],"install-receipt.json")
     }
     // Native controls are kept alive; the advanced panel owns its fields separately.
     private func heading(_ text:String, size:CGFloat = 17) -> NSTextField {
@@ -1093,6 +1117,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         tickBot()
         tickUpdate()
+        if !quitting && !updateBusy && remote.state == .on && validToken(botToken) && botProcess?.isRunning != true && Date()>=botRetryAt {
+            botRetryAt=Date().addingTimeInterval(20)
+            startBot()
+        }
         tickAwake()
         refreshScreenPermission()
         if stopping, let started = stopStarted, Date().timeIntervalSince(started) > 20, let p = process, p.isRunning {
@@ -1158,6 +1186,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         botFolder = nil; lastBotState = ""
     }
     private func startBot() {
+        botRetryAt=Date().addingTimeInterval(20)
         stopBot()
         guard remote.state == .on, validToken(botToken), let resources = Bundle.main.resourceURL else { return }
         let folder = root.appendingPathComponent("bot-"+UUID().uuidString,isDirectory:true)
@@ -1251,7 +1280,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
         }
-        if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Lưu cấu hình để kết nối lại.") } }
+        if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Sẽ tự thử kết nối lại nếu điều khiển từ xa vẫn bật.") } }
     }
     @objc private func updateFromUI() { requestUpdate(botOwner ?? 0) }
     private func tickUpdate() {

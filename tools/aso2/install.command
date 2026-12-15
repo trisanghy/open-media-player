@@ -63,6 +63,78 @@ checkapp(){
     [[ -d "$1" && ! -L "$1" && "$(plist "$1" CFBundleIdentifier)" == "$id" ]] &&
         /usr/bin/codesign --verify --deep --strict "$1"
 }
+# Identify ASO2 through the macOS application registry, not its argv.
+running_aso2(){
+    /usr/bin/osascript -l JavaScript - "$1" "$target" <<'JXA'
+ObjC.import('AppKit')
+ObjC.import('Foundation')
+function run(argv) {
+    var mode=argv[0], target=ObjC.unwrap($.NSURL.fileURLWithPath(argv[1]).URLByResolvingSymlinksInPath.path)
+    var apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier('com.trisanghy.aso2')
+    var pids=[]
+    for(var i=0;i<Number(apps.count);i++){
+        var app=apps.objectAtIndex(i)
+        if(app.terminated || !app.bundleURL || !app.executableURL) continue
+        var path=ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path)
+        var exe=ObjC.unwrap(app.executableURL.lastPathComponent)
+        if(exe!=='ASO2') continue
+        if(mode==='target' && path!==target) continue
+        if(mode==='quit') app.terminate
+        pids.push(String(app.processIdentifier))
+    }
+    return pids.join('\n')
+}
+JXA
+}
+stop_running_aso2(){
+    local pids
+    pids="$(running_aso2 all)" || fail 'Không đọc được danh sách tiến trình ASO2.'
+    if [[ -n "$pids" ]]; then
+        echo '    Đang yêu cầu ASO2 cũ thoát...'
+        running_aso2 quit >/dev/null || fail 'Không gửi được yêu cầu thoát ASO2.'
+        for ((j=0;j<180;j++)); do
+            pids="$(running_aso2 all)" || fail 'Không xác minh được tiến trình cũ.'
+            [[ -z "$pids" ]] && break
+            sleep 0.25
+        done
+        [[ -z "$pids" ]] || fail 'ASO2 cũ vẫn chạy; không ghi đè ứng dụng.'
+        old_stopped=1
+    fi
+}
+receipt_ok(){
+    /usr/bin/osascript -l JavaScript - "$HOME/Library/Application Support/ASO2/install-receipt.json" "$1" "$2" "$target" <<'JXA'
+ObjC.import('Foundation')
+ObjC.import('AppKit')
+function run(argv){
+    try {
+        var raw=$.NSString.stringWithContentsOfFileEncodingError(argv[0],$.NSUTF8StringEncoding,null)
+        var d=JSON.parse(ObjC.unwrap(raw))
+        var path=ObjC.unwrap($.NSURL.fileURLWithPath(argv[3]).URLByResolvingSymlinksInPath.path)
+        if(d.nonce!==argv[1] || d.version!==argv[2] || d.path!==path) return 'no'
+        var app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(d.pid))
+        if(!app || app.terminated || ObjC.unwrap(app.bundleIdentifier)!=='com.trisanghy.aso2') return 'no'
+        return ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path)===path ? 'yes':'no'
+    } catch(e){return 'no'}
+}
+JXA
+}
+open_verified(){
+    local v="$1" nonce pids answer patch
+    nonce="$(uuidgen)"
+    patch="$(printf '%s' "$v" | cut -d. -f3)"
+    /usr/bin/open -n "$target" --args --aso2-install-receipt "$nonce" || return 1
+    for ((k=0;k<60;k++)); do
+        pids="$(running_aso2 target)" || return 1
+        if [[ "$v" =~ ^1\.0\.[0-9]+$ ]] && ((10#$patch>=32)); then
+            answer="$(receipt_ok "$nonce" "$v")" || return 1
+            [[ "$answer" == yes && -n "$pids" ]] && return 0
+        else
+            [[ -n "$pids" ]] && { sleep 1; [[ -n "$(running_aso2 target)" ]] && return 0; }
+        fi
+        sleep 0.5
+    done
+    return 1
+}
 if [[ -e "$target" || -L "$target" ]]; then
     [[ ! -L "$target" && "$(plist "$target" CFBundleIdentifier)" == "$id" ]] || fail 'Đường dẫn đích không phải ASO2; không ghi đè.'
 fi
@@ -125,7 +197,7 @@ if [[ -n "$identity" ]]; then
 else
     echo 'CẢNH BÁO: Không có chứng chỉ ký ổn định khả dụng. Dùng chữ ký CI ad-hoc; macOS có thể hỏi lại quyền khi cập nhật.'
 fi
-echo 'ASO2 installer r10 — % tải thực tế + % tổng theo các bước hoàn thành'
+echo 'ASO2 installer r11 — % tải thực tế + % tổng theo các bước hoàn thành'
 progress 0 'Đang kiểm tra bản mới nhất...'
 version=""
 source=release
@@ -179,9 +251,7 @@ JXA
 done
 fi
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    version=1.0.1
-    source=artifact
-    echo 'Release chưa công bố; dùng đúng bản CI 1.0.1 đã vượt kiểm thử.'
+    fail 'Không xác minh được bản phát hành hiện tại; không dùng gói 1.0.1 cũ.'
 fi
 if [[ -d "$target" ]]; then
     installed="$(plist "$target" CFBundleShortVersionString || true)"
@@ -190,7 +260,13 @@ if [[ -d "$target" ]]; then
         IFS=. read -r x y z <<<"$version"
         if (( 10#$a > 10#$x || (10#$a == 10#$x && 10#$b > 10#$y) || (10#$a == 10#$x && 10#$b == 10#$y && 10#$c >= 10#$z) )); then
             if [[ "$installed" != "$version" || "$existing_adhoc" != 1 || -z "$identity" ]]; then
-                if checkapp "$target"; then open "$target"; progress 100 "ASO2 $installed đã là bản mới nhất và đã gửi lệnh mở."; echo ASO2_UPDATE_OUTCOME=current; exit 0; fi
+                if checkapp "$target"; then
+                    stop_running_aso2
+                    open_verified "$installed" || fail "Không xác minh được ASO2 $installed đã khởi động."
+                    committed=1
+                    progress 100 "ASO2 $installed đã được khởi động lại từ đúng đường dẫn."
+                    echo ASO2_UPDATE_OUTCOME=current; exit 0
+                fi
                 [[ "$installed" == "$version" ]] || fail 'Bản đang cài mới hơn bản phát hành nhưng chữ ký không hợp lệ; không hạ cấp.'
             fi
         fi
@@ -266,36 +342,8 @@ if [[ -n "$identity" ]]; then
     fi
 fi
 progress 90 'Ứng dụng hợp lệ. Đang cài đặt hoặc thay thế ASO2...'
+stop_running_aso2
 if [[ -d "$target" ]]; then
-    # Match the installed executable path exactly, not an app registration or a name.
-    running_pids(){
-        /bin/ps -axww -o pid= -o comm= | /usr/bin/awk -v exe="$target/Contents/MacOS/ASO2" '
-            { pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); if ($0==exe) print pid }
-        '
-    }
-    pids="$(running_pids)"
-    if [[ -n "$pids" ]]; then
-        echo '    Đang yêu cầu ASO2 cũ thoát...'
-        # Request a normal AppKit quit for only the matching process IDs.
-        /usr/bin/osascript -l JavaScript - $pids <<'JXA'
-ObjC.import('AppKit')
-function run(argv) {
-    argv.forEach(function(pid) {
-        var app=$.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid))
-        if (app && ObjC.unwrap(app.bundleIdentifier)==='com.trisanghy.aso2') app.terminate
-    })
-}
-JXA
-        for ((i=0;i<180;i++)); do
-            [[ -z "$(running_pids)" ]] && break
-            sleep 0.25
-        done
-        [[ -z "$(running_pids)" ]] || fail 'Tiến trình ASO2 cũ vẫn chạy; không ghi đè.'
-        old_stopped=1
-        echo '    ASO2 cũ đã thoát.'
-    else
-        echo '    ASO2 cũ không chạy; bỏ qua bước thoát.'
-    fi
     backup="$stage/old.app"
     mv "$target" "$backup"
 else
@@ -303,12 +351,13 @@ else
 fi
 mv "$stage/ASO2.app" "$target"
 progress 95 'Đã cài ứng dụng. Đang mở ASO2 mới...'
-if ! open "$target"; then
+if ! open_verified "$version"; then
+    stop_running_aso2
     if [[ -z "$backup" ]]; then mv "$target" "$stage/failed.app"; fi
-    fail 'Không mở được bản mới; khôi phục bản cũ nếu có.'
+    fail 'Không xác minh được bản mới đã chạy; khôi phục bản cũ nếu có.'
 fi
 committed=1
 if [[ -n "$backup" && -d "$backup" ]]; then rm -rf "$backup"; fi
-progress 100 "Đã cài ASO2 $version và gửi lệnh mở. Cấu hình được giữ nguyên."
+progress 100 "Đã cài và xác minh ASO2 $version đang chạy. Cấu hình được giữ nguyên."
 echo "Vị trí: $target"
 echo ASO2_UPDATE_OUTCOME=installed
