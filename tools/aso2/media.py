@@ -25,10 +25,27 @@ def live_keyboard(interval,height,quality,details,minutes):
 class Media:
     def __init__(self,root,folder,token,api,opener,read,write,alive):
         self.root=root;self.folder=folder;self.token=token;self.api=api;self.opener=opener;self.read=read;self.write=write;self.alive=alive
-        self.cancel=threading.Event();self.thread=None;self.mode='';self.interval=5;self.height=720;self.quality=65;self.details=False;self.minutes=0;self.deadline=float('inf');self.lock=threading.Lock()
+        self.cancel=threading.Event();self.thread=None;self.mode='';self.interval=5;self.height=720;self.quality=65;self.details=False;self.minutes=0;self.deadline=float('inf');self.lock=threading.Lock();self.auto_request=None
     def authorized(self,uid):
         d=self.read(self.root/'settings.json')
+        if self.auto_request is not None and not self.auto_valid(uid,self.auto_request):return False
         return self.alive() and not (self.folder/'stop-media').exists() and not (self.folder/'update-pending').exists() and d.get('remote') is True and d.get('owner')==uid and d.get('token')==self.token and self.read(self.root/'media-consent.json').get('enabled') is True
+    def auto_valid(self,uid,request):
+        cfg=self.read(self.root/'auto-capture.json');ready=self.read(self.folder/'auto-ready.json')
+        now=time.time()
+        return (type(uid) is int and request.get('owner')==uid and cfg.get('owner')==uid and
+                cfg.get('enabled') is True and cfg.get('binding')==hashlib.sha256(self.token.encode()).hexdigest() and
+                isinstance(cfg.get('id'),str) and request.get('id')==cfg.get('id')==ready.get('id') and
+                request.get('kind') in ('launch','wake') and type(request.get('expires')) in (int,float) and now<request['expires']<=now+20 and
+                type(ready.get('time')) in (int,float) and 0<=now-ready['time']<3)
+    def automatic(self,request):
+        uid=request.get('owner')
+        if self.running() or not self.authorized(uid) or not self.auto_valid(uid,request):return False
+        self.auto_request=request;self.cancel=threading.Event();self.mode='tự chụp màn hình'
+        self.state('Đang tự chụp màn hình sau khởi động/thức dậy.',True)
+        self.reply(uid,'ASO2: gửi một ảnh màn hình tự động theo cài đặt trên Mac.')
+        self.thread=threading.Thread(target=self.work,args=(uid,False,0),daemon=True);self.thread.start()
+        return True
     def state(self,message,active=False):
         with contextlib.suppress(OSError):
             self.write(self.folder/'media-state.json',{'message':message,'active':active})
@@ -144,6 +161,7 @@ class Media:
         except (OSError,RuntimeError) as e:
             if self.authorized(uid) and not self.cancel.is_set():self.reply(uid,str(e) if isinstance(e,RuntimeError) else 'Không ghi được màn hình.')
         finally:
+            self.auto_request=None
             self.state('Chia sẻ ảnh/video đã dừng.')
             if live and self.authorized(uid):
                 if mid is not None:
@@ -185,3 +203,16 @@ def selftest():
         assert all(x[0]==8 for x in uploads)
         assert any('-V' in args for args in captures)
         print('ASO2_MEDIA_MOCK_CAPTURE_RECORD_LIVE_STOP_PASS',flush=True)
+
+def auto_capture_selftest():
+    with tempfile.TemporaryDirectory() as td:
+        root=pathlib.Path(td);now=time.time();id='test-id'
+        cfg={'enabled':True,'owner':8,'binding':hashlib.sha256(b'test').hexdigest(),'id':id}
+        d={'settings.json':{'owner':8,'token':'test','remote':True},'media-consent.json':{'enabled':True},'auto-capture.json':cfg,'auto-ready.json':{'id':id,'time':now}}
+        media=Media(root,root,'test',lambda *a:None,None,lambda p:d.get(p.name,{}),lambda *a:None,lambda:True)
+        req={'owner':8,'kind':'wake','id':id,'expires':now+19}
+        assert media.auto_valid(8,req) and not media.auto_valid(9,req)
+        assert not media.auto_valid(8,dict(req,expires=now-1))
+        d['auto-ready.json']['time']=now-4;assert not media.auto_valid(8,req)
+        d['auto-ready.json']['time']=time.time();cfg['enabled']=False;assert not media.auto_valid(8,req)
+        print('ASO2_AUTO_CAPTURE_SCOPE_PASS',flush=True)

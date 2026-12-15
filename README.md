@@ -76,3 +76,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.41: File browser displays 100 eligible items per page (two buttons per row), page/total counters and navigation; preserve 100-file selection and existing scoped access checks. Expand bounded action cache and add 205-file pagination regression test.
 
 1.0.42: split each 100-item file page across up to two 50-item Telegram messages to respect inline keyboard limits. Both halves refresh together when selecting files; stale second half cleared on short pages. Add message-count, button-limit and paired-edit regression coverage.
+
+1.0.43: optional local-consent single screenshot after launch/wake, selectable delay after Telegram readiness, bound to paired owner/token. Visible automatic capture status; skip locked/inactive sessions, active Live and updates. No automatic enabling or OS permission modification. Short-lived local readiness check before capture/upload and mocked scope test. Physical wake/lock behavior still needs device validation.

@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CryptoKit
 import IOKit.pwr_mgt
 import ServiceManagement
 import Foundation
@@ -134,6 +135,98 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let screenPermission = NSTextField(wrappingLabelWithString: "Quyền ghi màn hình: đang kiểm tra")
     private var lastScreenPermission: Bool?
     private let mediaConsent = NSSwitch()
+    private let autoScreenshot=NSSwitch()
+    private let autoDelay=NSPopUpButton()
+    private let autoScreenshotStatus=NSTextField(wrappingLabelWithString:"Tự gửi ảnh: tắt.")
+    private var autoPending:(owner:Int64,kind:String,id:String,expires:Date,due:Date?)?
+    private var autoCaptureUntil=Date.distantPast
+    private static let autoDelays=[5,10,15,30,60,120,300]
+    private func autoBinding()->String {SHA256.hash(data:Data(botToken.utf8)).map{String(format:"%02x",$0)}.joined()}
+    private func autoConfig()->[String:Any] {read(root.appendingPathComponent("auto-capture.json"))}
+    private func autoEnabled(_ d:[String:Any])->Bool {
+        guard let owner=botOwner else{return false}
+        return d["enabled"] as? Bool == true && (d["owner"] as? NSNumber)?.int64Value==owner &&
+            d["binding"] as? String==autoBinding() && Self.autoDelays.contains(d["delay"] as? Int ?? 0) &&
+            UUID(uuidString:d["id"] as? String ?? "") != nil
+    }
+    private func autoDesktopReady()->Bool {
+        guard CGPreflightScreenCaptureAccess(),let session=CGSessionCopyCurrentDictionary() as? [String:Any] else{return false}
+        return session[kCGSessionOnConsoleKey as String] as? Bool == true &&
+            session[kCGSessionLoginDoneKey as String] as? Bool == true &&
+            session["CGSSessionScreenIsLocked"] as? Bool != true &&
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.loginwindow"
+    }
+    private func loadAutoCapture() {
+        let d=autoConfig()
+        fill(autoDelay,Self.autoDelays.map{($0<60 ? "\($0) giây":"\($0/60) phút",String($0))},selected:String(d["delay"] as? Int ?? 30))
+        autoScreenshot.state=autoEnabled(d) ? .on : .off
+        autoScreenshot.target=self;autoScreenshot.action=#selector(saveAutoCapture)
+        autoDelay.target=self;autoDelay.action=#selector(saveAutoCapture)
+        autoScreenshotStatus.stringValue=autoScreenshot.state == .on ? "Bật · một ảnh sau khởi động hoặc thức dậy." : "Tự gửi ảnh: tắt."
+    }
+    @objc private func saveAutoCapture() {
+        let enabled=autoScreenshot.state == .on
+        if enabled {
+            guard remote.state == .on,mediaConsent.state == .on,botOwner != nil,validToken(botToken) else {
+                autoScreenshot.state = .off;autoScreenshotStatus.stringValue="Ghép đôi bot và bật chia sẻ màn hình trước.";return
+            }
+            if !autoEnabled(autoConfig()) {
+                let alert=NSAlert();alert.messageText="Cho phép tự động gửi ảnh màn hình?"
+                alert.informativeText="Một ảnh sẽ được gửi tới chủ bot đã ghép đôi sau khi ASO2 khởi động hoặc Mac thức dậy, nếu phiên máy đang mở khóa. Có chỉ báo trên thanh menu; có thể tắt tại đây."
+                alert.addButton(withTitle:"Cho phép");alert.addButton(withTitle:"Hủy")
+                guard alert.runModal() == .alertFirstButtonReturn else{autoScreenshot.state = .off;return}
+            }
+        }
+        do {
+            try write(["enabled":enabled,"owner":botOwner ?? 0,"binding":autoBinding(),"delay":selectedInt(autoDelay,fallback:30),"id":UUID().uuidString],"auto-capture.json")
+            cancelAutoCapture()
+            autoScreenshotStatus.stringValue=enabled ? "Đã bật cho lần khởi động/thức dậy tiếp theo." : "Tự gửi ảnh: tắt."
+        } catch {loadAutoCapture();autoScreenshotStatus.stringValue="Không lưu được tùy chọn tự gửi ảnh."}
+    }
+    private func cancelAutoCapture() {
+        autoPending=nil;autoCaptureUntil = .distantPast
+        if let folder=botFolder {
+            for name in ["auto-request.json","auto-ready.json"] {try? fm.removeItem(at:folder.appendingPathComponent(name))}
+        }
+    }
+    private func scheduleAutoCapture(_ kind:String) {
+        let d=autoConfig()
+        guard autoEnabled(d),autoScreenshot.state == .on,mediaConsent.state == .on,let owner=botOwner,let id=d["id"] as? String else{return}
+        cancelAutoCapture()
+        autoPending=(owner,kind,id,Date().addingTimeInterval(600),nil)
+    }
+    private func tickAutoCapture(_ folder:URL,sharing:Bool) {
+        let d=autoConfig(),now=Date()
+        guard autoEnabled(d),autoScreenshot.state == .on,remote.state == .on,mediaConsent.state == .on,!quitting,!updateBusy else{cancelAutoCapture();return}
+        if now<autoCaptureUntil {
+            let ready=folder.appendingPathComponent("auto-ready.json")
+            if autoDesktopReady(),let id=d["id"] as? String {
+                let data=try? JSONSerialization.data(withJSONObject:["id":id,"time":now.timeIntervalSince1970])
+                if let data=data {try? data.write(to:ready,options:.atomic)}
+            } else {try? fm.removeItem(at:ready)}
+        } else {try? fm.removeItem(at:folder.appendingPathComponent("auto-ready.json"))}
+        guard var pending=autoPending else{return}
+        guard pending.owner==botOwner,pending.id==d["id"] as? String,now<pending.expires else{cancelAutoCapture();return}
+        guard botReady else{pending.due=nil;autoPending=pending;return}
+        if pending.due==nil {
+            pending.due=now.addingTimeInterval(Double(d["delay"] as? Int ?? 30));autoPending=pending
+            autoScreenshotStatus.stringValue="Đã hẹn gửi một ảnh sau khi bot sẵn sàng."
+            return
+        }
+        guard let due=pending.due,now>=due else{return}
+        autoPending=nil
+        guard !sharing,process?.isRunning != true,autoDesktopReady() else {
+            autoScreenshotStatus.stringValue="Đã bỏ qua ảnh tự động: màn hình chưa sẵn sàng hoặc đang Live.";return
+        }
+        do {
+            let ready=try JSONSerialization.data(withJSONObject:["id":pending.id,"time":now.timeIntervalSince1970])
+            try ready.write(to:folder.appendingPathComponent("auto-ready.json"),options:.atomic)
+            let request=try JSONSerialization.data(withJSONObject:["id":pending.id,"owner":pending.owner,"kind":pending.kind,"expires":now.addingTimeInterval(20).timeIntervalSince1970])
+            try request.write(to:folder.appendingPathComponent("auto-request.json"),options:.atomic)
+            autoCaptureUntil=now.addingTimeInterval(45)
+            autoScreenshotStatus.stringValue="Đã yêu cầu tự gửi một ảnh."
+        } catch {cancelAutoCapture();autoScreenshotStatus.stringValue="Không xếp được yêu cầu tự chụp."}
+    }
     private let appsStatus = NSTextField(wrappingLabelWithString: "Mở app từ xa: chưa chọn ứng dụng")
     private var appActions: [String:(URL,String,Date)] = [:]
     private let fileStatus = NSTextField(wrappingLabelWithString: "Chia sẻ file: tắt")
@@ -381,6 +474,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mediaConsent.target = self; mediaConsent.action = #selector(changeMediaConsent)
         botToken = config["token"] as? String ?? ""
         botOwner = (config["owner"] as? NSNumber)?.int64Value
+        loadAutoCapture()
         token.placeholderString = botToken.isEmpty ? "Token bot riêng (tùy chọn)" : "Đã lưu · để trống để giữ token cũ"
         fill(resolution, [("480p","480"),("720p","720"),("1080p","1080")], selected: String(config["height"] as? Int ?? 720))
         fill(rate, [("15 FPS","15"),("30 FPS","30"),("60 FPS","60")], selected: String(config["fps"] as? Int ?? 15))
@@ -666,6 +760,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         addPage("settings",vertical([
             heading("Cài đặt",size:27),
             card("Telegram Bot","paperplane.fill",[botConnection,ownerLabel,remote,row("Bot Token",token),horizontal([dashboardButton("Lưu",#selector(savePreferences),primary:true),dashboardButton("Ghép đôi",#selector(pair)),dashboardButton("Mở chat bot",#selector(openBotChat))],equal:true)]),
+            card("Ảnh khi khởi động / thức dậy","camera", [settingRow("Tự gửi một ảnh",autoScreenshot),settingRow("Chờ sau khi bot sẵn sàng",autoDelay),autoScreenshotStatus,detail("Chỉ gửi cho chủ bot đã ghép đôi khi màn hình mở khóa. Không chụp khi đang Live.")]),
             card("Chat AI","bubble.left.and.bubble.right",[
                 settingRow("AI đang sử dụng",aiProvider),
                 dashboardButton("Continue with ChatGPT",#selector(signInChatGPT),primary:true),
@@ -785,13 +880,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refreshStatusItemVisibility() {
         let photo=botFolder.map{read($0.appendingPathComponent("media-state.json"))["active"] as? Bool == true} ?? false
         let streaming=process?.isRunning == true
-        let active=photo || streaming
+        let automatic=autoPending?.due != nil || Date()<autoCaptureUntil
+        let active=photo || streaming || automatic
         item?.isVisible=Self.statusItemVisible(preference:Self.menuBarPreference(config),sharing:active)
         if let button=item?.button {
             let description=photo && streaming ? "ASO2 · Đang chia sẻ ảnh/video và RTMP" : (photo ? "ASO2 · Đang chia sẻ ảnh/video" : (streaming ? "ASO2 · Đang phát RTMP" : "ASO2"))
-            button.title=Self.statusItemTitle(sharing:active)
-            button.toolTip=description
-            button.setAccessibilityLabel(description)
+            button.title=automatic ? "● ASO2 · Tự chụp" : Self.statusItemTitle(sharing:active)
+            button.toolTip=automatic ? "ASO2 · Ảnh tự động đã bật cho phiên này" : description
+            button.setAccessibilityLabel(automatic ? "ASO2 · Ảnh tự động" : description)
         }
     }
     private func applyBackgroundActivationPolicy() {
@@ -1069,6 +1165,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func changeMediaConsent() {
         do {
             try write(["enabled": mediaConsent.state == .on], "media-consent.json")
+            if mediaConsent.state == .off {cancelAutoCapture()}
             mediaStatus.stringValue = mediaConsent.state == .on ? "Chia sẻ ảnh/video: được phép khi chủ bot yêu cầu." : "Chia sẻ ảnh/video: tắt."
         } catch {
             mediaConsent.state = read(root.appendingPathComponent("media-consent.json"))["enabled"] as? Bool == true ? .on : .off
@@ -1109,11 +1206,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if changed {next.removeValue(forKey:"owner")}
         do {
             try write(next,"settings.json");config=next
-            if changed {botOwner=nil;pairCode="";lifecycleNotices.removeAll()}
+            if changed {botOwner=nil;pairCode="";lifecycleNotices.removeAll();cancelAutoCapture();autoScreenshot.state = .off}
             botToken=newToken;token.stringValue=""
             token.placeholderString=botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
             if remote.state == .on && (changed || !botActive) {startBot()}
-            if remote.state == .off {lifecycleNotices.removeAll();stopBot()}
+            if remote.state == .off {lifecycleNotices.removeAll();cancelAutoCapture();stopBot()}
             updatePairLabel();return true
         } catch {
             hidden.state=config["hidden"] as? Bool == true ? .on : .off
@@ -1163,6 +1260,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } catch { try? fm.removeItem(at: folder); setStatus("Không khởi động được bộ stream tích hợp.") }
     }
     @objc private func stopAll() {
+        cancelAutoCapture()
         if let folder = botFolder {
             try? Data().write(to:folder.appendingPathComponent("stop-media"),options:.atomic)
         }
@@ -1250,6 +1348,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func pair() {
         guard remote.state == .on, saveBotPreferences(), validToken(botToken) else { setStatus("Bật điều khiển từ xa và nhập token bot riêng trước."); return }
         guard botReady, !botUsername.isEmpty else { setStatus("Bot chưa sẵn sàng nhận lệnh. Kiểm tra dòng kết nối bên dưới Token."); return }
+        cancelAutoCapture();autoScreenshot.state = .off;try? write(["enabled":false],"auto-capture.json")
         botOwner = nil; config.removeValue(forKey:"owner"); pairCode = String(format:"%06d",Int.random(in:0...999999)); pairExpiry = Date().addingTimeInterval(300); try? write(config,"settings.json"); updatePairLabel()
         openBotChat()
     }
@@ -1296,6 +1395,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
         lifecycleNotices.append(["kind":reason,"owner":owner,"timestamp":now.timeIntervalSince1970,"version":version])
+        scheduleAutoCapture(reason)
         if lifecycleNotices.count>20 {lifecycleNotices.removeFirst(lifecycleNotices.count-20)}
     }
     @objc private func macDidWake(_ notification:Notification) {
@@ -1344,7 +1444,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if textMatch(name, #"^[A-Za-z0-9_]{5,32}$"#) { botUsername = name }
         botReady = state["ready"] as? Bool == true
         if let v=state["launcher_version"] as? String,textMatch(v,#"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$"#) {activeLauncherVersion=v}
-        if p.isRunning { flushLifecycleNotices(folder,sharing:sharing) }
+        if p.isRunning { flushLifecycleNotices(folder,sharing:sharing);tickAutoCapture(folder,sharing:sharing) }
         if let s = state["status"] as? String {
             botConnection.stringValue = botUsername.isEmpty || s.contains("@"+botUsername) ? s : "@"+botUsername+" · "+s
         }
