@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [tools/aso2]
-    paths: ['tools/aso2/**', '.github/workflows/aso2.yml']
+    paths: ['tools/aso2/engine.py', 'tools/aso2/telegram_transport.py', 'tools/aso2/main.swift', '.github/workflows/aso2.yml']
 permissions:
   contents: read
 jobs:
@@ -77,14 +77,18 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: aso2-release
+      group: aso2-downloads
       cancel-in-progress: false
     steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: ASO2-*
           path: packages
-      - name: Publish verified ASO2 release
+      - uses: actions/checkout@v4
+        with:
+          ref: tools/aso2-downloads
+          path: distribution
+      - name: Publish verified ASO2 download
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -106,10 +110,24 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test -f "ASO2-$version-x86_64.dmg"
           sha256sum "ASO2-$version-arm64.dmg" "ASO2-$version-x86_64.dmg" > SHA256SUMS
-          tag="aso2-v$version"
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $tag already exists; refusing to overwrite a published version."
-            exit 0
+          dest="$GITHUB_WORKSPACE/distribution/downloads"
+          if [[ -f "$dest/version.txt" ]]; then
+            current="$(cat "$dest/version.txt")"
+            [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -1)" == "$current" ]]; then
+              (cd "$dest" && sha256sum -c SHA256SUMS)
+              echo "Verified download $current already published; no downgrade."
+              exit 0
+            fi
           fi
-          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --latest=false --title "ASO2 $version" --notes "ASO2 standalone macOS. Both architecture builds and offline tests passed. Source: $GITHUB_SHA." *.dmg SHA256SUMS
-          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --latest=false
+          mkdir -p "$dest"
+          find "$dest" -maxdepth 1 -type f -name 'ASO2-*.dmg' -delete
+          cp *.dmg SHA256SUMS "$dest/"
+          printf '%s\n' "$version" > "$dest/version.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$dest/source-sha.txt"
+          git -C "$GITHUB_WORKSPACE/distribution" config user.name 'github-actions[bot]'
+          git -C "$GITHUB_WORKSPACE/distribution" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$GITHUB_WORKSPACE/distribution" add downloads
+          git -C "$GITHUB_WORKSPACE/distribution" commit -m "Publish verified ASO2 $version DMGs"
+          git -C "$GITHUB_WORKSPACE/distribution" push origin HEAD:refs/heads/tools/aso2-downloads
+          echo 'ASO2_DOWNLOAD_PUBLISHED'
