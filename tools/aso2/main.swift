@@ -336,18 +336,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if !p.isRunning { stopBot(); if process == nil { setStatus("Module Telegram đã dừng. Lưu cấu hình để kết nối lại.") } }
     }
+    private func sendBotMenu(to uid: Int64, prefix: String = "ASO2 · Điều khiển RTMP") {
+        // ReplyKeyboardMarkup sends ordinary slash commands, using the existing
+        // authenticated owner command path. No separate callback dispatcher.
+        let rows = [
+            ["/rtmp", "/rtmp5", "/rtmpoff"],
+            ["/rtmpstatus", "/rtmptest", "/rtmpview"],
+            ["/rtmp480", "/rtmp720", "/rtmp1080"],
+            ["/rtmpfps15", "/rtmpfps30", "/rtmpfps60"],
+            ["/rtmpsw", "/rtmphw", "/rtmpdiag"],
+            ["/s", "/h", "/hide"]
+        ]
+        let keyboard = rows.map { row in row.map { ["text": $0] } }
+        let markup: [String:Any] = ["keyboard":keyboard, "resize_keyboard":true, "is_persistent":true]
+        botAPI("sendMessage",params:["chat_id":uid,"text":prefix+"\nChọn nút để thực hiện lệnh. Các nút độ phân giải/FPS/CPU/GPU bắt đầu phát với tùy chọn đã chọn; /rtmpoff để dừng.","reply_markup":markup]) { _ in }
+    }
     private func receive(_ u: [String:Any]) {
         guard remote.state == .on, let m = u["message"] as? [String:Any], let chat = m["chat"] as? [String:Any], let sender = m["from"] as? [String:Any], chat["type"] as? String == "private", sender["is_bot"] as? Bool != true, let uid = (sender["id"] as? NSNumber)?.int64Value, (chat["id"] as? NSNumber)?.int64Value == uid, let text = m["text"] as? String, let date = m["date"] as? NSNumber, abs(Date().timeIntervalSince1970-date.doubleValue) < 120 else { return }
         func reply(_ s:String) { botAPI("sendMessage",params:["chat_id":uid,"text":s]) { _ in } }
         if botOwner == nil {
-            if ["/start","/help","/pair"].contains(text) { reply("Đây là ASO2. Tạo mã trong ứng dụng Mac, rồi gửi /pair kèm mã 6 số tại đây."); return }
+            if ["/start","/help","/h","/pair","/menu"].contains(text) { reply("Đây là ASO2. Tạo mã trong ứng dụng Mac, rồi gửi /pair kèm mã 6 số tại đây."); return }
             if !pairCode.isEmpty && Date() < pairExpiry && text == "/pair "+pairCode {
-                botOwner = uid; pairCode = ""; config["owner"] = uid; try? write(config,"settings.json"); updatePairLabel(); reply("Đã ghép đôi ASO2.")
+                botOwner = uid; pairCode = ""; config["owner"] = uid; try? write(config,"settings.json"); updatePairLabel(); sendBotMenu(to:uid,prefix:"Đã ghép đôi ASO2.")
             }; return
         }
         guard uid == botOwner else { return }
+        if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
+        if ["/s","/status"].contains(text) {
+            reply("ASO2 · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+status.stringValue); return
+        }
+        if text == "/hide" {
+            botAPI("sendMessage",params:["chat_id":uid,"text":"Đã ẩn bàn phím. Gửi /menu để mở lại.","reply_markup":["remove_keyboard":true]]) { _ in }; return
+        }
         if text == "/version" { reply("ASO2 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?") · Telegram core 1.0.36"); return }
-        if ["/start","/help","/h"].contains(text) { reply("/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
+        if ["/help","/h"].contains(text) { reply("/menu · bàn phím điều khiển\n/s · trạng thái ASO2\n/hide · ẩn bàn phím\n/rtmp · phát\n/rtmp 5 · phát 5 phút (1–1440)\n/rtmptest · test màu\n/rtmpoff · dừng\n/rtmpstatus · trạng thái\n/rtmp480 /rtmp720 /rtmp1080\n/rtmpfps15 /rtmpfps30 /rtmpfps60\n/rtmpsw /rtmphw /rtmpauto\n/rtmpdiag · lỗi gần nhất\n/rtmpview · mở kênh\n/version"); return }
         guard let cmd = u["aso2_rtmp"] as? String else { return }
         if cmd == "minutes:invalid" { reply("Thời lượng hợp lệ: 1–1440 phút."); return }
         if cmd == "off" { stop(); reply(process == nil ? "RTMP đã tắt." : "Đã yêu cầu dừng."); return }
