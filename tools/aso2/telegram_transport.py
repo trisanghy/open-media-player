@@ -650,6 +650,39 @@ def normalize(u,name):
     text='/'+command.lower()+(args or '')
     m=dict(m,text=text)
     return {'update_id':u.get('update_id'),'message':m,'aso2_rtmp':rtmp_command497(text)}
+def lifecycle_payload(event,settings,token,launcher,now=None):
+    if not isinstance(event,dict) or not isinstance(settings,dict):return None
+    owner=settings.get('owner')
+    if type(owner) is not int or event.get('owner')!=owner or settings.get('remote') is not True or settings.get('token')!=token:return None
+    kind=event.get('kind')
+    if kind not in ('launch','wake'):return None
+    stamp=event.get('timestamp')
+    now=time.time() if now is None else now
+    if type(stamp) not in (int,float) or not now-86400<=stamp<=now+60:return None
+    version=event.get('version')
+    if not isinstance(version,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',version):return None
+    rtmp={'active':'Đang phát','stopping':'Đang dừng','off':'Tắt'}.get(event.get('rtmp'),'Không rõ')
+    def state(key):return 'Bật' if event.get(key) is True else 'Tắt'
+    title='ASO2 đã khởi động' if kind=='launch' else 'Mac đã thức dậy từ Sleep'
+    text=(title+'\nThời gian: '+time.strftime('%H:%M:%S · %d/%m/%Y %Z',time.localtime(stamp))+
+          '\nTrạng thái: Bot đã kết nối'+(' · đang cập nhật' if event.get('updating') is True else ' · sẵn sàng')+
+          '\nPhiên bản ASO2: '+version+'\nLauncher: '+launcher['version']+
+          '\nRTMP: '+rtmp+' · Live ảnh/video: '+state('photo')+
+          '\nGiữ sáng: '+state('awake')+' · Ghi màn hình: '+('Đã cấp' if event.get('screen') is True else 'Chưa cấp'))
+    return {'chat_id':owner,'text':text}
+def send_lifecycle_notices(root,folder,token,launcher,api):
+    # Separate queue: normal bot commands are never blocked by notice retries.
+    for p in sorted((folder/'lifecycle').glob('*.json'))[:4]:
+        event=read(p)
+        payload=lifecycle_payload(event,read(root/'settings.json'),token,launcher)
+        if payload is None:
+            p.unlink(missing_ok=True);continue
+        try:
+            result=api('sendMessage',payload)
+            if not isinstance(result,dict) or type(result.get('message_id')) is not int:return False
+        except BotError:return False
+        p.unlink(missing_ok=True)
+    return True
 def run(root,folder):
     parent=os.getppid();stopped=False
     def stop(*_):
@@ -674,7 +707,7 @@ def run(root,folder):
         files=SharedFiles(root,folder,token,api,OPENER,read,write,alive)
         offset=None
         launcher=load_launcher(root)
-        commands_ready=False; commands_retry=0.0
+        commands_ready=False; commands_retry=0.0; lifecycle_retry=0.0
         while alive():
             try:
                 if (folder/'stop-media').exists():
@@ -797,6 +830,9 @@ def run(root,folder):
                         elif uid==owner:
                             api('sendMessage',{'chat_id':uid,'text':'Hàng đợi ASO2 đang đầy; lệnh chưa được thực hiện. Thử lại.'})
                 status('Bot @'+name+' · đã kết nối',ready=True)
+                if time.monotonic()>=lifecycle_retry:
+                    if not send_lifecycle_notices(root,folder,token,launcher,api):
+                        lifecycle_retry=time.monotonic()+30
                 # Menu registration is independent of receiving/sending messages.
                 # Retry on failure without interrupting the polling loop.
                 if not commands_ready and time.monotonic() >= commands_retry:
@@ -815,6 +851,31 @@ def selftest():
     from shared_files import selftest as files_selftest
     files_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
+    stamp=time.time()
+    event={'kind':'wake','owner':8,'timestamp':stamp,'version':'1.0.22','rtmp':'off','photo':False,'awake':True,'screen':True}
+    cfg={'owner':8,'token':'test','remote':True}
+    payload=lifecycle_payload(event,cfg,'test',d,stamp)
+    assert payload['chat_id']==8 and 'Mac đã thức dậy' in payload['text'] and '1.0.22' in payload['text'] and ('Launcher: '+d['version']) in payload['text']
+    assert 'ASO2 đã khởi động' in lifecycle_payload(dict(event,kind='launch'),cfg,'test',d,stamp)['text']
+    assert lifecycle_payload(event,dict(cfg,owner=9),'test',d,stamp) is None
+    assert lifecycle_payload(event,dict(cfg,remote=False),'test',d,stamp) is None
+    assert lifecycle_payload(event,cfg,'other',d,stamp) is None
+    assert lifecycle_payload(dict(event,timestamp=stamp-90000),cfg,'test',d,stamp) is None
+    with tempfile.TemporaryDirectory() as td:
+        r=pathlib.Path(td)
+        (r/'lifecycle').mkdir()
+        write(r/'settings.json',cfg)
+        p=r/'lifecycle'/'event.json';write(p,event)
+        def unavailable(*args):raise BotError('offline')
+        assert not send_lifecycle_notices(r,r,'test',d,unavailable) and p.exists()
+        sent=[]
+        def ok(method,params):
+            sent.append((method,params));return {'message_id':123}
+        assert send_lifecycle_notices(r,r,'test',d,ok) and not p.exists()
+        assert send_lifecycle_notices(r,r,'test',d,ok) and len(sent)==1
+        write(p,dict(event,owner=9))
+        assert send_lifecycle_notices(r,r,'test',d,ok) and not p.exists() and len(sent)==1
+    print('ASO2_LIFECYCLE_NOTICE_RETRY_SCOPE_PASS',flush=True)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
     assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==65
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}

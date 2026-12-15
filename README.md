@@ -34,3 +34,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.20: compact native dark dashboard based on approved mockup, grouped Live/Telegram/permissions/tools cards, separate advanced settings panel, scroll-safe layout, independent RTMP and bot saves. Retain permissions and existing functionality.
 
 1.0.21: receive Telegram photo arrays (largest resolution), video, animation, audio, voice and documents into Downloads; generate missing filenames, handle optional file size with bounded streaming, report batch outcomes and test actual file writing using mocked network. Existing paired-owner and local consent checks retained.
+
+1.0.22: paired-owner startup and macOS system-wake notifications with local event time, app and active launcher versions, RTMP/media/awake/permission status. Separate retry queue until Telegram reconnects; no notification on window focus. No credentials transmitted.

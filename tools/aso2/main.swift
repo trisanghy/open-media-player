@@ -67,6 +67,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var stopStarted: Date?
     private let updateStatus = NSTextField(wrappingLabelWithString: "Cập nhật: sẵn sàng")
     private var quitting = false
+    private var lifecycleNotices: [[String:Any]] = []
+    private var lastWakeNotice = Date.distantPast
 
     private func read(_ url: URL) -> [String: Any] {
         guard let data = try? Data(contentsOf: url), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
@@ -140,7 +142,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshAppSharing()
         updatePairLabel()
         timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
-        if remote.state == .on { startBot() }
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(macDidWake(_:)),name:NSWorkspace.didWakeNotification,object:nil)
+        if remote.state == .on {
+            queueLifecycleNotice("launch")
+            startBot()
+        }
         if hidden.state == .on { NSApp.setActivationPolicy(.accessory) }
         else { showWindow() }
     }
@@ -637,11 +643,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if changed {next.removeValue(forKey:"owner")}
         do {
             try write(next,"settings.json");config=next
-            if changed {botOwner=nil;pairCode=""}
+            if changed {botOwner=nil;pairCode="";lifecycleNotices.removeAll()}
             botToken=newToken;token.stringValue=""
             token.placeholderString=botToken.isEmpty ? "Token bot riêng" : "Đã lưu · để trống để giữ token cũ"
             if remote.state == .on && (changed || !botActive) {startBot()}
-            if remote.state == .off {stopBot()}
+            if remote.state == .off {lifecycleNotices.removeAll();stopBot()}
             updatePairLabel();return true
         } catch {
             hidden.state=config["hidden"] as? Bool == true ? .on : .off
@@ -771,7 +777,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard remote.state == .on, validToken(botToken), let resources = Bundle.main.resourceURL else { return }
         let folder = root.appendingPathComponent("bot-"+UUID().uuidString,isDirectory:true)
         do {
-            for name in ["in","out"] { try fm.createDirectory(at:folder.appendingPathComponent(name),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]) }
+            for name in ["in","out","lifecycle"] { try fm.createDirectory(at:folder.appendingPathComponent(name),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700]) }
             try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:folder.path)
             let p = Process()
             p.executableURL = resources.appendingPathComponent("engine/RTMPEngine")
@@ -780,6 +786,52 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try p.run(); botFolder = folder; botProcess = p; botActive = true
             botConnection.stringValue = "Đang kiểm tra Token và kết nối Telegram..."
         } catch { try? fm.removeItem(at:folder); setStatus("Không khởi động được module Telegram.") }
+    }
+    // A notice is emitted once per process launch or real system wake, not on window focus.
+    private func queueLifecycleNotice(_ reason:String) {
+        guard remote.state == .on,let owner=botOwner,validToken(botToken) else {return}
+        let now=Date()
+        if reason=="wake" {
+            guard now.timeIntervalSince(lastWakeNotice)>5 else {return}
+            lastWakeNotice=now
+        }
+        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
+        lifecycleNotices.append(["kind":reason,"owner":owner,"timestamp":now.timeIntervalSince1970,"version":version])
+        if lifecycleNotices.count>20 {lifecycleNotices.removeFirst(lifecycleNotices.count-20)}
+    }
+    @objc private func macDidWake(_ notification:Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self=self,!self.quitting else {return}
+            self.queueLifecycleNotice("wake")
+            if self.remote.state == .on && self.botProcess?.isRunning != true && !self.updateBusy {
+                self.startBot()
+            }
+        }
+    }
+    private func flushLifecycleNotices(_ folder:URL,sharing:Bool) {
+        guard remote.state == .on,let owner=botOwner else {lifecycleNotices.removeAll();return}
+        let now=Date().timeIntervalSince1970
+        lifecycleNotices=lifecycleNotices.filter {
+            ($0["owner"] as? NSNumber)?.int64Value==owner &&
+            now-($0["timestamp"] as? Double ?? 0)<86400
+        }
+        let dir=folder.appendingPathComponent("lifecycle",isDirectory:true)
+        while !lifecycleNotices.isEmpty {
+            guard let count=try? fm.contentsOfDirectory(atPath:dir.path).count,count<20 else {return}
+            var notice=lifecycleNotices[0]
+            notice["rtmp"]=process?.isRunning==true ? (stopping ? "stopping":"active"):"off"
+            notice["photo"]=sharing
+            notice["awake"]=displayAssertion != nil
+            notice["screen"]=lastScreenPermission == true
+            notice["updating"]=updateBusy
+            let target=dir.appendingPathComponent(String(format:"%020llu",UInt64((notice["timestamp"] as? Double ?? now)*1000000))+"-"+UUID().uuidString+".json")
+            do {
+                let data=try JSONSerialization.data(withJSONObject:notice)
+                try data.write(to:target,options:.atomic)
+                try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:target.path)
+                lifecycleNotices.removeFirst()
+            } catch {try? fm.removeItem(at:target);return}
+        }
     }
     private func tickBot() {
         guard let folder = botFolder, let p = botProcess else { return }
@@ -792,6 +844,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let name = state["username"] as? String ?? ""
         if textMatch(name, #"^[A-Za-z0-9_]{5,32}$"#) { botUsername = name }
         botReady = state["ready"] as? Bool == true
+        if p.isRunning { flushLifecycleNotices(folder,sharing:sharing) }
         if let s = state["status"] as? String {
             botConnection.stringValue = botUsername.isEmpty || s.contains("@"+botUsername) ? s : "@"+botUsername+" · "+s
         }
@@ -977,6 +1030,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        NSWorkspace.shared.notificationCenter.removeObserver(self,name:NSWorkspace.didWakeNotification,object:nil)
         _ = releaseAwake()
         if let p = process, p.isRunning { quitting = true; stopAll(); return .terminateLater }
         stopAll(); stopBot()
