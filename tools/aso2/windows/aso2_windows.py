@@ -13,8 +13,8 @@ import chatgpt_session as chatgpt
 import gemini_session as gemini
 import webbrowser
 
-VERSION = "1.0.34-win.1"
-MAC_CHECKPOINT = "7288df35bc1c3e210a3308f1f4193028d3f43106"
+VERSION = "1.0.42-win.1"
+MAC_CHECKPOINT = "18900d13cc49b0bf0ff29a6f4b0b7dac86db392b"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
@@ -30,7 +30,7 @@ HELP = """ASO2 Windows
 /live hoặc /live30 · Live ảnh không giới hạn hoặc theo phút
 /liveoff /stoplive · dừng Live
 /s · chụp ảnh
-/files · thư mục cơ bản và ổ đĩa
+/files · thư mục cơ bản và ổ đĩa (100 mục/trang)
 /drives · ổ đĩa đã chọn trên Windows
 /apps · ứng dụng Windows (100 mỗi trang)
 /awake hoặc /awake30 · giữ màn hình sáng
@@ -149,7 +149,7 @@ class Bot:
     def register_action(self,kind,value):
         now=time.monotonic()
         self.actions={k:v for k,v in self.actions.items() if v[0]>now}
-        if len(self.actions)>=1000:self.actions.clear()
+        if len(self.actions)>=4096:self.actions.pop(next(iter(self.actions)))
         key=secrets.token_hex(12);self.actions[key]=(now+900,kind,value)
         return "wact:"+key
     def list_apps(self):
@@ -220,21 +220,27 @@ class Bot:
     def folder_page(self,uid,name,parts,page):
         if not self.permitted(uid) or not self.root_allowed(name):return
         folder=self.folder_path(name,parts)
-        entries=sorted((p for p in folder.iterdir() if valid_name(p.name) and safe_entry(p)),key=lambda p:(not p.is_dir(),p.name.casefold()))[:5000]
-        total=max(1,(len(entries)+14)//15);page=max(0,min(page,total-1))
-        rows=[]
-        if parts:rows.append([{"text":"↑ Thư mục trên","callback_data":self.register_action("folder",(name,parts[:-1],0))}])
-        for f in entries[page*15:page*15+15]:
-            if f.is_dir():action=self.register_action("folder",(name,parts+(f.name,),0));label="Thư mục: "
-            elif f.is_file():action=self.register_action("download",(name,parts+(f.name,)));label="Tải: "
-            else:continue
-            rows.append([{"text":(label+f.name)[:60],"callback_data":action}])
-        nav=[]
-        if page:nav.append({"text":"← Trước","callback_data":self.register_action("folder",(name,parts,page-1))})
-        if page+1<total:nav.append({"text":"Sau →","callback_data":self.register_action("folder",(name,parts,page+1))})
-        if nav:rows.append(nav)
-        rows.append([{"text":"Thư mục cơ bản" if name in FOLDERS else "Danh sách ổ đĩa","callback_data":"wmenu:file" if name in FOLDERS else "wmenu:drives"}])
-        self.api("sendMessage",{"chat_id":uid,"text":name+"/"+"/".join(parts)+f" · {page+1}/{total}","reply_markup":{"inline_keyboard":rows}})
+        entries=sorted((p for p in folder.iterdir() if valid_name(p.name) and safe_entry(p) and (p.is_dir() or p.is_file())),key=lambda p:(not p.is_dir(),p.name.casefold(),p.name))[:5000]
+        page,total,window=app_page(len(entries),page)
+        chosen=entries[window]
+        for start in range(0,max(1,len(chosen)),50):
+            if not self.permitted(uid) or not self.root_allowed(name):return
+            rows=[]
+            if start==0 and parts:rows.append([{"text":"↑ Thư mục trên","callback_data":self.register_action("folder",(name,parts[:-1],0))}])
+            for f in chosen[start:start+50]:
+                if f.is_dir():action=self.register_action("folder",(name,parts+(f.name,),0));label="Thư mục: "
+                elif f.is_file():action=self.register_action("download",(name,parts+(f.name,)));label="Tải: "
+                else:continue
+                rows.append([{"text":(label+f.name)[:60],"callback_data":action}])
+            if start+50>=len(chosen):
+                nav=[]
+                if page:nav.append({"text":"← Trước","callback_data":self.register_action("folder",(name,parts,page-1))})
+                if page+1<total:nav.append({"text":"Sau →","callback_data":self.register_action("folder",(name,parts,page+1))})
+                if nav:rows.append(nav)
+                rows.append([{"text":"Làm mới","callback_data":self.register_action("folder",(name,parts,page))},{"text":"Thư mục cơ bản" if name in FOLDERS else "Danh sách ổ đĩa","callback_data":"wmenu:file" if name in FOLDERS else "wmenu:drives"}])
+            title=name+"/"+"/".join(parts)+f" · Trang {page+1}/{total} · {len(entries)} mục · 100 mục/trang"
+            if len(chosen)>50:title+=f"\nPhần {start//50+1}/2"
+            self.api("sendMessage",{"chat_id":uid,"text":title,"reply_markup":{"inline_keyboard":rows}})
     def send_file(self,uid,name,parts):
         if not self.permitted(uid) or not self.root_allowed(name):return
         path=self.folder_path(name,parts)
@@ -510,6 +516,7 @@ class App:
             self.check("Tự lưu tệp từ chủ sở hữu",self.receive)
             self.button("Mở thư mục",lambda:os.startfile(self.folder.get()))
             self.check("Cho phép duyệt 6 thư mục cơ bản",self.file_allowed)
+            self.label("Hiển thị 100 mục mỗi trang Telegram.")
             self.label("",textvariable=self.drive_status)
             self.button("Chọn ổ đĩa chia sẻ",self.choose_drives)
         elif page=="Ứng dụng":
@@ -552,7 +559,8 @@ class App:
             rows={};errors={}
             for p,fn in (("openai",lambda:[x["id"] for x in chatgpt.models(BASE)]),("gemini",gemini.catalog)):
                 try:rows[p]=[x for x in fn() if isinstance(x,str) and re.fullmatch(r"[A-Za-z0-9._-]{1,100}",x)]
-                except Exception:errors[p]="ChatGPT: chưa có phiên hợp lệ" if p=="openai" else "Gemini: cần cài CLI và đăng nhập"
+                except gemini.GeminiError as ex:errors[p]="Gemini: "+str(ex)
+                except Exception:errors[p]="ChatGPT: chưa có phiên hợp lệ" if p=="openai" else "Gemini: không tải được danh sách model."
             return rows,errors
         def launch(fn,done):
             if self.ai_task is not None:
@@ -729,6 +737,30 @@ def selftest():
     gemini.selftest()
     from unittest.mock import patch
     import io
+    bot.enabled=True;bot.owner=1;bot.file_allowed=True;bot.actions={}
+    with tempfile.TemporaryDirectory() as temp:
+        home=pathlib.Path(temp);folder=home/"Documents";folder.mkdir()
+        for n in range(205):(folder/("item-%03d.txt"%n)).write_text("x")
+        with patch.object(pathlib.Path,"home",return_value=home):
+            sent.clear()
+            def page_entries(page):
+                offset=len(sent);bot.folder_page(1,"Documents",(),page)
+                payloads=[p for method,p in sent[offset:] if method=="sendMessage"]
+                assert len(payloads)==(2 if page<2 else 1)
+                assert all(sum(map(len,p["reply_markup"]["inline_keyboard"]))<=100 for p in payloads)
+                return [b["text"] for p in payloads for row in p["reply_markup"]["inline_keyboard"] for b in row if b["text"].startswith("Tải: ")]
+            first,second,third=page_entries(0),page_entries(1),page_entries(2)
+            assert [len(first),len(second),len(third)]==[100,100,5]
+            assert len(set(first+second+third))==205
+            offset=len(sent);bot.folder_page(2,"Documents",(),0);assert len(sent)==offset
+            bot.file_allowed=False;bot.folder_page(1,"Documents",(),0);assert len(sent)==offset
+            bot.file_allowed=True
+            with patch.object(bot,"root_allowed",side_effect=lambda name:name=="D:"),patch.object(bot,"folder_path",return_value=folder):
+                offset=len(sent);bot.folder_page(1,"D:",(),0)
+                payloads=[p for method,p in sent[offset:] if method=="sendMessage"]
+                assert len(payloads)==2 and all("100 mục/trang" in p["text"] for p in payloads)
+    print("ASO2_WINDOWS_FILE_PAGE_100_PASS")
+
     bot.enabled=True;bot.owner=1;bot.name="testbot";bot.code=None;bot.events=queue.Queue()
     requests=[]
     class MockAI:

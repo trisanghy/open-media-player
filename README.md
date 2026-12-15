@@ -61,4 +61,22 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 
 1.0.34 experimental Gemini conversational interface via installed unmodified Google Antigravity CLI; local account sign-in, dynamic model catalog, no API key fallback, strict deny rules for file/command/MCP/web tools, AI credits off. Text and UTF-8 attachments only (256 KiB). Requires official CLI installation and local login. No changes to remote-control permissions. Tests cover parser and settings contract; live CLI/account behavior not yet verified.
 
+1.0.35: fix two Swift compiler errors in the Gemini setup alert comparisons found in macOS ARM64 CI 49522293020; no functional or permission changes.
+
+1.0.36: separate documented standalone agy models catalog command from inference-only flags; accept bare model IDs and expose sanitized CLI failure categories. Keep login and usage checks and inference permissions unchanged. Add mocked command sequence regression test. Real account verification still required.
+
+1.0.37: update audit: validate signed old/new designated requirements in both directions before replacement when a stable existing signing identity is available; installer launch receipt reports actual CGPreflightScreenCaptureAccess result, and Telegram update status distinguishes app launch from OS consent. Add direct local privacy-settings button and explicit Quit & Reopen guidance. No TCC changes or guarantees for ad-hoc or OS reauthorization. Existing local signing identity selection remains unchanged.
+
+1.0.38: fail closed before replacing an installed ad-hoc ASO2 unless the user explicitly authorizes reauthorization in a local installer invocation. Telegram updater strips ASO2_LOCAL_REAUTH_APPROVAL and reports blocked signing migration, preserving the installed app. Stable signed updates keep existing two-way designated requirement checks. Local override is explicit, not a way to bypass macOS consent; no stable signer means future ad-hoc updates may still require consent. CI tests signing policy branches.
+
+1.0.39: compact active menu-bar label to a single visible status dot for photo/video and RTMP; descriptive tooltip and accessibility label retained. Active indicator stays visible regardless of idle preference; macOS privacy indicators and permissions unchanged. Add title selftest.
+
+1.0.40: paired-owner, session-scoped inline RTMP controls below the channel link (480/720/1080p, 15/30/60 FPS, stop). Quality changes stop then restart the existing stream, retaining the original duration limit, encoder and local OS capture authorization; stale buttons cannot start a new stream. Stop/update cancels pending quality changes. Offline route and keyboard selftests; real Telegram viewer not verified.
+
+1.0.41: File browser displays 100 eligible items per page (two buttons per row), page/total counters and navigation; preserve 100-file selection and existing scoped access checks. Expand bounded action cache and add 205-file pagination regression test.
+
+1.0.42: split each 100-item file page across up to two 50-item Telegram messages to respect inline keyboard limits. Both halves refresh together when selecting files; stale second half cleared on short pages. Add message-count, button-limit and paired-edit regression coverage.
+
 Windows 1.0.34-win.1: merge Mac 1.0.30–1.0.34 while retaining win.3 audit fixes, drive picker, consent and batch queue. Windows browser-based ChatGPT plan sign-in with DPAPI encrypted credentials and cross-process file lock, official local Antigravity CLI path, account model dropdowns refreshed on open and every two minutes, no API-key fallback, compact layout. Mac-specific restart installer, Dock/menu bar and RTMP remain platform-specific/unported. CLI/account behavior requires real account validation. Existing key credentials are not reused by account mode.
+
+Windows 1.0.42-win.1: merge eight Mac commits 1.0.35–1.0.42, adapt the standalone Gemini model catalog and sanitized failure messages, 100-item file/drive browsing pages in two messages, and pagination regression tests. Retain Windows-specific account credential protection and local consent. Mac signing, menu bar and RTMP changes are merged as source history only, not Windows runtime features. RTMP, video recording and Windows updater are still unported.

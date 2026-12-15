@@ -3,6 +3,8 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# A Telegram request never authorizes a local signing migration.
+unset ASO2_LOCAL_REAUTH_APPROVAL
 root="$1"; owner="$2"
 [[ "$owner" =~ ^[0-9]{1,20}$ ]] || exit 2
 lock="$root/update-worker-v2.lock"
@@ -14,7 +16,13 @@ finish(){
     trap - EXIT
     if [[ "$rc" == 0 && "$result" == 1 ]];then
         if [[ "$outcome" == current ]]; then message='ASO2 đã ở phiên bản mới nhất.'
-        else message='Đã cài và xác minh ASO2 mới đang chạy. Dùng /status kiểm tra kết nối.';fi
+        else message='Đã cài và xác minh ASO2 mới đang chạy.';fi
+        permission="$(grep -a '^ASO2_SCREEN_PERMISSION=' "$root/update-worker.log" 2>/dev/null | tail -1 || true)"
+        case "$permission" in
+            ASO2_SCREEN_PERMISSION=granted) message="$message macOS xác nhận quyền ghi màn hình khi khởi động.";;
+            ASO2_SCREEN_PERMISSION=not-granted) message="$message Quyền ghi màn hình chưa được macOS xác nhận; kiểm tra Cài đặt hệ thống và Quit & Reopen nếu được yêu cầu.";;
+            *) message="$message Chưa xác minh được quyền ghi màn hình; xem /status.";;
+        esac
     else
         # Fixed labels only; never forward raw logs or credentials.
         last="$(grep -a '^\[Tổng' "$root/update-worker.log" 2>/dev/null | tail -1 || true)"
@@ -27,7 +35,11 @@ finish(){
             *' 90%'*) phase='thoát và thay thế ứng dụng cũ';;
             *' 95%'*) phase='mở ứng dụng mới';;
         esac
-        message="Cập nhật chưa thành công ở bước: $phase (mã $rc). Giữ hoặc khôi phục bản cũ nếu có."
+        if grep -aq "^ASO2_UPDATE_BLOCKED=signing-migration$" "$root/update-worker.log"; then
+            message="Đã giữ nguyên ASO2 vì bản hiện tại ký ad-hoc. Cần kiểm tra chứng chỉ và chấp thuận chuyển định danh trực tiếp trên Mac."
+        else
+            message="Cập nhật chưa thành công ở bước: $phase (mã $rc). Giữ hoặc khôi phục bản cũ nếu có."
+        fi
     fi
     tmp=$(mktemp "$root/.update-result.XXXXXX")
     printf '{"owner":%s,"message":"%s"}\n' "$owner" "$message" > "$tmp"
