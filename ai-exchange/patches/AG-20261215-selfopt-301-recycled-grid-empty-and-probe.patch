@@ -1,0 +1,118 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index 431bfef..bf1e638 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -12035,6 +12035,7 @@ private final class OMPGridScrollProbe{
+     private var refreshMs=0.0,maxRefreshMs=0.0
+     private var dirtyTransactionCounts:[String:Int]=[:]
+     private var dirtyRefreshMaxMs:[String:Double]=[:]
++    private var dirtyConfigureCounts:[String:Int]=[:]
+     private var phaseMs:[String:Double]=[:],phaseMaxMs:[String:Double]=[:],phaseCounts:[String:Int]=[:]
+     func measure<T>(_ phase:String,_ work:()->T)->T{
+         let start=ProcessInfo.processInfo.systemUptime
+@@ -12054,6 +12055,7 @@ private final class OMPGridScrollProbe{
+         return active
+     }
+     func finish(){if Self.active === self{Self.active=nil}}
++    func recordConfigure(_ reason:String){dirtyConfigureCounts[reason,default:0]+=1}
+     func recordRefresh(ms:Double,dirty:Bool,dirtyReason:String?,created:Int,reused:Int,rebound:Int,frameWrites:Int){
+         refreshes+=1;if dirty{dirtyRefreshes+=1}
+         if let dirtyReason{
+@@ -12064,12 +12066,31 @@ private final class OMPGridScrollProbe{
+         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
+     }
+     func report()->[String:Any]{
+-        ["policy":"recycled-grid-refresh-v7","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":(ompLegacyStationaryDirtyScrollCommit ? "implicit_scroll_and_moving_dirty":"implicit_scroll_and_active_dirty")),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
++        ["policy":"recycled-grid-refresh-v7","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"dirtyConfigureCounts":dirtyConfigureCounts,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":(ompLegacyStationaryDirtyScrollCommit ? "implicit_scroll_and_moving_dirty":"implicit_scroll_and_active_dirty")),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
+          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
+     }
+ }
+ @available(macOS 13.0,*)
++private struct OMPRecycledGridProbeEnv:Equatable{
++    let locale:Locale
++    let colorScheme:ColorScheme
++    let layoutDirection:LayoutDirection
++    let isEnabled:Bool
++    let controlSize:ControlSize
++}
++@available(macOS 13.0,*)
++private struct OMPRecycledGridProbeSnapshot{
++    let contextKey:String
++    let keyboardRow:Int?
++    let pitch:CGFloat
++    let rowWidth:CGFloat
++    let rowHeight:CGFloat
++    let tileWidth:CGFloat
++    let env:OMPRecycledGridProbeEnv
++    let entries:[MediaEntry]
++}
++@available(macOS 13.0,*)
+ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+     let rows:[OMPLibraryGridRow]
+     let contextKey:String
+@@ -12100,6 +12121,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+         private var trimObserver:NSObjectProtocol?
+         private var queued=false
+         private var dirty=true
++        private var probeSnapshot:OMPRecycledGridProbeSnapshot?
+         private var lastRange:Range<Int>?
+         private var lastSurfaceSize=CGSize.zero
+         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
+@@ -12116,6 +12138,24 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+             let locale=context.environment.locale,scheme=context.environment.colorScheme
+             let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
+             let font=context.environment.font,control=context.environment.controlSize
++            if let scroll=enclosingScrollView,let probe=OMPGridScrollProbe.current(scroll){
++                let nextEntries=value.rows.flatMap(\.entries)
++                let nextEnv=OMPRecycledGridProbeEnv(locale:locale,colorScheme:scheme,layoutDirection:direction,isEnabled:enabled,controlSize:control)
++                let reason:String
++                if let prev=probeSnapshot{
++                    if prev.contextKey != value.contextKey{reason="context"}
++                    else if prev.pitch != nextPitch || prev.rowWidth != value.rowWidth ||
++                            prev.rowHeight != value.tileHeight || prev.tileWidth != value.tileWidth{reason="geometry"}
++                    else if prev.entries != nextEntries{reason="rows"}
++                    else if prev.keyboardRow != value.keyboardRow{reason="keyboard"}
++                    else if prev.env != nextEnv{reason="environment"}
++                    else{reason="unchanged_structure"}
++                }else{reason="initial"}
++                probe.recordConfigure(reason)
++                probeSnapshot=OMPRecycledGridProbeSnapshot(contextKey:value.contextKey,keyboardRow:value.keyboardRow,
++                    pitch:nextPitch,rowWidth:value.rowWidth,rowHeight:value.tileHeight,
++                    tileWidth:value.tileWidth,env:nextEnv,entries:nextEntries)
++            }else if probeSnapshot != nil{probeSnapshot=nil}
+             makeRow={index in
+                 let row=value.rows[index]
+                 return AnyView(OMPFixedLibraryGridRowLayout(tileWidth:value.tileWidth,tileHeight:value.tileHeight,rowWidth:value.rowWidth,spacing:value.gap){
+@@ -12136,7 +12176,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+         override func layout(){
+             super.layout()
+             let size=bounds.size
+-            if ompLegacyRecycledLayoutSchedule || dirty || lastRange == nil || lastSurfaceSize != size{
++            if ompLegacyRecycledLayoutSchedule || dirty || (rowCount>0 && lastRange == nil) || lastSurfaceSize != size{
+                 lastSurfaceSize=size
+                 schedule()
+             }
+@@ -12171,7 +12211,7 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+             }
+         }
+         private func refresh(){
+-            guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
++            guard window != nil else{return}
+             if rowCount<=0{
+                 clearParked()
+                 if !active.isEmpty{
+@@ -12179,10 +12219,12 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+                         host.removeFromSuperview()
+                         if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
+                     }
+-                    active.removeAll();lastRange=nil;dirty=false
++                    active.removeAll()
+                 }
++                lastRange=nil;dirty=false
+                 return
+             }
++            guard let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
+             let native=scroll.contentView
+             if clip !== native{
+                 detach();clip=native;native.postsBoundsChangedNotifications=true
