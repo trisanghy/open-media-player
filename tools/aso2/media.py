@@ -11,7 +11,7 @@ class Media:
         self.cancel=threading.Event();self.thread=None;self.mode='';self.interval=5;self.height=720;self.quality=65;self.details=False;self.lock=threading.Lock()
     def authorized(self,uid):
         d=self.read(self.root/'settings.json')
-        return self.alive() and d.get('remote') is True and d.get('owner')==uid and d.get('token')==self.token and self.read(self.root/'media-consent.json').get('enabled') is True
+        return self.alive() and not (self.folder/'stop-media').exists() and d.get('remote') is True and d.get('owner')==uid and d.get('token')==self.token and self.read(self.root/'media-consent.json').get('enabled') is True
     def state(self,message,active=False):
         with contextlib.suppress(OSError):
             self.write(self.folder/'media-state.json',{'message':message,'active':active})
@@ -130,3 +130,23 @@ def selftest():
         assert m.authorized(8) and not m.authorized(9)
         d['media-consent.json']['enabled']=False
         assert not m.authorized(8)
+        d['media-consent.json']['enabled']=True
+        replies=[]; captures=[]; uploads=[]
+        m.api=lambda method,params:replies.append((method,params))
+        def fake_capture(uid,args,path,timeout):
+            captures.append(args);path.write_bytes(b'synthetic test')
+        def fake_upload(uid,path,seconds=0,mid=None,caption=''):
+            uploads.append((uid,seconds,mid));return 42
+        m.capture=fake_capture;m.upload=fake_upload
+        assert m.command(8,'s');m.thread.join(3);assert not m.running() and uploads[-1]==(8,0,None)
+        for seconds in (5,15,30,60):
+            assert m.command(8,'r'+str(seconds));m.thread.join(3)
+            assert not m.running() and uploads[-1]==(8,seconds,None)
+        assert m.command(8,'live1')
+        deadline=time.monotonic()+3
+        while len(uploads)<6 and time.monotonic()<deadline:time.sleep(.01)
+        assert len(uploads)>=6
+        assert m.command(8,'liveoff');m.thread.join(3);assert not m.running()
+        assert all(x[0]==8 for x in uploads)
+        assert any('-V' in args for args in captures)
+        print('ASO2_MEDIA_MOCK_CAPTURE_RECORD_LIVE_STOP_PASS',flush=True)

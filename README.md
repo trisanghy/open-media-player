@@ -12,3 +12,5 @@ Tách Telegram transport và RTMPS ra khỏi ASO. Không chạy OMP, Chrome, Cod
 License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia sẻ bí mật lên GitHub.
 
 1.0.9: local and Telegram app update, separate launcher 1.1.2, global Live stop, no WebRTC or Control Center menu. ARM64 only.
+
+1.0.10: supported-only ASO-style launcher, exhaustive callback routing tests, mocked capture/record/live/stop and interruptible RTMP probes.

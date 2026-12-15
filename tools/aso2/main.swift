@@ -272,7 +272,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             try? Data().write(to:folder.appendingPathComponent("stop.request"),options:.atomic)
         }
         if !stopping {
-            stopping = true; stopStarted = Date(); p.terminate(); setStatus("Đang dừng phát…")
+            stopping = true; stopStarted = Date(); setStatus("Đang dừng phát…")
+            // The session file is checked by the worker even during FFmpeg probes.
+            // Signal only as fallback when the worker fails to exit promptly.
+            if session == nil { p.terminate() }
         }
     }
     private func tick() {
@@ -445,7 +448,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard uid == botOwner else { return }
         if ["/start","/menu"].contains(text) { sendBotMenu(to:uid); return }
         if text == "/status" {
-            reply("ASO2 · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+status.stringValue); return
+            let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
+            reply("ASO2 "+version+" · "+(process == nil ? "Chưa phát RTMP" : (stopping ? "Đang dừng RTMP" : "Đang phát RTMP"))+"\n"+botConnection.stringValue+"\n"+mediaStatus.stringValue+"\n"+updateStatus.stringValue); return
         }
         if ["/updateaso","/updateaso2"].contains(text) { requestUpdate(uid); return }
         if text == "/stoplive" { stopAll(); reply("Đã yêu cầu dừng toàn bộ Live."); return }

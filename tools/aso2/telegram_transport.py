@@ -8,7 +8,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.1.2",
+    "version": "1.1.3",
     "commands": [
         {
             "command": "start",
@@ -285,11 +285,7 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "Benchmark",
-                    "runner"
-                ],
-                [
-                    "Chat / nhật ký",
+                    "Nhật ký",
                     "logs"
                 ]
             ],
@@ -304,10 +300,6 @@ DEFAULT_LAUNCHER = {
                 ]
             ],
             [
-                [
-                    "Bắt đầu ASO",
-                    "run"
-                ],
                 [
                     "Cập nhật ASO2",
                     "updateaso"
@@ -329,7 +321,7 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "Quay 5s",
+                    "5s",
                     "r5"
                 ],
                 [
@@ -510,61 +502,11 @@ DEFAULT_LAUNCHER = {
                 ]
             ]
         ],
-        "runner": [
-            [
-                [
-                    "Bắt đầu",
-                    "run"
-                ],
-                [
-                    "Trạng thái",
-                    "status"
-                ]
-            ],
-            [
-                [
-                    "Giới hạn 10",
-                    "lc10"
-                ],
-                [
-                    "20",
-                    "lc20"
-                ],
-                [
-                    "30",
-                    "lc30"
-                ],
-                [
-                    "50",
-                    "lc50"
-                ]
-            ],
-            [
-                [
-                    "Dừng vòng",
-                    "stop"
-                ],
-                [
-                    "Khởi động lại",
-                    "rs"
-                ]
-            ]
-        ],
         "logs": [
             [
                 [
-                    "Xem ChatGPT",
-                    "chat"
-                ],
-                [
                     "Xem log",
                     "log"
-                ]
-            ],
-            [
-                [
-                    "Gửi log vào ChatGPT",
-                    "sendlog"
                 ]
             ],
             [
@@ -591,12 +533,8 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "Nạp lại",
+                    "Nạp lại menu",
                     "reload"
-                ],
-                [
-                    "Quay lui",
-                    "rollback"
                 ]
             ],
             [
@@ -629,26 +567,6 @@ DEFAULT_LAUNCHER = {
             ],
             [
                 [
-                    "Gửi khi đo: bật",
-                    "benchsendon"
-                ],
-                [
-                    "Tắt",
-                    "benchsendoff"
-                ]
-            ],
-            [
-                [
-                    "Tự chia batch: bật",
-                    "spliton"
-                ],
-                [
-                    "Tắt",
-                    "splitoff"
-                ]
-            ],
-            [
-                [
                     "Xem trạng thái",
                     "settings"
                 ]
@@ -658,7 +576,7 @@ DEFAULT_LAUNCHER = {
 }
 ALLOWED_COMMANDS = frozenset(c['command'] for c in DEFAULT_LAUNCHER['commands'])
 GROUP_ACTIONS = {g:frozenset(a for row in rows for _,a in row) for g,rows in DEFAULT_LAUNCHER['groups'].items()}
-TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','runner':'Vòng tối ưu và giới hạn chat','logs':'ChatGPT và nhật ký','modulemenu':'Quản lý module Telegram','settingsmenu':'Cài đặt All Self'}
+TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','logs':'Nhật ký ASO2','modulemenu':'Quản lý module Telegram','settingsmenu':'Cài đặt ASO2'}
 def launcher_version(v):
     if not isinstance(v,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',v):raise ValueError('launcher version')
     return tuple(map(int,v.split('.')))
@@ -700,8 +618,8 @@ def launcher_menu(d,uid,prefix='',group='main',settings=None):
     else:rows.append([button('← Menu','main')])
     rows.append([button('↻ Làm mới',group)])
     title=TITLES[group]+'\nLauncher '+d['version']
-    if group not in ('main','rtmpmenu','modulemenu'):
-        title+='\nMột số chức năng ASO gốc chưa có trong ASO2.'
+    if group in ('capture','photo'):
+        title+='\nCần bật quyền Chụp/quay và Live ảnh trên Mac.'
     if prefix:title=prefix+'\n'+title
     return {'chat_id':uid,'text':title,'reply_markup':{'inline_keyboard':rows},'link_preview_options':{'is_disabled':True}}
 def callback_action(u,owner,launcher):
@@ -718,6 +636,14 @@ def callback_action(u,owner,launcher):
     actions={a for row in launcher['groups'][group] for _,a in row}
     if action not in actions|{group,'main'} and not (group=='main' and action=='launcher'):return None
     return qid,mid,group,action
+# Single routing contract used by production callbacks and regression tests.
+SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet'))
+def menu_route(group,action,launcher):
+    if action in launcher['groups']:return 'group',action
+    if action=='launcher' or (group=='modulemenu' and action in ('update','reload')):return 'launcher','/launcher'
+    if action in MEDIA_COMMANDS:return 'media','/'+action
+    if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None:return 'swift','/'+action
+    return 'unsupported',action
 def load_launcher(root):
     try:
         d=validate_launcher(read(root/'launcher.json'))
@@ -886,24 +812,26 @@ def run(root,folder):
                     owner=read(root/'settings.json').get('owner')
                     if 'callback_query' in u:
                         cb=callback_action(u,owner,launcher)
-                        if not cb:continue
+                        if not cb:
+                            q=u.get('callback_query',{})
+                            if type(owner) is int and q.get('from',{}).get('id')==owner and q.get('message',{}).get('chat',{}).get('id')==owner and q.get('message',{}).get('chat',{}).get('type')=='private' and isinstance(q.get('id'),str):
+                                with contextlib.suppress(BotError):
+                                    api('answerCallbackQuery',{'callback_query_id':q['id'],'text':'Menu cũ. Gửi /menu để mở menu mới.'})
+                            continue
                         qid,mid,group,action=cb
                         try:api('answerCallbackQuery',{'callback_query_id':qid})
                         except BotError:pass
-                        if action in launcher['groups']:
-                            params=launcher_menu(launcher,owner,group=action,settings=read(root/'settings.json'))
+                        route,value=menu_route(group,action,launcher)
+                        if route=='group':
+                            params=launcher_menu(launcher,owner,group=value,settings=read(root/'settings.json'))
                             try:api('editMessageText',dict(params,message_id=mid))
                             except BotHTTP529 as e:
                                 if e.code!=400:raise
                             continue
-                        if action in ('launcher','update') and group in ('main','modulemenu'):
-                            text='/launcher'
-                        elif action=='reload' and group=='modulemenu':
-                            text='/launcher'
-                        elif action not in MEDIA_COMMANDS and action not in ('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','stoplive','log','quiet','unquiet') and rtmp_command497('/'+action) is None:
-                            api('sendMessage',{'chat_id':owner,'text':'Chức năng này thuộc ASO gốc, chưa được tích hợp vào ASO2.'})
+                        if route=='unsupported':
+                            api('sendMessage',{'chat_id':owner,'text':'Nút cũ không còn hỗ trợ. Gửi /menu để mở bảng điều khiển mới.'})
                             continue
-                        else:text='/'+action
+                        text=value
                         u={'update_id':u['update_id'],'message':{'chat':{'type':'private','id':owner},'from':{'id':owner},'date':int(time.time()),'text':text}}
                     event=normalize(u,name)
                     if event is not None:
@@ -930,6 +858,8 @@ def run(root,folder):
                             continue
                         if len(list((folder/'in').glob('*.json')))<128:
                             write(folder/'in'/('%020d.json'%u['update_id']),event)
+                        elif uid==owner:
+                            api('sendMessage',{'chat_id':uid,'text':'Hàng đợi ASO2 đang đầy; lệnh chưa được thực hiện. Thử lại.'})
                 status('Bot @'+name+' · đã kết nối',ready=True)
                 # Menu registration is independent of receiving/sending messages.
                 # Retry on failure without interrupting the polling loop.
@@ -948,9 +878,28 @@ def selftest():
     media_selftest()
     d=validate_launcher(DEFAULT_LAUNCHER)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='▶ Bật / xem Live'
-    assert len(d['groups'])==8 and sum(len(row) for rows in d['groups'].values() for row in rows)==79
+    assert len(d['groups'])==7 and sum(len(row) for rows in d['groups'].values() for row in rows)==62
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
+    tested=0
+    for group in d['groups']:
+        markup=launcher_menu(d,8,group=group)['reply_markup']['inline_keyboard']
+        for row in markup:
+            for button in row:
+                cb['callback_query']['data']=button['callback_data']
+                parsed=callback_action(cb,8,d)
+                assert parsed is not None,button
+                route,value=menu_route(parsed[2],parsed[3],d)
+                assert route in ('group','launcher','media','swift'),button
+                assert callback_action(cb,9,d) is None
+                tested+=1
+    assert menu_route('capture','s',d)==('media','/s')
+    assert menu_route('main','stoplive',d)==('swift','/stoplive')
+    assert menu_route('modulemenu','update',d)==('launcher','/launcher')
+    assert menu_route('main','updateaso',d)==('swift','/updateaso')
+    assert menu_route('rtmpmenu','rtmpoff',d)==('swift','/rtmpoff')
+    assert menu_route('main','run',d)[0]=='unsupported'
+    print('ASO2_ALL_MENU_ROUTES_PASS buttons='+str(tested),flush=True)
     assert launcher_version('1.10.0')>launcher_version('1.2.0')
     bad=dict(d,groups=dict(d['groups'],main=[[['Bad','exec']]]))
     try:validate_launcher(bad)

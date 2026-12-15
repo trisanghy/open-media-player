@@ -252,6 +252,19 @@ def rtmp_end_child499(p):
         p.terminate()
         try:p.wait(timeout=3)
         except subprocess.TimeoutExpired:p.kill();p.wait()
+def rtmp_probe_interruptible(args,timeout,stopping):
+    p=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    end=time.monotonic()+timeout
+    try:
+        while True:
+            if stopping():return None
+            remaining=end-time.monotonic()
+            if remaining<=0:raise subprocess.TimeoutExpired(args,timeout)
+            try:
+                data,_=p.communicate(timeout=min(.25,remaining))
+                return data
+            except subprocess.TimeoutExpired:pass
+    finally:rtmp_end_child499(p)
 def rtmp_worker497(folder,height,fps):
     parent=os.getppid();stopped=False;capture=None;relay=None;use_relay=True;tried_native=False
     def stop(sig,frame):
@@ -267,14 +280,17 @@ def rtmp_worker497(folder,height,fps):
             rtmp_state497(folder,'ended',reason);return
         test=os.environ.get('ALLSELF_RTMP_TEST500')=='1'
         encoder='h264_videotoolbox' if os.environ.get('ALLSELF_RTMP_ENCODER501')=='h264_videotoolbox' else 'libx264'
-        available=subprocess.run([ff,'-hide_banner','-encoders'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=15,check=True).stdout.decode(errors='replace')
+        available=rtmp_probe_interruptible([ff,'-hide_banner','-encoders'],15,stopping)
+        if available is None:rtmp_state497(folder,'ended',reason);return
+        available=available.decode(errors='replace')
         if 'libx264' not in available:raise RuntimeError('FFmpeg thiếu bộ mã hóa libx264; không thể mở chế độ tương thích.')
         if stopping():
             rtmp_state497(folder,'ended',reason);return
         index='0'
         if not test:
-            result=subprocess.run([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=8)
-            found=SCREEN486.search(result.stderr.decode(errors='replace'))
+            result=rtmp_probe_interruptible([ff,'-hide_banner','-f','avfoundation','-list_devices','true','-i',''],8,stopping)
+            if result is None:rtmp_state497(folder,'ended',reason);return
+            found=SCREEN486.search(result.decode(errors='replace'))
             if not found:raise RuntimeError('Không tìm thấy màn hình Mac. Kiểm tra quyền Screen Recording.')
             index=found[1]
         if stopping():
@@ -369,6 +385,7 @@ if __name__=='__main__':
         try:
             time.sleep(.2);rtmp_end_child499(p);assert p.poll() is not None
         finally:rtmp_end_child499(p)
+        assert rtmp_probe_interruptible(['/bin/sleep','60'],5,lambda:True) is None
         print('ASO2_STOP_CHILD_PASS',flush=True)
     elif len(sys.argv)==5 and sys.argv[1]=='run':
         rtmp_worker497(pathlib.Path(sys.argv[2]),int(sys.argv[3]),int(sys.argv[4]))
