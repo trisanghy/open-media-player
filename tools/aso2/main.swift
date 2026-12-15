@@ -1250,6 +1250,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             /launcher · cập nhật riêng menu Telegram
             /help · hướng dẫn
             /newchat · xóa ngữ cảnh chat AI
+            /c hoặc /chat + câu hỏi trong chú thích ảnh/file · gửi cả lô sang AI, không lưu Downloads
+            /c câu hỏi · chat văn bản
             Tin nhắn thường · chat với AI đã chọn trong Cài đặt
 
             LIVE ẢNH & CHỤP/QUAY

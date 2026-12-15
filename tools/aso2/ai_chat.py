@@ -1,5 +1,6 @@
 """Owner-only conversational AI. No tools, execution, filesystem context or media."""
-import contextlib, json, queue, re, threading, time, urllib.request, urllib.error
+import base64, contextlib, json, queue, re, threading, time, urllib.request, urllib.error
+from pathlib import PurePath
 
 class ChatError(Exception):pass
 
@@ -29,7 +30,92 @@ def configuration(raw):
     if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,100}',model):return None
     return provider,key,model
 
-def build_request(config,history,text):
+MAX_AI_BYTES=12*1024*1024
+MAX_AI_FILES=10
+def chat_caption(value,name=''):
+    if not isinstance(value,str):return None
+    match=re.fullmatch(r'/(?:c|chat)(?:@([A-Za-z0-9_]+))?(?:\s+([\s\S]*))?',value.strip(),re.I)
+    if not match or (match[1] and match[1].lower()!=name.lower()):return None
+    return (match[2] or '').strip()
+
+class AlbumRouter:
+    """Hold Telegram media groups briefly, including uncaptioned members."""
+    def __init__(self):self.pending={};self.closed={}
+    def add(self,uid,group,doc,caption,now):
+        key=(uid,group)
+        if key in self.closed:return False
+        if key not in self.pending:
+            if len(self.pending)>=32:return False
+            self.pending[key]=[now,now,[],None,False]
+        item=self.pending[key];item[1]=now
+        if caption is not None:item[3]=caption if item[3] is None else item[3]
+        if len(item[2])>=MAX_AI_FILES:item[4]=True
+        else:item[2].append(doc)
+        return True
+    def due(self,now):
+        self.closed={k:v for k,v in self.closed.items() if now-v<180}
+        result=[]
+        for key,item in list(self.pending.items()):
+            first,last,docs,caption,overflow=item
+            if now-last<5 and now-first<20 and len(docs)<MAX_AI_FILES:continue
+            del self.pending[key];self.closed[key]=now
+            result.append((key[0],docs,caption,overflow))
+        return result
+
+def attachment_type(name,provider):
+    ext=PurePath(name).suffix.lower()
+    images={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}
+    if ext in images:return images[ext]
+    if ext=='.pdf':return 'application/pdf'
+    if ext in ('.txt','.csv','.md','.json','.log','.xml','.html','.py','.swift','.js'):return 'text/plain'
+    if provider=='openai':
+        return {'.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pptx':'application/vnd.openxmlformats-officedocument.presentationml.presentation'}.get(ext)
+    return None
+
+def fetch_attachment(opener,api,token,doc,provider,remaining,allowed):
+    name=doc.get('file_name','');fid=doc.get('file_id','');size=doc.get('file_size')
+    if not isinstance(name,str) or len(name)>255 or not isinstance(fid,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,512}',fid):raise ChatError('Thông tin file không hợp lệ.')
+    name=PurePath(name.replace('\\','/')).name
+    mime=attachment_type(name,provider)
+    if mime is None:raise ChatError('AI chưa hỗ trợ định dạng: '+name[:100])
+    if size is not None and (type(size) is not int or not 0<size<=remaining):raise ChatError('Lô AI vượt giới hạn 12 MB hoặc file rỗng.')
+    if not allowed():raise ChatError('Phiên AI đã thay đổi.')
+    try:
+        info=api('getFile',{'file_id':fid})
+        remote=info.get('file_path','');actual=info.get('file_size',size)
+        if not isinstance(remote,str) or not re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*',remote) or any(x in ('.','..') for x in remote.split('/')):raise ChatError('Đường dẫn file Telegram không hợp lệ.')
+        if actual is not None and (type(actual) is not int or not 0<actual<=remaining or (size is not None and size!=actual)):raise ChatError('Dung lượng file không hợp lệ hoặc vượt 12 MB.')
+        data=bytearray()
+        with opener.open(urllib.request.Request('https://api.telegram.org/file/bot'+token+'/'+remote),timeout=25) as response:
+            while True:
+                if not allowed():raise ChatError('Phiên AI đã thay đổi.')
+                chunk=response.read(65536)
+                if not chunk:break
+                data.extend(chunk)
+                if len(data)>remaining or (actual is not None and len(data)>actual):raise ChatError('Lô AI vượt giới hạn 12 MB.')
+        if not data or (actual is not None and len(data)!=actual):raise ChatError('File tải về không đủ.')
+        return name,mime,bytes(data)
+    except ChatError:raise
+    except Exception:raise ChatError('Không tải được file từ Telegram.') from None
+
+def attachment_parts(provider,attachments):
+    result=[]
+    for name,mime,data in attachments:
+        if mime=='text/plain':
+            if len(data)>512*1024:raise ChatError('File văn bản vượt 512 KB: '+name)
+            try:text=data.decode('utf-8-sig')
+            except UnicodeError:raise ChatError('File văn bản cần mã hóa UTF-8: '+name) from None
+            label='Tệp '+name+':\n'+text
+            result.append({'type':'input_text','text':label} if provider=='openai' else {'text':label})
+            continue
+        encoded=base64.b64encode(data).decode('ascii')
+        if provider=='openai':
+            if mime.startswith('image/'):result.append({'type':'input_image','image_url':'data:'+mime+';base64,'+encoded})
+            else:result.append({'type':'input_file','filename':name,'file_data':'data:'+mime+';base64,'+encoded})
+        else:result.extend([{'text':'Tệp '+name},{'inline_data':{'mime_type':mime,'data':encoded}}])
+    return result
+
+def build_request(config,history,text,attachments=()):
     provider,key,model=config
     turns=list(history)+[('user',text)]
     if provider=='openai':
@@ -42,7 +128,14 @@ def build_request(config,history,text):
         headers={'x-goog-api-key':key,'Content-Type':'application/json'}
         data={'contents':[{'role':'model' if role=='assistant' else 'user','parts':[{'text':value}]} for role,value in turns],
               'generationConfig':{'maxOutputTokens':1200}}
-    return urllib.request.Request(url,data=json.dumps(data,ensure_ascii=False).encode('utf-8'),headers=headers,method='POST')
+    if attachments:
+        parts=attachment_parts(provider,attachments)
+        if provider=='openai':
+            data['input'][-1]['content']=[{'type':'input_text','text':text}]+parts
+        else:data['contents'][-1]['parts'].extend(parts)
+    payload=json.dumps(data,ensure_ascii=False).encode('utf-8')
+    if len(payload)>19*1024*1024:raise ChatError('Yêu cầu AI quá lớn.')
+    return urllib.request.Request(url,data=payload,headers=headers,method='POST')
 
 def parse_response(provider,body):
     try:
@@ -56,9 +149,9 @@ def parse_response(provider,body):
     if not result:raise ChatError('AI không trả về văn bản. Thử câu hỏi khác.')
     return result[:6000]
 
-def ask(opener,config,history,text):
+def ask(opener,config,history,text,attachments=()):
     try:
-        with opener.open(build_request(config,history,text),timeout=30) as r:
+        with opener.open(build_request(config,history,text,attachments),timeout=60) as r:
             data=r.read(2_000_001)
         if len(data)>2_000_000:raise ChatError('Phản hồi AI quá lớn.')
         return parse_response(config[0],json.loads(data))
@@ -88,21 +181,23 @@ class AIChat:
         with self.lock:
             self.generation+=1;self.history=[];self.identity=None
         self.reply(uid,'Đã xóa ngữ cảnh chat AI trong phiên này.')
-    def submit(self,uid,text):
+    def submit(self,uid,text,docs=()):
         if not self.owner_allowed(uid):return
         cfg=self.current()
         if cfg is None:
             self.reply(uid,'AI chưa bật. Mở ASO2 → Cài đặt → Chat AI để chọn ChatGPT/Gemini và lưu API key.');return
         if self.updating():
             self.reply(uid,'ASO2 đang cập nhật, chưa gửi tin nhắn tới AI.');return
+        if len(docs)>MAX_AI_FILES:
+            self.reply(uid,'Tối đa 10 file mỗi lô AI.');return
         if len(text)>8000:
             self.reply(uid,'Tin nhắn AI tối đa 8.000 ký tự.');return
         with self.lock:generation=self.generation
-        try:self.jobs.put_nowait((uid,text,cfg,generation))
+        try:self.jobs.put_nowait((uid,text,cfg,generation,tuple(docs)))
         except queue.Full:self.reply(uid,'AI đang có nhiều tin nhắn chờ. Thử lại sau.')
     def worker(self):
         while self.alive():
-            try:uid,text,cfg,generation=self.jobs.get(timeout=.5)
+            try:uid,text,cfg,generation,docs=self.jobs.get(timeout=.5)
             except queue.Empty:continue
             try:
                 if not self.ready(uid,cfg):continue
@@ -113,7 +208,15 @@ class AIChat:
                     history=list(self.history)
                 try:
                     with contextlib.suppress(Exception):self.api('sendChatAction',{'chat_id':uid,'action':'typing'})
-                    result=ask(self.opener,cfg,history,text)
+                    attachments=[];remaining=MAX_AI_BYTES
+                    def allowed():
+                        with self.lock:valid=generation==self.generation
+                        return valid and self.ready(uid,cfg)
+                    for doc in docs:
+                        item=fetch_attachment(self.opener,self.api,self.token,doc,cfg[0],remaining,allowed)
+                        remaining-=len(item[2]);attachments.append(item)
+                    if not allowed():continue
+                    result=ask(self.opener,cfg,history,text,attachments)
                 except ChatError as e:
                     if self.ready(uid,cfg):self.reply(uid,str(e))
                     continue
@@ -150,4 +253,33 @@ def selftest():
     assert req.full_url.endswith('/gemini-3.6-flash:generateContent') and json.loads(req.data)['contents'][0]['role']=='model'
     assert parse_response('gemini',{'candidates':[{'content':{'parts':[{'text':'private thought','thought':True},{'text':'Hello'}]}}]})=='Hello'
     assert configuration({'provider':'gemini','gemini_key':'test-key-123456','gemini_model':'../other'}) is None
+    assert chat_caption('/c Tóm tắt')=='Tóm tắt' and chat_caption('/chat')==''
+    assert chat_caption('/chat@other','bot') is None and chat_caption('/chatty') is None
+    router=AlbumRouter()
+    assert router.add(7,'album',{'file_id':'one'},None,0)
+    assert router.add(7,'album',{'file_id':'two'},'So sánh',1)
+    assert not router.due(4)
+    batch=router.due(6)
+    assert batch==[(7,[{'file_id':'one'},{'file_id':'two'}],'So sánh',False)]
+    assert not router.add(7,'album',{},None,7)
+    assert router.add(7,'normal',{},None,8)
+    assert router.due(13)==[(7,[{}],None,False)]
+    sample=[('a.png','image/png',b'abc'),('b.pdf','application/pdf',b'pdf')]
+    p=json.loads(build_request(cfg,[],'Compare',sample).data)['input'][-1]['content']
+    assert [x['type'] for x in p]==['input_text','input_image','input_file']
+    assert p[1]['image_url']=='data:image/png;base64,YWJj'
+    p=json.loads(build_request(g,[],'Compare',sample).data)['contents'][-1]['parts']
+    assert p[2]['inline_data']['mime_type']=='image/png' and p[4]['inline_data']['mime_type']=='application/pdf'
+    import io
+    class Fake:
+        def open(self,req,timeout):
+            assert req.full_url.startswith('https://api.telegram.org/file/bot')
+            return io.BytesIO(b'abc')
+    doc={'file_name':'a.png','file_id':'abc','file_size':3}
+    assert fetch_attachment(Fake(),lambda *a:{'file_path':'photos/a.png','file_size':3},'token',doc,'openai',10,lambda:True)==('a.png','image/png',b'abc')
+    for remaining in (2,0):
+        try:fetch_attachment(Fake(),lambda *a:{},'token',doc,'openai',remaining,lambda:True)
+        except ChatError:pass
+        else:raise AssertionError('limit')
+    print('ASO2_AI_ATTACHMENT_BATCH_PASS',flush=True)
     print('ASO2_AI_TEXT_ROUTING_AND_API_PASS',flush=True)
