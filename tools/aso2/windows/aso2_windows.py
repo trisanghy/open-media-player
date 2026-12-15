@@ -10,7 +10,7 @@ from PIL import ImageGrab
 import keyring
 from ai_chat import AIChat, AlbumRouter, attachment_prompt, chat_caption, plain_text, configuration
 
-VERSION = "1.0.29-win.1"
+VERSION = "1.0.29-win.2"
 MAC_CHECKPOINT = "4b3a4fcf96c7590c6b615325bf589ade56f62a58"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
@@ -27,7 +27,8 @@ HELP = """ASO2 Windows
 /live hoặc /live30 · Live ảnh không giới hạn hoặc theo phút
 /liveoff /stoplive · dừng Live
 /s · chụp ảnh
-/files · thư mục cơ bản
+/files · thư mục cơ bản và ổ đĩa
+/drives · ổ đĩa đã chọn trên Windows
 /apps · ứng dụng Windows (100 mỗi trang)
 /awake hoặc /awake30 · giữ màn hình sáng
 /awakeoff /awakestatus · tắt hoặc xem trạng thái
@@ -67,6 +68,26 @@ def safe_entry(path):
         st=path.lstat()
         return not path.is_symlink() and not (getattr(st,"st_file_attributes",0)&0x400)
     except OSError:return False
+def local_drives():
+    """Only mounted fixed/removable local volumes; no mapped network drives."""
+    if os.name!="nt":return {}
+    from ctypes import wintypes
+    api=ctypes.windll.kernel32
+    mask=api.GetLogicalDrives()
+    result={}
+    for i in range(26):
+        if not mask & (1<<i):continue
+        letter=chr(65+i)+":"
+        root=letter+"\\"
+        if api.GetDriveTypeW(ctypes.c_wchar_p(root)) not in (2,3):continue
+        serial=wintypes.DWORD()
+        label=ctypes.create_unicode_buffer(261)
+        if not api.GetVolumeInformationW(ctypes.c_wchar_p(root),label,len(label),ctypes.byref(serial),None,None,None,0):continue
+        result[letter]=(int(serial.value),label.value)
+    return result
+def authorized_drive(name,approved,available):
+    if not isinstance(name,str) or not re.fullmatch(r"[A-Z]:",name):return False
+    return name in approved and name in available and approved[name]==available[name][0]
 def app_page(count,page):
     total=max(1,(count+99)//100);p=max(0,min(page,total-1))
     return p,total,slice(p*100,min(count,p*100+100))
@@ -111,7 +132,8 @@ class Bot:
         self.net=opener()
         self.ai_config={"provider":"off"};self.albums=AlbumRouter()
         self.file_queue=queue.Queue(maxsize=100)
-        self.file_allowed=False;self.apps_allowed=False
+        self.file_allowed=False;self.apps_allowed=False;self.drive_allowed={}
+
         self.actions={};self.awake_until=None;self.deadline=float("inf")
         self.ai=AIChat(BASE,BASE,token,self.api,self.ai_read,lambda:not self.stop.is_set(),ssl.create_default_context(cafile=certifi.where()),lambda:False)
         threading.Thread(target=self.file_worker,daemon=True).start()
@@ -155,23 +177,43 @@ class Bot:
             self.api("sendMessage",{"chat_id":uid,"text":f"Ứng dụng Windows · {len(apps)} · Trang {p+1}/{total}","reply_markup":{"inline_keyboard":rows}})
     def file_home(self,uid):
         if not self.permitted(uid):return
-        if not self.file_allowed:self.reply(uid,"Bật chia sẻ thư mục cơ bản trên Windows trước.");return
         rows=[]
-        for name in FOLDERS:
-            root=pathlib.Path.home()/name
-            if root.is_dir() and safe_entry(root):rows.append([{"text":name,"callback_data":self.register_action("folder",(name,(),0))}])
+        if self.file_allowed:
+            for name in FOLDERS:
+                root=pathlib.Path.home()/name
+                if root.is_dir() and safe_entry(root):
+                    rows.append([{"text":name,"callback_data":self.register_action("folder",(name,(),0))}])
+        if self.drive_allowed:
+            rows.append([{"text":"Ổ đĩa (This PC)","callback_data":"wmenu:drives"}])
+        if not rows:self.reply(uid,"Bật chia sẻ thư mục hoặc chọn ổ đĩa trên Windows trước.");return
         rows.append([{"text":"Menu","callback_data":"wmenu:home"}])
-        self.api("sendMessage",{"chat_id":uid,"text":"Thư mục cơ bản","reply_markup":{"inline_keyboard":rows}})
+        self.api("sendMessage",{"chat_id":uid,"text":"Quản lý file · Thư mục & ổ đĩa","reply_markup":{"inline_keyboard":rows}})
+    def drives_home(self,uid):
+        if not self.permitted(uid):return
+        rows=[]
+        available=local_drives()
+        for letter,(_,label) in available.items():
+            if authorized_drive(letter,self.drive_allowed,available):
+                title="Ổ "+letter+(" · "+label[:40] if label else "")
+                rows.append([{"text":title,"callback_data":self.register_action("folder",(letter,(),0))}])
+        if not rows:
+            self.reply(uid,"Chưa có ổ được cấp quyền hoặc ổ đã ngắt kết nối. Chọn ổ trên Windows.")
+            return
+        rows.append([{"text":"Làm mới","callback_data":"wmenu:drives"},{"text":"Quản lý file","callback_data":"wmenu:file"}])
+        self.api("sendMessage",{"chat_id":uid,"text":"Ổ đĩa hiện có trên Windows","reply_markup":{"inline_keyboard":rows}})
+    def root_allowed(self,name):
+        if name in FOLDERS:return self.file_allowed
+        return authorized_drive(name,self.drive_allowed,local_drives())
     def folder_path(self,name,parts):
-        if name not in FOLDERS or not all(valid_name(x) for x in parts):raise ValueError("Tên thư mục không hợp lệ")
-        path=pathlib.Path.home()/name
+        if not self.root_allowed(name) or not all(valid_name(x) for x in parts):raise ValueError("Thư mục hoặc ổ chưa được cấp quyền")
+        path=pathlib.Path.home()/name if name in FOLDERS else pathlib.Path(name+"\\")
         if not safe_entry(path):raise ValueError("Thư mục không khả dụng")
         for part in parts:
             path=path/part
             if not safe_entry(path):raise ValueError("Đường dẫn không khả dụng")
         return path
     def folder_page(self,uid,name,parts,page):
-        if not self.permitted(uid) or not self.file_allowed:return
+        if not self.permitted(uid) or not self.root_allowed(name):return
         folder=self.folder_path(name,parts)
         entries=sorted((p for p in folder.iterdir() if valid_name(p.name) and safe_entry(p)),key=lambda p:(not p.is_dir(),p.name.casefold()))[:5000]
         total=max(1,(len(entries)+14)//15);page=max(0,min(page,total-1))
@@ -186,14 +228,14 @@ class Bot:
         if page:nav.append({"text":"← Trước","callback_data":self.register_action("folder",(name,parts,page-1))})
         if page+1<total:nav.append({"text":"Sau →","callback_data":self.register_action("folder",(name,parts,page+1))})
         if nav:rows.append(nav)
-        rows.append([{"text":"Thư mục cơ bản","callback_data":"wmenu:file"}])
+        rows.append([{"text":"Thư mục cơ bản" if name in FOLDERS else "Danh sách ổ đĩa","callback_data":"wmenu:file" if name in FOLDERS else "wmenu:drives"}])
         self.api("sendMessage",{"chat_id":uid,"text":name+"/"+"/".join(parts)+f" · {page+1}/{total}","reply_markup":{"inline_keyboard":rows}})
     def send_file(self,uid,name,parts):
-        if not self.permitted(uid) or not self.file_allowed:return
+        if not self.permitted(uid) or not self.root_allowed(name):return
         path=self.folder_path(name,parts)
         if not path.is_file() or path.stat().st_size>MAX_FILE:raise ValueError("File không hợp lệ hoặc vượt 20 MB")
         with path.open("rb") as stream:data=stream.read(MAX_FILE+1)
-        if len(data)>MAX_FILE or not self.permitted(uid) or not self.file_allowed:return
+        if len(data)>MAX_FILE or not self.permitted(uid) or not self.root_allowed(name):return
         b="aso2-"+uuid.uuid4().hex;filename=re.sub(r"[^A-Za-z0-9._ -]","_",path.name)
         body=(f"--{b}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{uid}\r\n--{b}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()+data+f"\r\n--{b}--\r\n".encode()
         self.api("sendDocument",body=body,ctype="multipart/form-data; boundary="+b)
@@ -269,7 +311,7 @@ class Bot:
             self.api("answerCallbackQuery",{"callback_query_id":q["id"]});self.handle_action(uid,data[5:]);return True
         if not data.startswith("wmenu:"):return False
         action=data[6:]
-        commands={"s":"/s","live_start":"/live","live30":"/live30","stoplive":"/stoplive","file":"/files","apps":"/apps","awake30":"/awake30","awakeon":"/awake","awakeoff":"/awakeoff"}
+        commands={"s":"/s","live_start":"/live","live30":"/live30","stoplive":"/stoplive","file":"/files","drives":"/drives","apps":"/apps","awake30":"/awake30","awakeon":"/awake","awakeoff":"/awakeoff"}
         if action in commands:
             self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
             self.dispatch({"from":f,"chat":c,"date":time.time(),"text":commands[action]});return True
@@ -357,6 +399,7 @@ class Bot:
             else:self.reply(uid,"Gửi file hoặc ảnh với chú thích /c hay /chat để AI phân tích.")
             return
         if cmd=="/files":self.file_home(uid);return
+        if cmd=="/drives":self.drives_home(uid);return
         if cmd=="/apps":self.apps_page(uid);return
         if cmd=="/awakestatus":
             d=self.awake_until
@@ -412,6 +455,8 @@ class App:
         self.remote=tk.BooleanVar(value=False); self.capture=tk.BooleanVar(value=False); self.receive=tk.BooleanVar(value=False)
         self.folder=tk.StringVar(value=str(pathlib.Path.home()/"Downloads"))
         self.file_allowed=tk.BooleanVar(value=False);self.apps_allowed=tk.BooleanVar(value=False)
+        self.selected_drives={}
+        self.drive_status=tk.StringVar(value="Chưa chọn ổ chia sẻ")
         self.ai_config={"provider":self.cfg.get("ai_provider","off"),"openai_model":self.cfg.get("openai_model","gpt-4.1-mini"),"gemini_model":self.cfg.get("gemini_model","gemini-2.5-flash")}
         for p in ("openai","gemini"):
             try:self.ai_config[p+"_key"]=keyring.get_password("ASO2-Windows",p) or ""
@@ -452,6 +497,8 @@ class App:
             self.check("Tự lưu tệp từ chủ sở hữu",self.receive)
             self.button("Mở thư mục",lambda:os.startfile(self.folder.get()))
             self.check("Cho phép duyệt 6 thư mục cơ bản",self.file_allowed)
+            self.label("",textvariable=self.drive_status)
+            self.button("Chọn ổ đĩa chia sẻ",self.choose_drives)
         elif page=="Ứng dụng":
             self.label("Mở danh sách ứng dụng Windows tại máy.")
             self.button("Mở danh sách ứng dụng",lambda:subprocess.Popen(["explorer.exe","shell:AppsFolder"]))
@@ -510,12 +557,35 @@ class App:
     def disconnect(self):
         if self.bot:self.bot.stop.set();self.bot.live_stop.set()
         self.bot=None; self.remote.set(False); self.capture.set(False); self.receive.set(False);self.file_allowed.set(False);self.apps_allowed.set(False)
+        self.selected_drives={};self.drive_status.set("Chưa chọn ổ chia sẻ")
         self.status.set("Chưa kết nối Telegram")
     def sync(self):
         if self.bot:
             self.bot.enabled=self.remote.get(); self.bot.capture=self.capture.get(); self.bot.incoming=self.receive.get(); self.bot.directory=self.folder.get()
-            self.bot.file_allowed=self.file_allowed.get();self.bot.apps_allowed=self.apps_allowed.get()
+            self.bot.file_allowed=self.file_allowed.get();self.bot.apps_allowed=self.apps_allowed.get();self.bot.drive_allowed=dict(self.selected_drives)
             if not self.bot.enabled or not self.bot.capture:self.bot.live_stop.set()
+    def choose_drives(self):
+        available=local_drives()
+        win=tk.Toplevel(self.root);win.title("Chọn ổ đĩa chia sẻ");win.geometry("460x460")
+        ttk.Label(win,text="Chọn ổ cho phép chủ bot duyệt và tải file.",wraplength=420).pack(pady=10)
+        ttk.Label(win,text="Chỉ ổ cục bộ; không chia sẻ mạng hoặc cấp thêm quyền hệ thống.",wraplength=420).pack(pady=4)
+        body=tk.Frame(win);body.pack(fill="both",expand=True,padx=18)
+        canvas=tk.Canvas(body,highlightthickness=0);bar=ttk.Scrollbar(body,orient="vertical",command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set);bar.pack(side="right",fill="y");canvas.pack(side="left",fill="both",expand=True)
+        inner=ttk.Frame(canvas);canvas.create_window((0,0),window=inner,anchor="nw")
+        inner.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
+        choices={}
+        for letter,(serial,label) in available.items():
+            var=tk.BooleanVar(value=authorized_drive(letter,self.selected_drives,available));choices[letter]=var
+            ttk.Checkbutton(inner,text="Ổ "+letter+" "+label,variable=var).pack(anchor="w",pady=5)
+        def apply():
+            current=local_drives()
+            self.selected_drives={letter:available[letter][0] for letter,var in choices.items() if var.get() and authorized_drive(letter,{letter:available[letter][0]},current)}
+            self.drive_status.set("Ổ chia sẻ: "+", ".join(self.selected_drives) if self.selected_drives else "Chưa chọn ổ chia sẻ")
+            self.sync();win.destroy()
+        controls=ttk.Frame(win);controls.pack(pady=12)
+        ttk.Button(controls,text="Bỏ chọn tất cả",command=lambda:[v.set(False) for v in choices.values()]).pack(side="left",padx=4)
+        ttk.Button(controls,text="Lưu lựa chọn",command=apply).pack(side="left",padx=4)
     def choose(self):
         p=filedialog.askdirectory()
         if p:self.folder.set(p);self.sync()
@@ -565,6 +635,17 @@ def selftest():
     assert timed_command("/awake",[],"/awake")==0
     assert timed_command("/live1441",[],"/live") is None
     assert app_page(251,1)==(1,3,slice(100,200))
+    volumes={"C:":(123,"System"),"D:":(456,"Data")}
+    assert authorized_drive("D:",{"D:":456},volumes)
+    assert not authorized_drive("C:",{"D:":456},volumes)
+    assert not authorized_drive("D:",{"D:":999},volumes)
+    assert not authorized_drive("D:",{"D:":456},{})
+    assert not authorized_drive("D:\\..",{"D:":456},volumes)
+    if os.name=="nt":
+        drives=local_drives()
+        assert all(re.fullmatch(r"[A-Z]:",d) for d in drives)
+        assert drives, "No local drives detected on Windows CI"
+    print("ASO2_WINDOWS_DRIVE_SCOPE_PASS")
     assert media_document({"photo":[{"file_id":"a"}]})["file_name"].endswith(".jpg")
     assert [c for c,d in COMMANDS][:3]==["menu","live","s"]
     assert COMMANDS[-1][0]=="help"
