@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.2.4",
+  "version": "1.2.5",
   "commands": [
     {
       "command": "update",
@@ -33,6 +33,18 @@
     {
       "command": "apps",
       "description": "Xem và mở ứng dụng Mac đã cho phép"
+    },
+    {
+      "command": "awake",
+      "description": "Giữ màn hình sáng liên tục"
+    },
+    {
+      "command": "awakeoff",
+      "description": "Tắt giữ màn hình sáng"
+    },
+    {
+      "command": "awakestatus",
+      "description": "Kiểm tra thời gian giữ sáng"
     },
     {
       "command": "menu",
@@ -124,6 +136,10 @@
         ]
       ],
       [
+        [
+          "Giữ màn hình sáng",
+          "awakemenu"
+        ],
         [
           "Cài đặt",
           "settingsmenu"
@@ -367,6 +383,42 @@
         [
           "Hướng dẫn",
           "h"
+        ]
+      ]
+    ],
+    "awakemenu": [
+      [
+        [
+          "15 phút",
+          "awake15"
+        ],
+        [
+          "30 phút",
+          "awake30"
+        ],
+        [
+          "60 phút",
+          "awake60"
+        ]
+      ],
+      [
+        [
+          "120 phút",
+          "awake120"
+        ],
+        [
+          "Luôn bật",
+          "awake"
+        ]
+      ],
+      [
+        [
+          "Tắt giữ sáng",
+          "awakeoff"
+        ],
+        [
+          "Trạng thái",
+          "awakestatus"
         ]
       ]
     ]
