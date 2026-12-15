@@ -985,7 +985,7 @@ private enum OMPCoverExchange {
     }
     static func prompt(vietnamese:Bool)->String{
         if vietnamese{return """
-        OPEN MEDIA PLAYER — PROFESSIONAL COVER RESTORATION V3
+        OPEN MEDIA PLAYER — COVER RESTORATION V4 UNIVERSAL · HD FIRST · ADAPTIVE GENERATIVE AI
         
         0. THỨ TỰ THỰC THI — HD FIRST
         Đọc OMP-Cover-Manifest.json đính kèm (hoặc manifest.json trong ZIP) ngay cả khi không thể giải nén ảnh. Dùng title, artist, album và filenameHint để tìm ảnh gốc HD trước cho từng mã id; trường rỗng là chưa biết, không tự bịa. Chỉ phục hồi ảnh hiện có khi không tìm được bản HD phù hợp. Nếu không xem được ảnh gốc, đánh dấu ứng viên HD chưa đối chiếu, không khẳng định trùng thiết kế. Không dừng toàn bộ nhiệm vụ vì thiếu sandbox, ZIP hoặc mô hình AI. Nếu không thể xuất ZIP, trả về ảnh thực tế hoặc JSON ánh xạ id, filename, imageURL, sourceURL, status và lý do; phân biệt URL ảnh trực tiếp đã xác minh với ứng viên chưa xác minh. Không báo hoàn thành nếu chưa xử lý. Không cần xin xác nhận để thực hiện phần khả thi.
@@ -1014,6 +1014,15 @@ private enum OMPCoverExchange {
         8. AI GENERATIVE RESTORATION
         Chỉ dùng tái tạo chi tiết có điều kiện khi Super Resolution thông thường không đủ. Lấy ảnh gốc làm tham chiếu chính, ưu tiên biến đổi thấp và phục hồi cục bộ. Không thiết kế cover mới; không thay đổi khuôn mặt, trang phục, tư thế, nội dung, bố cục, màu chủ đạo, logo, chữ, góc chụp hoặc hậu cảnh. Chi tiết đã mất hoàn toàn chỉ có thể được ước lượng; không coi chi tiết tạo mới là chi tiết gốc đã khôi phục. Không thêm/xóa vật thể.
         
+        8A. NĂM CHẾ ĐỘ TỰ ĐỘNG CHO MỌI LOẠI COVER
+        A ORIGINAL_HD: nếu xác minh được bản gốc HD đúng thiết kế và tốt hơn, dùng bản gốc, tránh nén lại. B CONSERVATIVE_RESTORATION: ảnh tương đối tốt, khử nhiễu và làm nét nhẹ. C ADAPTIVE_SUPER_RESOLUTION: ảnh nhỏ còn thông tin hữu dụng, phục hồi nhòe, độ phân giải và chi tiết từng vùng. D GENERATIVE_RESTORATION: ảnh rất mờ/vỡ/mất chi tiết, chủ động dùng image-to-image, generative image editing hoặc diffusion nếu có, tái tạo có kiểm soát theo ảnh gốc để đạt chất lượng thị giác chuyên nghiệp, không chỉ tăng pixel. E UNCHANGED: ảnh đẹp sẵn hoặc không thể cải thiện đáng tin cậy, giữ nguyên. Tự chọn chế độ và cường độ riêng cho từng ảnh.
+        
+        8B. PHỤC HỒI ĐA VÙNG VÀ MỌI PHONG CÁCH
+        Tách vùng chân dung, tóc, chữ/logo, quần áo, vật liệu, hậu cảnh, hình học và ánh sáng khi phù hợp. Mắt, mi, mày, mũi, môi, râu, da, tai: giữ danh tính, hướng nhìn, tư thế, tuổi, biểu cảm và tỷ lệ; phục hồi chi tiết tự nhiên, không làm đẹp hoặc thay mặt. Có thể dùng ảnh tham chiếu đúng người đã xác minh và được phép sử dụng, không thay góc chụp. Chữ serif, sans-serif, thư pháp, phát sáng/3D/kim loại: phục hồi cạnh sắc như vector, giữ nguyên ký tự, dấu, font, độ đậm, khoảng cách, màu, vị trí và hiệu ứng; dùng OCR nếu có, đối chiếu lại, không đoán chữ không đọc được. Phục hồi sợi tóc, đường may, nếp vải, vân da/gỗ/đá, kính/kim loại, phản xạ nước, chi tiết cây cỏ theo chất liệu thực, không tạo texture giả. Đồ họa 2D: giữ hình học, màu phẳng, nét sắc; không chuyển 3D. Đồ họa 3D: giữ hình khối, ánh sáng và vật liệu. Tranh, anime, illustration: giữ nét vẽ và phong cách, không biến thành ảnh chụp. Phong cảnh: giữ địa hình, kiến trúc, phối cảnh. Trừu tượng/tối giản: giữ khoảng trống, hình khối và gradient. Vintage/đen trắng: giữ màu hoặc sắc độ và hạt phim có chủ đích. Mọi loại ảnh khác tự thích ứng theo nội dung, không yêu cầu người dùng phân loại.
+        
+        8C. TÁI TẠO GENERATIVE HD CHỦ ĐỘNG VÀ CÓ KIỂM SOÁT
+        Khi không tìm được bản gốc HD và phương pháp thường chưa đủ, chủ động dùng công cụ chỉnh sửa ảnh tạo sinh thực tế khả dụng để phục hồi chuyên sâu từng vùng. Thử nhiều mức biến đổi khi khả thi, so sánh bản bảo toàn và bản tái tạo; chọn chất lượng thị giác tốt nhất còn giữ đúng thiết kế. Không chỉ upscale hoặc sharpen; phục hồi độ rõ của mắt, tóc, chữ, vải, ánh sáng, vật liệu, hậu cảnh. Không thêm/xóa vật thể, thay mặt, chữ, logo, màu chủ đạo, tỷ lệ, bố cục hay phong cách. Nếu phát hiện sai chữ hoặc danh tính, chỉnh lại vùng lỗi hoặc quay về bản trung thực hơn. Chi tiết tạo sinh là ước lượng, không phải chi tiết gốc đã được khôi phục chính xác. Không ép dùng mô hình cụ thể, không gọi thuật toán truyền thống là AI.
+        
         9. TIÊU CHUẨN ĐẦU RA
         Ưu tiên cạnh dài 2048 px; 3072 hoặc 4096 px chỉ nếu chất lượng thực tế tốt hơn. Không bắt buộc 4K nếu chỉ tăng dung lượng. Không giảm độ phân giải ảnh gốc chất lượng cao. Giữ tỷ lệ, không cắt, kéo méo, thêm viền hay bo góc, watermark hoặc ghép ảnh. sRGB; JPEG chất lượng cao (ưu tiên 98%) hoặc PNG. Tránh nén JPEG nhiều lần. Ảnh phải rõ hơn thực sự ở toàn màn hình, không chỉ nhiều pixel hơn.
         
@@ -1023,11 +1032,17 @@ private enum OMPCoverExchange {
         11. TƯƠNG THÍCH OMP — BẮT BUỘC
         Giữ chính xác mã định danh 64 ký tự của mỗi ảnh; ưu tiên nguyên tên tệp JPG. Không thêm hậu tố HD, 4K, AI, restored, enhanced. Mỗi ảnh đầu vào có đúng một ảnh đầu ra; không đổi mã, không ghép, không thiếu, không trùng. Giữ thư mục covers/ và manifest.json. Nếu đổi định dạng, cập nhật tên tệp trong manifest, không đổi mã. Không đưa ảnh xem trước hoặc ảnh thử vào thư mục covers/.
         
+        11A. XỬ LÝ TOÀN BỘ ZIP VÀ QUẢN LÝ TIẾN ĐỘ
+        Tự lập danh sách ID đầu vào và chia lô phù hợp giới hạn thực tế. Mỗi ảnh được phân tích, tìm HD, chọn chế độ, phục hồi từng vùng, kiểm định, thử lại nếu cần và chọn phiên bản tốt nhất. Tái sử dụng kết quả ảnh trùng nội dung đã xác minh nhưng giữ đủ ID riêng. Không xử lý trùng, không bỏ sót. Nếu không thể hoàn thành trong một lượt, bàn giao phần đã hoàn thành và danh sách ID chưa xử lý; không hứa chạy nền khi không có khả năng. Giữ ảnh gốc không cải thiện được trong ZIP khi truy cập được; không tạo ảnh giả thay thế ảnh không truy cập được.
+        
+        11B. DỰ PHÒNG KHI THIẾU CÔNG CỤ
+        Nếu không đọc ZIP, dùng manifest riêng để tìm HD; nếu không có ảnh gốc để đối chiếu thì ghi HD_CANDIDATE_UNVERIFIED, không tự động thay thế. Nếu không tạo ZIP, bàn giao ảnh thật hoặc JSON theo từng ID gồm id, filename, title, artist, album, status, method, imageURL, sourceURL, originalWidth, originalHeight, outputWidth, outputHeight, visualMatchVerified, qualityNotes; thông tin không biết để null. Trạng thái: ORIGINAL_HD, AI_RESTORED, GENERATIVE_RESTORED, CONVENTIONAL_RESTORATION, UNCHANGED, HD_CANDIDATE_UNVERIFIED, FAILED, NOT_PROCESSED. Chỉ cung cấp URL thật đã kiểm tra hoặc ghi rõ chưa xác minh. Không gọi JSON là ZIP hoàn chỉnh hay khẳng định OMP nhập trực tiếp JSON.
+        
         12. ĐÓNG GÓI KẾT QUẢ
-        Tạo tệp ZIP thực tế tên OMP-Covers-Sharpened.zip. Kiểm tra ZIP giải nén được, mọi ảnh giải mã bình thường, số lượng và mã định danh chính xác. Bàn giao liên kết tải tệp thực tế. Báo cáo ngắn: tổng ảnh, số tìm được bản gốc HD, phục hồi AI, xử lý thường, giữ nguyên, lỗi và giới hạn thực tế; nêu công cụ thực tế đã dùng. Nếu ảnh không thể cải thiện, giữ nguyên ảnh trong ZIP và ghi lý do; không giả vờ xử lý hay tạo liên kết tải giả. Tự thực hiện toàn bộ quy trình, ưu tiên chất lượng thực tế và độ trung thực cao nhất.
+        Tạo tệp ZIP thực tế tên OMP-Covers-Sharpened.zip. Kiểm tra ZIP giải nén được, mọi ảnh giải mã bình thường, số lượng và mã định danh chính xác, không trùng, không thiếu, không có đường dẫn không an toàn hoặc tệp thừa, manifest khớp đầu ra. Chỉ báo cáo kiểm tra thực sự đã chạy. Bàn giao liên kết tải tệp thực tế. Báo cáo ngắn: tổng ảnh, số tìm được bản gốc HD, phục hồi AI, phục hồi generative, xử lý thường, giữ nguyên, ứng viên HD chưa xác minh, lỗi, chưa xử lý và giới hạn thực tế; nêu công cụ thực tế đã dùng. Nếu ảnh không thể cải thiện, giữ nguyên ảnh trong ZIP và ghi lý do; không giả vờ xử lý hay tạo liên kết tải giả. Tự thực hiện toàn bộ quy trình, ưu tiên chất lượng thực tế và độ trung thực cao nhất.
         """}
         return """
-        OPEN MEDIA PLAYER — PROFESSIONAL COVER RESTORATION V3
+        OPEN MEDIA PLAYER — COVER RESTORATION V4 UNIVERSAL · HD FIRST · ADAPTIVE GENERATIVE AI
         
         0. EXECUTION ORDER — HD FIRST
         Read the attached OMP-Cover-Manifest.json (or manifest.json inside the ZIP) even if image extraction is unavailable. Use title, artist, album and filenameHint to search for original HD artwork for each id first; empty fields are unknown, never invent them. Restore existing artwork only when no suitable HD original is found. If the original cannot be viewed, mark HD candidates as visually unverified; do not claim an exact design match. Do not stop the entire task because a sandbox, ZIP access or AI model is unavailable. If ZIP output is impossible, return actual images or a JSON mapping of id, filename, imageURL, sourceURL, status and reason; distinguish verified direct image URLs from unverified candidates. Never claim completion without execution. Proceed with feasible work without asking for confirmation.
@@ -1056,6 +1071,15 @@ private enum OMPCoverExchange {
         8. CONDITIONAL GENERATIVE RESTORATION
         Use generative detail restoration only when conventional super-resolution is insufficient. Use the original as the primary reference, favor low transformation strength and localized restoration. Never redesign the cover or change faces, clothing, poses, content, layout, dominant colors, logos, text, camera angle or background. Fully lost details can only be estimated; do not claim generated details are recovered originals. Do not add or remove objects.
         
+        8A. FIVE AUTOMATIC MODES FOR ALL COVER TYPES
+        A ORIGINAL_HD: use a verified exact-design higher-quality original, avoiding needless re-encoding. B CONSERVATIVE_RESTORATION: lightly denoise and sharpen already decent images. C ADAPTIVE_SUPER_RESOLUTION: recover blur, useful resolution and regional details in low-resolution images that retain information. D GENERATIVE_RESTORATION: for severely blurred, pixelated or detail-depleted images, actively use available image-to-image, generative image editing or diffusion with the original as reference to achieve professional visual quality, not merely more pixels. E UNCHANGED: preserve already excellent images or those without a reliable improvement. Select mode and strength independently for every image.
+        
+        8B. REGION-ADAPTIVE RESTORATION AND ALL ART STYLES
+        Separate portrait, hair, typography/logo, clothing, materials, background, geometry and lighting where useful. Eyes, lashes, brows, nose, lips, beard, skin, ears: retain identity, gaze, pose, age, expression and proportions; restore natural detail, never beautify or replace the face. Verified, permitted references of the same person may support identity, not replace the original angle. Serif, sans-serif, calligraphy, glowing/3D/metallic text: restore vector-like edges while preserving characters, diacritics, typeface, weight, spacing, color, position and effects; use OCR when available, verify against the original, never guess unreadable text. Restore hair strands, seams, fabric folds, leather/wood/stone grain, glass/metal reflections, water and foliage according to real material, without fake repeating texture. 2D graphics: preserve geometry, flat colors and edges, never convert to 3D. 3D graphics: preserve forms, lighting and materials. Paintings, anime and illustrations: preserve linework and artistic style, never convert to photographs. Landscapes: preserve terrain, architecture and perspective. Abstract/minimal art: retain negative space, shapes and gradients. Vintage/monochrome: preserve intentional grading, tonal range and film grain. Adapt to any other actual content without asking the user to classify images.
+        
+        8C. ACTIVE CONTROLLED GENERATIVE HD RESTORATION
+        When no exact original HD exists and ordinary restoration is insufficient, actively use available generative image editing for deep regional restoration. Where feasible, try multiple strengths, compare conservative and generative variants and select the best visual quality that preserves the design. Go beyond simple upscaling/sharpening: recover apparent eye, hair, lettering, fabric, lighting, material and background detail. Never add/remove objects or change faces, lettering, logos, dominant colors, aspect ratio, layout or art style. If identity or text changes, correct the region or revert to the more faithful variant. Generated details are estimates, not verified recovered originals. No specific model is mandatory; never label conventional processing as AI.
+        
         9. OUTPUT STANDARDS
         Prefer a 2048 px long edge; use 3072 or 4096 px only when genuine quality improves. Do not force 4K merely to increase file size. Never downscale a high-quality original. Preserve aspect ratio; no cropping, stretching, added borders, rounded corners, watermarks or composites. Use sRGB and high-quality JPEG (prefer 98%) or PNG. Avoid repeated JPEG encoding. Results must actually look clearer in fullscreen, not merely contain more pixels.
         
@@ -1065,8 +1089,14 @@ private enum OMPCoverExchange {
         11. OMP COMPATIBILITY — REQUIRED
         Preserve every exact 64-character filename ID; preferably keep the entire JPG filename. Do not add suffixes such as HD, 4K, AI, restored or enhanced. Exactly one output per input: no changed IDs, composites, omissions or duplicate IDs. Preserve the covers/ directory and manifest.json. If format changes, update filenames in the manifest but never change IDs. Do not include previews or intermediate variants in covers/.
         
+        11A. ENTIRE ZIP AND PROGRESS TRACKING
+        Inventory input IDs and split into batches appropriate to actual limits. Analyze each image, search HD, choose mode, restore regions, validate, retry if needed and choose the best result. Reuse results only for verified duplicate content while retaining every distinct ID. Never process twice or omit IDs. If one response cannot finish, deliver completed work and list remaining IDs; never promise background work if unavailable. Retain unimprovable originals in the ZIP when accessible; never fabricate images for inaccessible originals.
+        
+        11B. FALLBACK WHEN TOOLS ARE MISSING
+        If ZIP contents are inaccessible, use the standalone manifest for HD lookup; without the original for comparison, label HD_CANDIDATE_UNVERIFIED and do not automatically replace it. If ZIP output is unavailable, return actual images or JSON per ID with id, filename, title, artist, album, status, method, imageURL, sourceURL, originalWidth, originalHeight, outputWidth, outputHeight, visualMatchVerified, qualityNotes; unknown fields are null. Statuses: ORIGINAL_HD, AI_RESTORED, GENERATIVE_RESTORED, CONVENTIONAL_RESTORATION, UNCHANGED, HD_CANDIDATE_UNVERIFIED, FAILED, NOT_PROCESSED. Supply real checked URLs or explicitly mark unverified candidates. Never describe JSON as a complete ZIP or claim OMP directly imports JSON.
+        
         12. PACKAGE AND DELIVER
-        Create the actual OMP-Covers-Sharpened.zip file. Verify that the ZIP extracts, all images decode, and counts and IDs match. Deliver a real downloadable file link. Briefly report total images, original HD replacements, AI restorations, conventional processing, unchanged images, failures and actual limitations; list tools genuinely used. If an image cannot be improved, keep it unchanged in the ZIP and explain why. Do not fake processing, checks or download links. Execute the complete workflow, prioritizing actual restoration quality and fidelity to the original.
+        Create the actual OMP-Covers-Sharpened.zip file. Verify that the ZIP extracts, all images decode, counts and IDs match, no duplicates or omissions, no unsafe archive paths or extraneous files, and manifest matches outputs. Report only checks actually performed. Deliver a real downloadable file link. Briefly report total images, original HD replacements, AI restorations, generative restorations, conventional processing, unchanged images, unverified HD candidates, failures, unprocessed images and actual limitations; list tools genuinely used. If an image cannot be improved, keep it unchanged in the ZIP and explain why. Do not fake processing, checks or download links. Execute the complete workflow, prioritizing actual restoration quality and fidelity to the original.
         """
     }
 }
@@ -20591,6 +20621,22 @@ struct PlayerView: View {
     @OMPState private var lastCoverZIP:URL?
     @OMPState private var lastCoverPromptTXT:URL?
     @OMPState private var lastCoverManifest:URL?
+    @OMPState private var standaloneCoverPromptTXT:URL?
+    @MainActor private func copyCoverPromptTXT(){
+        guard !coverExchangeBusy else{return}
+        let folder=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/CoverExchange/"+UUID().uuidString,isDirectory:true)
+        do{
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            let url=folder.appendingPathComponent("OMP-Cover-Prompt.txt")
+            try OMPCoverExchange.prompt(vietnamese:uiLanguage=="vi").write(to:url,atomically:true,encoding:.utf8)
+            standaloneCoverPromptTXT=url
+            let clipboard=NSPasteboard.general
+            clipboard.clearContents()
+            if clipboard.writeObjects([url as NSURL]){
+                coverExchangeMessage=I18n.text("Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.")
+            }else{coverExchangeMessage=I18n.text("Could not copy cover package.")}
+        }catch{coverExchangeMessage=error.localizedDescription}
+    }
     @MainActor private func copyCoverRestorationCommand(){
         let command=I18n.viewTranslations(uiLanguage).text("Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.")
         NSPasteboard.general.clearContents()
@@ -20710,13 +20756,20 @@ struct PlayerView: View {
             VStack(alignment:.leading,spacing:10){
                 Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
                 Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + manifest + prompt + AI command"),systemImage:"doc.on.doc")}
+                Button{copyCoverPromptTXT()}label:{Label(strings.text("Copy prompt TXT only"),systemImage:"doc.on.doc")}
                 Button{copyCoverRestorationCommand()}label:{Label(strings.text("Copy short AI command"),systemImage:"text.badge.plus")}
                 Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
                 Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}
             }.buttonStyle(.bordered).disabled(coverExchangeBusy)
+            Text(strings.text("For best results, prefer ChatGPT Go (Think) or Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Text(strings.text("Keep cover filenames unchanged to import them into the correct songs.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             if coverExchangeBusy{ProgressView().controlSize(.small)}
             if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            if let standaloneCoverPromptTXT{
+                Button(strings.text("Show standalone prompt TXT")){
+                    NSWorkspace.shared.activateFileViewerSelecting([standaloneCoverPromptTXT])
+                }.buttonStyle(.borderless)
+            }
             if let lastCoverZIP{
                 Button(strings.text(lastCoverPromptTXT == nil ? "Show exported ZIP" : "Show cover package files")){
                     var files=[lastCoverZIP]
