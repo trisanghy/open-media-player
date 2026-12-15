@@ -742,7 +742,15 @@
       "Imported {0} covers; {1} skipped.": "Imported {0} covers; {1} skipped.",
       "Export all lyrics (ZIP)": "Export all lyrics (ZIP)",
       "Exporting all lyrics…": "Exporting all lyrics…",
-      "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.": "Exported {0} LRC, {1} TXT; {2} tracks without lyrics."
+      "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.": "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.",
+      "Check latest Stable": "Check latest Stable",
+      "Check latest Nightly": "Check latest Nightly",
+      "Latest official release. May be older than Nightly.": "Latest official release. May be older than Nightly.",
+      "Latest published DMG that passed CI on this build's channel.": "Latest published DMG that passed CI on this build's channel.",
+      "Install DMG": "Install DMG",
+      "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.": "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.",
+      "Downloading and verifying DMG…": "Downloading and verifying DMG…",
+      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1461,7 +1469,15 @@
       "Imported {0} covers; {1} skipped.": "Đã nhập {0} ảnh cover; bỏ qua {1} ảnh.",
       "Export all lyrics (ZIP)": "Xuất toàn bộ lời nhạc (ZIP)",
       "Exporting all lyrics…": "Đang xuất toàn bộ lời nhạc…",
-      "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.": "Đã xuất {0} LRC, {1} TXT; {2} bài chưa có lời nhạc."
+      "Exported {0} LRC, {1} TXT; {2} tracks without lyrics.": "Đã xuất {0} LRC, {1} TXT; {2} bài chưa có lời nhạc.",
+      "Check latest Stable": "Quét Stable mới nhất",
+      "Check latest Nightly": "Quét Nightly mới nhất",
+      "Latest official release. May be older than Nightly.": "Bản phát hành chính thức mới nhất. Có thể cũ hơn Nightly.",
+      "Latest published DMG that passed CI on this build's channel.": "DMG mới nhất đã vượt CI và được công bố trên kênh của bản này.",
+      "Install DMG": "Cài đặt DMG",
+      "Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.": "Chỉ cài DMG đã xác minh, không build lại. Kiểm tra danh tính chữ ký hiện tại trước khi thay thế.",
+      "Downloading and verifying DMG…": "Đang tải và xác minh DMG…",
+      "The app closes after verification and restarts automatically. Stable may be older and may not contain this updater.": "App tự thoát sau khi xác minh và tự mở lại. Stable có thể cũ hơn và chưa có bộ cập nhật này."
     },
     "es": {
       "Ready": "Listo",
