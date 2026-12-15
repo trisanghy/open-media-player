@@ -258,14 +258,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             alert.informativeText="Mở Terminal trên Mac và chạy ~/.local/bin/agy login để đăng nhập Google. Sau đó quay lại ASO2, tải danh sách model. Không nhập API key."
             alert.addButton(withTitle:"Mở Terminal")
             alert.addButton(withTitle:"Đóng")
-            if alert.runModal()==.alertFirstButtonReturn {
+            if alert.runModal() == .alertFirstButtonReturn {
                 NSWorkspace.shared.openApplication(at:URL(fileURLWithPath:"/System/Applications/Utilities/Terminal.app"),configuration:NSWorkspace.OpenConfiguration()){_,_ in}
             }
         } else {
             alert.informativeText="Cần cài Antigravity CLI chính thức của Google. Sau khi cài, chạy ~/.local/bin/agy login và tải danh sách model."
             alert.addButton(withTitle:"Trang cài đặt Google")
             alert.addButton(withTitle:"Đóng")
-            if alert.runModal()==.alertFirstButtonReturn,let url=URL(string:"https://antigravity.google/docs/getting-started/?tab=cli"){NSWorkspace.shared.open(url)}
+            if alert.runModal() == .alertFirstButtonReturn,let url=URL(string:"https://antigravity.google/docs/getting-started/?tab=cli"){NSWorkspace.shared.open(url)}
         }
     }
     private func refreshGeminiModels() {

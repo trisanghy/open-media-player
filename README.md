@@ -60,3 +60,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.33 experimental account-based AI: official Sign in with ChatGPT dynamic local registration, PKCE, verified ID token, plan scopes, serialized refresh, streamed Responses without API key or paid-key fallback; single account per local installation, model catalog from plan token. Gemini disabled pending supported account integration. Existing attachment queue retained. Requires browser consent and eligible ChatGPT plan. CI tests contracts only; live OAuth not yet verified.
 
 1.0.34 experimental Gemini conversational interface via installed unmodified Google Antigravity CLI; local account sign-in, dynamic model catalog, no API key fallback, strict deny rules for file/command/MCP/web tools, AI credits off. Text and UTF-8 attachments only (256 KiB). Requires official CLI installation and local login. No changes to remote-control permissions. Tests cover parser and settings contract; live CLI/account behavior not yet verified.
+
+1.0.35: fix two Swift compiler errors in the Gemini setup alert comparisons found in macOS ARM64 CI 49522293020; no functional or permission changes.
