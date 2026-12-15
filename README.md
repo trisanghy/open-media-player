@@ -40,3 +40,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.23: approved purple sidebar dashboard with five real pages (Home/Live/File/Apps/Settings); one contextual Live start/stop button, native permission/receive controls, awake selector, actual active launcher version and connection status, RTMP/Python/FFmpeg architecture unchanged. No duplicate advanced panel.
 
 1.0.24: owner-only /menu and /start handled directly by Telegram transport even during updates; read-only submenu navigation available during update; Swift polling timer uses common run-loop modes; regression tests for menu routing and authorization. No architecture migration or checkpoint changes.
+
+1.0.25: 100 installed applications per logical Telegram page, split into 50-button messages, reusable short-lived owner-bound launch buttons. Existing enabled app/file sharing migrates to all installed standard apps and six basic folders; explicit off or missing consent remains off. One local enable-all control for each. Stable branch only.
