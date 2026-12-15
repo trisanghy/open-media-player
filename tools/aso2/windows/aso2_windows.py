@@ -1,20 +1,76 @@
 """ASO2 Windows preview, forked from macOS checkpoint 1.0.23.
 Local UI and explicitly consented Telegram controls. GPL-3.0-or-later.
 """
-import ctypes, hashlib, json, os, pathlib, queue, re, secrets, subprocess, sys, threading, time
+import ctypes, hashlib, json, os, pathlib, queue, re, secrets, subprocess, sys, threading, time, contextlib
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import urllib.request, urllib.parse, ssl, tempfile, uuid
 import certifi
 from PIL import ImageGrab
 import keyring
+from ai_chat import AIChat, AlbumRouter, attachment_prompt, chat_caption, plain_text, configuration
 
-VERSION = "1.0.24-win.1"
-MAC_CHECKPOINT = "5159f660b7b63904df7b0c183d61f10128304ecc"
+VERSION = "1.0.29-win.1"
+MAC_CHECKPOINT = "4b3a4fcf96c7590c6b615325bf589ade56f62a58"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
 BG, PANEL, FG, PURPLE = "#15131e", "#211d30", "#eeeaf7", "#7651cd"
 TOKEN = re.compile(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}")
+COMMANDS = [
+    ("menu","Bảng điều khiển"),("live","Live ảnh"),("s","Chụp ảnh"),
+    ("files","Quản lý file"),("apps","Mở ứng dụng Windows"),("awake","Giữ màn hình sáng"),
+    ("settings","Cài đặt"),("status","Trạng thái"),("version","Phiên bản"),
+    ("start","Bắt đầu"),("help","Toàn bộ lệnh hỗ trợ")
+]
+HELP = """ASO2 Windows
+/menu /start · bảng điều khiển
+/live hoặc /live30 · Live ảnh không giới hạn hoặc theo phút
+/liveoff /stoplive · dừng Live
+/s · chụp ảnh
+/files · thư mục cơ bản
+/apps · ứng dụng Windows (100 mỗi trang)
+/awake hoặc /awake30 · giữ màn hình sáng
+/awakeoff /awakestatus · tắt hoặc xem trạng thái
+/settings /status /version · thông tin
+/c = /chat · gửi file tới AI, tự thêm Phân tích tài liệu này; không lưu Downloads
+/newchat · xóa ngữ cảnh AI
+Tin nhắn thường · AI đang chọn
+Gửi file không có /c hoặc /chat · Downloads
+/help · toàn bộ lệnh
+/pair mã · ghép đôi
+RTMP, quay video, launcher độc lập và tự cập nhật chưa hỗ trợ trên Windows."""
+FOLDERS=("Downloads","Desktop","Documents","Pictures","Videos","Music")
+def media_document(m):
+    doc=m.get("document");kind="document"
+    if not isinstance(doc,dict):
+        photos=m.get("photo")
+        if isinstance(photos,list) and photos:
+            valid=[p for p in photos if isinstance(p,dict) and isinstance(p.get("file_id"),str)]
+            if not valid:return None
+            doc=valid[-1];kind="photo"
+        else:
+            for k in ("video","animation","audio","voice","video_note"):
+                if isinstance(m.get(k),dict):doc=m[k];kind=k;break
+    if not isinstance(doc,dict):return None
+    doc=dict(doc)
+    if not doc.get("file_name"):
+        ext={"photo":".jpg","video":".mp4","animation":".mp4","audio":".mp3","voice":".ogg","video_note":".mp4"}.get(kind,".bin")
+        doc["file_name"]="Telegram_"+kind+"_"+str(m.get("message_id",0))+"_"+uuid.uuid4().hex[:8]+ext
+    return doc
+def timed_command(cmd,args,prefix):
+    if cmd==prefix and not args:return 0
+    value=args[0] if cmd==prefix and args else cmd[len(prefix):] if cmd.startswith(prefix) and not args else ""
+    if len(value)<=4 and value.isascii() and value.isdigit() and 1<=int(value)<=1440:return int(value)
+    return None
+def safe_entry(path):
+    try:
+        st=path.lstat()
+        return not path.is_symlink() and not (getattr(st,"st_file_attributes",0)&0x400)
+    except OSError:return False
+def app_page(count,page):
+    total=max(1,(count+99)//100);p=max(0,min(page,total-1))
+    return p,total,slice(p*100,min(count,p*100+100))
+
 
 def valid_name(name):
     if not isinstance(name, str) or not 1 <= len(name) <= 180 or name.startswith(".") or name.endswith((" ", ".")):
@@ -53,6 +109,130 @@ class Bot:
         self.capture=False; self.incoming=False; self.awake=False; self.directory=None
         self.live_stop=threading.Event(); self.live_thread=None; self.name=""
         self.net=opener()
+        self.ai_config={"provider":"off"};self.albums=AlbumRouter()
+        self.file_queue=queue.Queue(maxsize=100)
+        self.file_allowed=False;self.apps_allowed=False
+        self.actions={};self.awake_until=None;self.deadline=float("inf")
+        self.ai=AIChat(BASE,BASE,token,self.api,self.ai_read,lambda:not self.stop.is_set(),ssl.create_default_context(cafile=certifi.where()),lambda:False)
+        threading.Thread(target=self.file_worker,daemon=True).start()
+    def ai_read(self,path):
+        if path.name=="settings.json":return {"owner":self.owner,"remote":self.enabled,"token":self.token}
+        if path.name=="ai-chat.json":return dict(self.ai_config)
+        return {}
+    def register_action(self,kind,value):
+        now=time.monotonic()
+        self.actions={k:v for k,v in self.actions.items() if v[0]>now}
+        if len(self.actions)>=1000:self.actions.clear()
+        key=secrets.token_hex(12);self.actions[key]=(now+900,kind,value)
+        return "wact:"+key
+    def list_apps(self):
+        roots=[]
+        for env in ("APPDATA","PROGRAMDATA"):
+            if os.environ.get(env):roots.append(pathlib.Path(os.environ[env])/"Microsoft"/"Windows"/"Start Menu"/"Programs")
+        result=[]
+        for root in roots:
+            if not safe_entry(root):continue
+            for base,dirs,files in os.walk(root,followlinks=False):
+                dirs[:]=[d for d in dirs if safe_entry(pathlib.Path(base)/d)]
+                for name in files:
+                    p=pathlib.Path(base)/name
+                    if p.suffix.lower()==".lnk" and safe_entry(p):result.append(p)
+                    if len(result)>=3000:return sorted(result,key=lambda p:p.stem.casefold())
+        return sorted(set(result),key=lambda p:p.stem.casefold())
+    def apps_page(self,uid,page=0):
+        if not self.permitted(uid):return
+        apps=self.list_apps();p,total,window=app_page(len(apps),page);entries=apps[window]
+        if not self.apps_allowed:
+            self.reply(uid,"Chưa bật quyền mở ứng dụng trên Windows.");return
+        for start in range(0,max(1,len(entries)),50):
+            rows=[[{"text":f.stem[:60],"callback_data":self.register_action("app",f)}] for f in entries[start:start+50]]
+            if start+50>=len(entries):
+                nav=[]
+                if p:nav.append({"text":"← Trước","callback_data":self.register_action("app_page",p-1)})
+                if p+1<total:nav.append({"text":"Sau →","callback_data":self.register_action("app_page",p+1)})
+                if nav:rows.append(nav)
+                rows.append([{"text":"Menu","callback_data":"wmenu:home"}])
+            self.api("sendMessage",{"chat_id":uid,"text":f"Ứng dụng Windows · {len(apps)} · Trang {p+1}/{total}","reply_markup":{"inline_keyboard":rows}})
+    def file_home(self,uid):
+        if not self.permitted(uid):return
+        if not self.file_allowed:self.reply(uid,"Bật chia sẻ thư mục cơ bản trên Windows trước.");return
+        rows=[]
+        for name in FOLDERS:
+            root=pathlib.Path.home()/name
+            if root.is_dir() and safe_entry(root):rows.append([{"text":name,"callback_data":self.register_action("folder",(name,(),0))}])
+        rows.append([{"text":"Menu","callback_data":"wmenu:home"}])
+        self.api("sendMessage",{"chat_id":uid,"text":"Thư mục cơ bản","reply_markup":{"inline_keyboard":rows}})
+    def folder_path(self,name,parts):
+        if name not in FOLDERS or not all(valid_name(x) for x in parts):raise ValueError("Tên thư mục không hợp lệ")
+        path=pathlib.Path.home()/name
+        if not safe_entry(path):raise ValueError("Thư mục không khả dụng")
+        for part in parts:
+            path=path/part
+            if not safe_entry(path):raise ValueError("Đường dẫn không khả dụng")
+        return path
+    def folder_page(self,uid,name,parts,page):
+        if not self.permitted(uid) or not self.file_allowed:return
+        folder=self.folder_path(name,parts)
+        entries=sorted((p for p in folder.iterdir() if valid_name(p.name) and safe_entry(p)),key=lambda p:(not p.is_dir(),p.name.casefold()))[:5000]
+        total=max(1,(len(entries)+14)//15);page=max(0,min(page,total-1))
+        rows=[]
+        if parts:rows.append([{"text":"↑ Thư mục trên","callback_data":self.register_action("folder",(name,parts[:-1],0))}])
+        for f in entries[page*15:page*15+15]:
+            if f.is_dir():action=self.register_action("folder",(name,parts+(f.name,),0));label="Thư mục: "
+            elif f.is_file():action=self.register_action("download",(name,parts+(f.name,)));label="Tải: "
+            else:continue
+            rows.append([{"text":(label+f.name)[:60],"callback_data":action}])
+        nav=[]
+        if page:nav.append({"text":"← Trước","callback_data":self.register_action("folder",(name,parts,page-1))})
+        if page+1<total:nav.append({"text":"Sau →","callback_data":self.register_action("folder",(name,parts,page+1))})
+        if nav:rows.append(nav)
+        rows.append([{"text":"Thư mục cơ bản","callback_data":"wmenu:file"}])
+        self.api("sendMessage",{"chat_id":uid,"text":name+"/"+"/".join(parts)+f" · {page+1}/{total}","reply_markup":{"inline_keyboard":rows}})
+    def send_file(self,uid,name,parts):
+        if not self.permitted(uid) or not self.file_allowed:return
+        path=self.folder_path(name,parts)
+        if not path.is_file() or path.stat().st_size>MAX_FILE:raise ValueError("File không hợp lệ hoặc vượt 20 MB")
+        with path.open("rb") as stream:data=stream.read(MAX_FILE+1)
+        if len(data)>MAX_FILE or not self.permitted(uid) or not self.file_allowed:return
+        b="aso2-"+uuid.uuid4().hex;filename=re.sub(r"[^A-Za-z0-9._ -]","_",path.name)
+        body=(f"--{b}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{uid}\r\n--{b}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()+data+f"\r\n--{b}--\r\n".encode()
+        self.api("sendDocument",body=body,ctype="multipart/form-data; boundary="+b)
+    def handle_action(self,uid,key):
+        action=self.actions.get(key)
+        if not action or action[0]<time.monotonic():self.reply(uid,"Nút đã hết hạn. Mở lại menu.");return
+        _,kind,value=action
+        if kind=="app_page":self.apps_page(uid,value)
+        elif kind=="app":
+            if self.apps_allowed and self.permitted(uid) and value in self.list_apps():
+                os.startfile(str(value));self.reply(uid,"Đã gửi yêu cầu mở "+value.stem)
+        elif kind=="folder":self.folder_page(uid,*value)
+        elif kind=="download":
+            try:self.file_queue.put_nowait((uid,"get",value))
+            except queue.Full:self.reply(uid,"Hàng đợi file đầy.")
+    def file_worker(self):
+        while not self.stop.is_set():
+            try:uid,kind,data=self.file_queue.get(timeout=.5)
+            except queue.Empty:continue
+            try:
+                if not self.permitted(uid):continue
+                if kind=="get":self.send_file(uid,*data)
+                else:
+                    ok=0
+                    for doc in data:
+                        try:
+                            if self.receive_doc(uid,doc):ok+=1
+                        except Exception:pass
+                    if self.permitted(uid):self.reply(uid,f"Lô file hoàn tất: {ok} thành công, {len(data)-ok} lỗi.")
+            except Exception:
+                with contextlib.suppress(Exception):self.reply(uid,"Không chuyển được file.")
+            finally:self.file_queue.task_done()
+    def deliver_batch(self,uid,docs,caption,overflow=False):
+        if not self.permitted(uid):return
+        if overflow:self.reply(uid,"Tối đa 10 file mỗi album.");return
+        if caption is not None:self.ai.submit(uid,attachment_prompt(caption),docs);return
+        if not self.incoming:self.reply(uid,"Chưa bật nhận file trên Windows.");return
+        try:self.file_queue.put_nowait((uid,"put",docs))
+        except queue.Full:self.reply(uid,"Hàng đợi file đầy.")
     def api(self,method,data=None,body=None,ctype="application/json"):
         req=urllib.request.Request("https://api.telegram.org/bot"+self.token+"/"+method,
             data=body if body is not None else json.dumps(data or {}).encode(),headers={"Content-Type":ctype},method="POST")
@@ -62,33 +242,41 @@ class Bot:
     def reply(self,uid,s):
         if not self.stop.is_set(): self.api("sendMessage",{"chat_id":uid,"text":s})
     def menu_payload(self,uid,page="home"):
-        if not self.permitted(uid): return None
+        if not self.permitted(uid):return None
         sections={
-            "home": ("ASO2 Windows · "+VERSION, [("Live","live"),("File","file"),("Trạng thái","status")]),
-            "live": ("Live ảnh: "+("đang chạy" if self.live_thread and self.live_thread.is_alive() else "tắt")+"\n/s · /live [phút] · /liveoff\nChỉ hoạt động khi đã cấp quyền trên máy.",[("Menu chính","home")]),
-            "file": ("Nhận tệp: "+("đã bật" if self.incoming else "đã tắt")+"\nGửi tệp sau khi bật nhận file trên máy.",[("Menu chính","home")]),
-            "status": ("ASO2 "+VERSION+"\nTelegram đã kết nối\nChia sẻ màn hình: "+("bật" if self.capture else "tắt"),[("Menu chính","home")]),
+            "home":("ASO2 Windows · "+VERSION,[[("Live ảnh","live"),("Chụp ảnh","s")],[("Quản lý file","file"),("Ứng dụng","apps")],[("Giữ sáng","awake"),("Cài đặt","settings")],[("Trạng thái","status")]]),
+            "live":("Live ảnh · /live hoặc /live30",[[("Không giới hạn","live_start"),("30 phút","live30")],[("Dừng Live","stoplive")],[("Menu chính","home")]]),
+            "awake":("Giữ màn hình sáng",[[("30 phút","awake30"),("Luôn bật","awakeon")],[("Tắt","awakeoff")],[("Menu chính","home")]]),
+            "settings":("Cài đặt trên ứng dụng Windows. AI: "+self.ai_config.get("provider","off"),[[("Menu chính","home")]]),
+            "status":("ASO2 "+VERSION+"\nBot đã kết nối",[[("Menu chính","home")]])
         }
-        if page not in sections: return None
-        text,buttons=sections[page]
-        return {"chat_id":uid,"text":text,"reply_markup":{"inline_keyboard":[[{"text":label,"callback_data":"wmenu:"+target} for label,target in buttons]]}}
+        if page not in sections:return None
+        text,rows=sections[page]
+        return {"chat_id":uid,"text":text,"reply_markup":{"inline_keyboard":[[{"text":label,"callback_data":"wmenu:"+target} for label,target in row] for row in rows]}}
     def direct_menu(self,uid,cmd):
-        if cmd not in ("/start","/menu","/help"): return False
-        payload=self.menu_payload(uid)
-        if payload is None: return False
-        self.api("sendMessage",payload)
+        if cmd not in ("/start","/menu","/help"):return False
+        if not self.permitted(uid):return False
+        if cmd=="/help":self.reply(uid,HELP);return True
+        self.api("sendMessage",self.menu_payload(uid))
         return True
     def menu_callback(self,q):
-        if not isinstance(q,dict): return False
-        f=q.get("from",{}); m=q.get("message",{}); c=m.get("chat",{})
-        uid=f.get("id"); data=q.get("data","")
-        if type(uid) is not int or f.get("is_bot") or c.get("type")!="private" or c.get("id")!=uid or not self.permitted(uid): return False
-        if not isinstance(data,str) or not data.startswith("wmenu:") or not isinstance(q.get("id"),str) or type(m.get("message_id")) is not int: return False
-        payload=self.menu_payload(uid,data[6:])
-        if payload is None: return False
+        if not isinstance(q,dict):return False
+        f=q.get("from",{});m=q.get("message",{});c=m.get("chat",{})
+        uid=f.get("id");data=q.get("data","")
+        if type(uid) is not int or f.get("is_bot") or c.get("type")!="private" or c.get("id")!=uid or not self.permitted(uid):return False
+        if not isinstance(data,str) or not isinstance(q.get("id"),str) or type(m.get("message_id")) is not int:return False
+        if data.startswith("wact:"):
+            self.api("answerCallbackQuery",{"callback_query_id":q["id"]});self.handle_action(uid,data[5:]);return True
+        if not data.startswith("wmenu:"):return False
+        action=data[6:]
+        commands={"s":"/s","live_start":"/live","live30":"/live30","stoplive":"/stoplive","file":"/files","apps":"/apps","awake30":"/awake30","awakeon":"/awake","awakeoff":"/awakeoff"}
+        if action in commands:
+            self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
+            self.dispatch({"from":f,"chat":c,"date":time.time(),"text":commands[action]});return True
+        payload=self.menu_payload(uid,action)
+        if payload is None:return False
         self.api("answerCallbackQuery",{"callback_query_id":q["id"]})
-        self.api("editMessageText",dict(payload,message_id=m["message_id"]))
-        return True
+        self.api("editMessageText",dict(payload,message_id=m["message_id"]));return True
     def pair(self):
         self.code=f"{secrets.randbelow(1000000):06d}"; self.expires=time.monotonic()+300; self.attempts=0
         return self.code
@@ -105,33 +293,27 @@ class Bot:
         body=(f"--{b}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{uid}\r\n--{b}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"screen.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").encode()+buf.getvalue()+f"\r\n--{b}--\r\n".encode()
         self.api("sendPhoto",body=body,ctype="multipart/form-data; boundary="+b)
     def live(self,uid,minutes):
+        self.deadline=time.monotonic()+minutes*60 if minutes else float("inf")
         if self.live_thread and self.live_thread.is_alive(): return
         self.live_stop=threading.Event()
         def run():
-            end=time.monotonic()+minutes*60 if minutes else float("inf")
             self.events.put(("live","Đang Live ảnh"))
             try:
-                while self.permitted(uid) and self.capture and not self.live_stop.is_set() and time.monotonic()<end:
+                while self.permitted(uid) and self.capture and not self.live_stop.is_set() and time.monotonic()<self.deadline:
                     self.photo(uid)
                     self.live_stop.wait(5)
             except Exception: self.events.put(("status","Live ảnh bị gián đoạn"))
             finally: self.events.put(("live","Live ảnh đã dừng"))
         self.live_thread=threading.Thread(target=run,daemon=True); self.live_thread.start()
-    def receive(self,uid,m):
-        if not self.permitted(uid) or not self.incoming or not self.directory: return
-        doc=m.get("document")
-        if not isinstance(doc,dict):
-            photos=m.get("photo")
-            if isinstance(photos,list) and photos: doc=photos[-1]
-            else: doc=next((m[k] for k in ("video","animation","audio","voice") if isinstance(m.get(k),dict)),None)
-        if not isinstance(doc,dict): return
-        name=doc.get("file_name") or "Telegram_"+uuid.uuid4().hex[:12]+(".jpg" if m.get("photo") else ".bin")
+    def receive_doc(self,uid,doc):
+        if not self.permitted(uid) or not self.incoming:return False
+        name=doc.get("file_name")
         size=doc.get("file_size")
         if not valid_name(name) or (size is not None and (type(size) is not int or not 0<size<=MAX_FILE)): raise ValueError("Tệp không hợp lệ")
         meta=self.api("getFile",{"file_id":doc["file_id"]})
         path=meta.get("file_path","")
         if not re.fullmatch(r"[A-Za-z0-9_./-]+",path) or any(p in ("",".","..") for p in path.split("/")): raise ValueError("Đường dẫn Telegram không hợp lệ")
-        dest=pathlib.Path(self.directory)
+        dest=pathlib.Path.home()/"Downloads"
         if not dest.is_dir() or dest.is_symlink() or getattr(dest.stat(),"st_file_attributes",0)&0x400: raise ValueError("Thư mục không hợp lệ")
         with self.net.open("https://api.telegram.org/file/bot"+self.token+"/"+path,timeout=30) as response:
             data=response.read(MAX_FILE+1)
@@ -141,7 +323,7 @@ class Bot:
             target=dest/(name if i==0 else f"{stem} ({i}){suffix}")
             try:
                 with target.open("xb") as f: f.write(data)
-                self.reply(uid,"Đã lưu: "+target.name); self.events.put(("status","Đã nhận "+target.name)); return
+                self.events.put(("status","Đã nhận "+target.name)); return True
             except FileExistsError: continue
         raise ValueError("Quá nhiều tên trùng")
     def dispatch(self,m):
@@ -157,28 +339,56 @@ class Bot:
             self.attempts+=1
             if args and secrets.compare_digest(args[0],self.code):
                 self.owner=uid; self.code=None; self.events.put(("pair",uid)); self.reply(uid,"Đã ghép đôi ASO2 Windows."); return
-        if not self.permitted(uid): return
-        if self.direct_menu(uid,cmd): return
-        if cmd in ("/status","/version"):
-            self.reply(uid,f"ASO2 {VERSION}\nBot đã kết nối\nLive ảnh: "+("đang chạy" if self.live_thread and self.live_thread.is_alive() else "tắt")); return
-        if cmd=="/s":
-            if self.capture: self.photo(uid)
-            else: self.reply(uid,"Bật quyền chia sẻ màn hình trên máy trước.")
+        if not self.permitted(uid):return
+        doc=media_document(m)
+        if doc is not None:
+            caption=chat_caption(m.get("caption",""),self.name);group=m.get("media_group_id")
+            if isinstance(group,str) and 0<len(group)<=80:
+                if not self.albums.add(uid,group,doc,caption,time.monotonic()):self.reply(uid,"Lô đã kết thúc hoặc hàng đợi đầy.")
+            else:self.deliver_batch(uid,[doc],caption)
             return
-        if cmd=="/liveoff":
-            self.live_stop.set(); self.reply(uid,"Đã yêu cầu dừng Live ảnh."); return
-        if cmd=="/live":
-            if not self.capture: self.reply(uid,"Bật quyền chia sẻ màn hình trên máy trước."); return
-            if args and (not args[0].isdigit() or not 1<=int(args[0])<=1440): self.reply(uid,"Nhập 1–1440 phút."); return
-            self.live(uid,int(args[0]) if args else 0); return
-        if not cmd.startswith("/"):
-            self.receive(uid,m)
+        if self.direct_menu(uid,cmd):return
+        if cmd in ("/status","/version","/settings"):
+            self.reply(uid,f"ASO2 {VERSION}\nBot đã kết nối\nAI: {self.ai_config.get('provider','off')}\nLive ảnh: "+("đang chạy" if self.live_thread and self.live_thread.is_alive() else "tắt"));return
+        if cmd=="/newchat":self.ai.reset(uid);return
+        prompt=chat_caption(text,self.name)
+        if prompt is not None:
+            if prompt:self.ai.submit(uid,prompt)
+            else:self.reply(uid,"Gửi file hoặc ảnh với chú thích /c hay /chat để AI phân tích.")
+            return
+        if cmd=="/files":self.file_home(uid);return
+        if cmd=="/apps":self.apps_page(uid);return
+        if cmd=="/awakestatus":
+            d=self.awake_until
+            self.reply(uid,"Giữ sáng: "+("tắt" if d is None else "liên tục" if d==float("inf") else str(max(0,int(d-time.monotonic())))+" giây"));return
+        if cmd=="/awakeoff":self.events.put(("awake",None));return
+        if cmd.startswith("/awake"):
+            n=timed_command(cmd,args,"/awake")
+            if n is None:self.reply(uid,"Thời lượng hợp lệ 1–1440 phút.")
+            else:self.events.put(("awake",n))
+            return
+        if cmd=="/s":
+            if self.capture:self.photo(uid)
+            else:self.reply(uid,"Bật quyền chia sẻ màn hình trên máy trước.")
+            return
+        if cmd in ("/liveoff","/stoplive"):
+            self.live_stop.set();self.reply(uid,"Đã yêu cầu dừng Live ảnh.");return
+        if cmd.startswith("/live"):
+            n=timed_command(cmd,args,"/live")
+            if n is None:self.reply(uid,"Thời lượng hợp lệ 1–1440 phút.");return
+            if self.capture:self.live(uid,n)
+            else:self.reply(uid,"Bật quyền chia sẻ màn hình trên máy trước.")
+            return
+        normal=plain_text({"message":m},self.owner)
+        if normal is not None:self.ai.submit(uid,normal)
+        elif cmd.startswith("/"):self.reply(uid,"Lệnh chưa hỗ trợ trên Windows. Xem /help.")
     def run(self):
         offset=None
         while not self.stop.is_set():
             try:
                 if offset is None:
                     self.name=self.api("getMe")["username"]
+                    self.api("setMyCommands",{"commands":[{"command":c,"description":d} for c,d in COMMANDS]})
                     old=self.api("getUpdates",{"offset":-1,"timeout":0,"allowed_updates":["message","callback_query"]}) or []
                     offset=max([0]+[u["update_id"]+1 for u in old])
                 self.events.put(("status","Bot @"+self.name+" · đã kết nối"))
@@ -189,6 +399,7 @@ class Bot:
                         if "callback_query" in u: self.menu_callback(u["callback_query"])
                         else: self.dispatch(u.get("message",{}))
                     except Exception: self.events.put(("status","Một yêu cầu không thực hiện được"))
+                for uid,docs,caption,overflow in self.albums.due(time.monotonic()):self.deliver_batch(uid,docs,caption,overflow)
             except Exception:
                 self.events.put(("status","Bot mất kết nối · đang thử lại"))
                 self.stop.wait(3)
@@ -200,6 +411,11 @@ class App:
         self.status=tk.StringVar(value="Chưa kết nối Telegram"); self.live_state=tk.StringVar(value="Live ảnh đã tắt")
         self.remote=tk.BooleanVar(value=False); self.capture=tk.BooleanVar(value=False); self.receive=tk.BooleanVar(value=False)
         self.folder=tk.StringVar(value=str(pathlib.Path.home()/"Downloads"))
+        self.file_allowed=tk.BooleanVar(value=False);self.apps_allowed=tk.BooleanVar(value=False)
+        self.ai_config={"provider":self.cfg.get("ai_provider","off"),"openai_model":self.cfg.get("openai_model","gpt-4.1-mini"),"gemini_model":self.cfg.get("gemini_model","gemini-2.5-flash")}
+        for p in ("openai","gemini"):
+            try:self.ai_config[p+"_key"]=keyring.get_password("ASO2-Windows",p) or ""
+            except Exception:self.ai_config[p+"_key"]=""
         self.sidebar=tk.Frame(root,bg=PANEL,width=185); self.sidebar.pack(side="left",fill="y"); self.sidebar.pack_propagate(False)
         tk.Label(self.sidebar,text="ASO2",font=("Segoe UI",23,"bold"),bg=PANEL,fg=FG).pack(anchor="w",padx=20,pady=(24,5))
         tk.Label(self.sidebar,text="WINDOWS",bg=PANEL,fg="#b4a3df").pack(anchor="w",padx=22,pady=(0,20))
@@ -233,41 +449,72 @@ class App:
         elif page=="File":
             self.label("Thư mục nhận tệp Telegram")
             self.label("",textvariable=self.folder)
-            self.button("Chọn thư mục",self.choose)
             self.check("Tự lưu tệp từ chủ sở hữu",self.receive)
             self.button("Mở thư mục",lambda:os.startfile(self.folder.get()))
-            self.label("Duyệt tệp từ xa: chưa hỗ trợ.")
+            self.check("Cho phép duyệt 6 thư mục cơ bản",self.file_allowed)
         elif page=="Ứng dụng":
             self.label("Mở danh sách ứng dụng Windows tại máy.")
             self.button("Mở danh sách ứng dụng",lambda:subprocess.Popen(["explorer.exe","shell:AppsFolder"]))
-            self.label("Mở ứng dụng từ Telegram: chưa hỗ trợ.")
+            self.check("Cho phép mở ứng dụng Start Menu từ Telegram",self.apps_allowed)
         else:
             self.label("Bot Token (lưu trong Windows Credential Manager)")
             self.entry=tk.Entry(self.body,show="*",width=50); self.entry.pack(anchor="w",pady=5)
             try: self.entry.insert(0,keyring.get_password("ASO2-Windows","telegram") or "")
             except Exception: pass
+            self.button("Cài đặt ChatGPT / Gemini",self.configure_ai)
             self.button("Kết nối bot",self.connect)
             self.button("Tạo mã ghép đôi 6 số",self.pair)
             self.button("Ngắt kết nối và thu hồi quyền",self.disconnect)
             self.label("",textvariable=self.status)
+    def configure_ai(self):
+        win=tk.Toplevel(self.root);win.title("Chat AI");win.geometry("500x420")
+        provider=tk.StringVar(value=self.ai_config.get("provider","off"))
+        ttk.Combobox(win,textvariable=provider,values=("off","openai","gemini"),state="readonly").pack(padx=15,pady=10)
+        fields={}
+        for p in ("openai","gemini"):
+            ttk.Label(win,text=p+" API key (để trống giữ key)").pack(anchor="w",padx=15)
+            key=ttk.Entry(win,show="*",width=55);key.pack(padx=15,pady=5)
+            ttk.Label(win,text=p+" model").pack(anchor="w",padx=15)
+            model=ttk.Entry(win,width=55);model.insert(0,self.ai_config[p+"_model"]);model.pack(padx=15,pady=5)
+            fields[p]=(key,model)
+        def commit():
+            cfg=dict(self.ai_config,provider=provider.get())
+            for p,(key,model) in fields.items():
+                cfg[p+"_key"]=key.get().strip() or cfg.get(p+"_key","")
+                cfg[p+"_model"]=model.get().strip()
+            if cfg["provider"]!="off" and not configuration(cfg):
+                messagebox.showerror("ASO2","Kiểm tra key và model.",parent=win);return
+            try:
+                for p in fields:
+                    if cfg[p+"_key"]:keyring.set_password("ASO2-Windows",p,cfg[p+"_key"])
+                settings=dict(self.cfg,ai_provider=cfg["provider"],openai_model=cfg["openai_model"],gemini_model=cfg["gemini_model"])
+                save(settings);self.cfg=settings
+            except Exception:
+                messagebox.showerror("ASO2","Không lưu được cấu hình AI.",parent=win);return
+            self.ai_config=cfg
+            if self.bot:self.bot.ai_config=dict(cfg)
+            win.destroy()
+        ttk.Button(win,text="Lưu AI",command=commit).pack(pady=10)
+        ttk.Label(win,text="Tin nhắn thường và file có /c sẽ gửi tới AI đã chọn.").pack()
     def connect(self):
         token=self.entry.get().strip()
         if not TOKEN.fullmatch(token): messagebox.showerror("ASO2","Token không hợp lệ"); return
         self.disconnect()
         try:keyring.set_password("ASO2-Windows","telegram",token)
         except Exception: messagebox.showwarning("ASO2","Không lưu được token. Chỉ dùng phiên hiện tại.")
-        self.bot=Bot(token,self.events); self.sync()
+        self.bot=Bot(token,self.events); self.bot.ai_config=dict(self.ai_config);self.sync()
         threading.Thread(target=self.bot.run,daemon=True).start()
     def pair(self):
         if not self.bot: messagebox.showinfo("ASO2","Kết nối bot trước."); return
         code=self.bot.pair(); messagebox.showinfo("ASO2","Gửi /pair "+code+" vào bot riêng trong 5 phút.")
     def disconnect(self):
         if self.bot:self.bot.stop.set();self.bot.live_stop.set()
-        self.bot=None; self.remote.set(False); self.capture.set(False); self.receive.set(False)
+        self.bot=None; self.remote.set(False); self.capture.set(False); self.receive.set(False);self.file_allowed.set(False);self.apps_allowed.set(False)
         self.status.set("Chưa kết nối Telegram")
     def sync(self):
         if self.bot:
             self.bot.enabled=self.remote.get(); self.bot.capture=self.capture.get(); self.bot.incoming=self.receive.get(); self.bot.directory=self.folder.get()
+            self.bot.file_allowed=self.file_allowed.get();self.bot.apps_allowed=self.apps_allowed.get()
             if not self.bot.enabled or not self.bot.capture:self.bot.live_stop.set()
     def choose(self):
         p=filedialog.askdirectory()
@@ -277,6 +524,7 @@ class App:
         if not ctypes.windll.kernel32.SetThreadExecutionState(flags):
             messagebox.showerror("ASO2","Windows không chấp nhận yêu cầu giữ sáng."); return
         self.awake_until=None if minutes is None else time.monotonic()+minutes*60 if minutes else float("inf")
+        if self.bot:self.bot.awake_until=self.awake_until
         self.status.set("Đã tắt giữ sáng" if minutes is None else "Đang giữ màn hình sáng")
     def tick(self):
         while True:
@@ -284,6 +532,9 @@ class App:
             except queue.Empty:break
             if k=="status" and self.bot:self.status.set(v)
             elif k=="live":self.live_state.set(v)
+            elif k=="awake" and self.bot and self.bot.enabled:
+                self.keep_awake(v)
+                threading.Thread(target=self.bot.reply,args=(self.bot.owner,"Đã áp dụng tùy chọn giữ sáng."),daemon=True).start()
             elif k=="pair" and self.bot and self.bot.owner==v:self.status.set("Đã ghép đôi chủ sở hữu · bật quyền tại Trang chủ")
         if self.awake_until is not None and time.monotonic()>=self.awake_until:self.keep_awake(None)
         self.root.after(200,self.tick)
@@ -297,7 +548,7 @@ def selftest():
     assert not private_sender({"chat":{"type":"group","id":1},"from":{"id":1},"date":time.time()})
     assert private_sender({"chat":{"type":"private","id":1},"from":{"id":1},"date":time.time()})==1
     bot=Bot.__new__(Bot); bot.owner=1; bot.enabled=True; bot.stop=threading.Event()
-    bot.capture=False; bot.incoming=False; bot.live_thread=None
+    bot.capture=False; bot.incoming=False; bot.live_thread=None;bot.ai_config={"provider":"off"}
     sent=[]; bot.api=lambda method,params:sent.append((method,params))
     assert bot.direct_menu(1,"/menu") and bot.direct_menu(1,"/start")
     assert not bot.direct_menu(2,"/menu") and not bot.direct_menu(1,"/s")
@@ -310,6 +561,16 @@ def selftest():
     assert not bot.direct_menu(1,"/menu") and not bot.menu_callback(q)
     assert len(sent)==4
     print("ASO2_WINDOWS_DIRECT_OWNER_MENU_PASS")
+    assert timed_command("/live30",[],"/live")==30
+    assert timed_command("/awake",[],"/awake")==0
+    assert timed_command("/live1441",[],"/live") is None
+    assert app_page(251,1)==(1,3,slice(100,200))
+    assert media_document({"photo":[{"file_id":"a"}]})["file_name"].endswith(".jpg")
+    assert [c for c,d in COMMANDS][:3]==["menu","live","s"]
+    assert COMMANDS[-1][0]=="help"
+    assert attachment_prompt(chat_caption("/c"))==attachment_prompt(chat_caption("/chat"))
+    from ai_chat import selftest as ai_selftest
+    ai_selftest()
     print("ASO2_WINDOWS_SELFTEST_PASS")
 
 if __name__=="__main__":

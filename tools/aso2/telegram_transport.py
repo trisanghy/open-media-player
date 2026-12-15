@@ -4,100 +4,69 @@ import os, sys, json, time, re, urllib.request, urllib.error, pathlib, tempfile,
 import certifi
 from media import Media, MEDIA_COMMANDS, live_minutes
 from shared_files import SharedFiles, document_message
+from ai_chat import AIChat, plain_text, chat_caption, AlbumRouter, attachment_prompt
 os.umask(0o077)
 TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.5",
+    "version": "1.2.6",
     "commands": [
         {
-            "command": "update",
-            "description": "Ưu tiên cập nhật ASO2"
-        },
-        {
-            "command": "updateaso2",
-            "description": "Cập nhật toàn bộ ASO2"
-        },
-        {
-            "command": "stoplive",
-            "description": "Dừng toàn bộ Live ASO2"
+            "command": "menu",
+            "description": "Mở bảng điều khiển"
         },
         {
             "command": "live",
-            "description": "Live ảnh không giới hạn"
-        },
-        {
-            "command": "rtmp",
-            "description": "Phát RTMP không giới hạn"
+            "description": "Live ảnh màn hình"
         },
         {
             "command": "s",
-            "description": "Chụp màn hình Mac"
+            "description": "Chụp ảnh màn hình"
+        },
+        {
+            "command": "rtmp",
+            "description": "Live RTMP"
         },
         {
             "command": "files",
-            "description": "Duyệt thư mục chia sẻ trên Mac"
+            "description": "Quản lý file"
         },
         {
             "command": "apps",
-            "description": "Xem và mở ứng dụng Mac đã cho phép"
+            "description": "Mở ứng dụng Mac"
         },
         {
             "command": "awake",
-            "description": "Giữ màn hình sáng liên tục"
-        },
-        {
-            "command": "awakeoff",
-            "description": "Tắt giữ màn hình sáng"
-        },
-        {
-            "command": "awakestatus",
-            "description": "Kiểm tra thời gian giữ sáng"
-        },
-        {
-            "command": "menu",
-            "description": "Bảng điều khiển ASO"
-        },
-        {
-            "command": "status",
-            "description": "Trạng thái ASO2"
-        },
-        {
-            "command": "launcher",
-            "description": "Cập nhật menu Telegram riêng"
+            "description": "Giữ màn hình sáng"
         },
         {
             "command": "settings",
             "description": "Xem cài đặt"
         },
         {
-            "command": "liveoff",
-            "description": "Tắt Live ảnh"
-        },
-        {
-            "command": "rtmpoff",
-            "description": "Dừng phát"
+            "command": "status",
+            "description": "Trạng thái ASO2"
         },
         {
             "command": "version",
             "description": "Phiên bản ASO2"
         },
         {
-            "command": "help",
-            "description": "Hướng dẫn"
+            "command": "update",
+            "description": "Cập nhật ASO2"
+        },
+        {
+            "command": "launcher",
+            "description": "Cập nhật Launcher Telegram"
         },
         {
             "command": "start",
-            "description": "Mở ASO2"
+            "description": "Bắt đầu sử dụng ASO2"
         },
         {
-            "command": "pair",
-            "description": "Ghép đôi với Mac"
-        },
-        {
-            "command": "hide",
-            "description": "Ẩn bàn phím"
+            "command": "help",
+            "description": "Tất cả lệnh được hỗ trợ"
         }
     ],
     "groups": {
@@ -450,7 +419,7 @@ def validate_launcher(d):
         name=c.get('command');desc=c.get('description')
         if not isinstance(name,str) or name not in ALLOWED_COMMANDS or name in seen or not isinstance(desc,str) or not 1<=len(desc)<=256:raise ValueError('command')
         clean.append({'command':name,'description':desc});seen.add(name)
-    if not {'start','pair','menu','launcher','hide','rtmpoff'}<=seen:raise ValueError('required commands')
+    if seen != ALLOWED_COMMANDS:raise ValueError('required commands')
     result={}
     for group,rows in groups.items():
         if not isinstance(rows,list) or not 1<=len(rows)<=16:raise ValueError('rows')
@@ -466,7 +435,8 @@ def validate_launcher(d):
             result[group].append(clean_row)
     return {'abi':2,'version':d['version'],'commands':clean,'groups':result}
 def command_payload(d=None):
-    return {'commands':(d or DEFAULT_LAUNCHER)['commands']}
+    selected={c['command']:c for c in (d or DEFAULT_LAUNCHER)['commands']}
+    return {'commands':[selected.get(c['command'],c) for c in DEFAULT_LAUNCHER['commands']]}
 def launcher_menu(d,uid,prefix='',group='main',settings=None):
     settings=settings or {}
     selected={'rtmpp'+str(settings.get('height',720)),'rtmpfps'+str(settings.get('fps',15)),'rtmp'+str(settings.get('encoder','sw'))}
@@ -715,6 +685,21 @@ def run(root,folder):
         api=Transport(token).api
         media=Media(root,folder,token,api,OPENER,read,write,alive)
         files=SharedFiles(root,folder,token,api,OPENER,read,write,alive)
+        ai=AIChat(root,folder,token,api,read,alive,ssl.create_default_context(cafile=certifi.where()),lambda:(folder/'update-pending').exists() or update_worker_running(root))
+        albums=AlbumRouter()
+        def deliver_batch(uid,docs,caption,busy,overflow=False):
+            if not ai.owner_allowed(uid):return
+            if busy:
+                files.reply(uid,'Đang cập nhật ASO2; lô file chưa được xử lý.');return
+            if overflow:
+                files.reply(uid,'Lô có quá nhiều file; gửi lại tối đa 10 file.');return
+            if caption is not None:
+                ai.submit(uid,attachment_prompt(caption),docs)
+            else:
+                for item in docs:
+                    try:files.background(uid,'put','',files.incoming(uid),item)
+                    except (OSError,ValueError,TypeError):
+                        files.reply(uid,'Bật Nhận file vào Downloads trên Mac trước.');break
         offset=None
         launcher=load_launcher(root)
         commands_ready=False; commands_retry=0.0; lifecycle_retry=0.0
@@ -789,12 +774,20 @@ def run(root,folder):
                         u={'update_id':u['update_id'],'message':{'chat':{'type':'private','id':owner},'from':{'id':owner},'date':int(time.time()),'text':text}}
                     doc=document_message(u,owner,name)
                     if doc is not None:
-                        if update_seen or (folder/'update-pending').exists() or update_worker_running(root):
-                            files.reply(owner,'Đang cập nhật ASO2; chưa nhận file.')
-                        else:
-                            try:
-                                files.background(owner,'put','',files.incoming(owner),doc[0])
-                            except (OSError,ValueError,TypeError):files.reply(owner,'Bật Nhận file vào Downloads trên Mac trước.')
+                        message=u['message']
+                        caption=chat_caption(message.get('caption',''),name)
+                        group=message.get('media_group_id')
+                        busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                        if isinstance(group,str) and 0<len(group)<=80:
+                            if not albums.add(owner,group,doc[0],caption,time.monotonic()):
+                                files.reply(owner,'Lô đã kết thúc hoặc hàng đợi đầy; gửi lại file nếu cần.')
+                        else:deliver_batch(owner,[doc[0]],caption,busy)
+                        continue
+                    normal=plain_text(u,owner)
+                    if normal is not None:
+                        if update_seen:
+                            api('sendMessage',{'chat_id':owner,'text':'Đang cập nhật ASO2; chưa gửi tin nhắn tới AI.'})
+                        else:ai.submit(owner,normal)
                         continue
                     event=normalize(u,name)
                     if event is not None:
@@ -804,6 +797,14 @@ def run(root,folder):
                             command=m['text']
                             busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
                             if direct_menu(event,read(root/'settings.json'),token,launcher,api,busy):
+                                continue
+                            if command=='/newchat':
+                                ai.reset(uid);continue
+                            prompt=chat_caption(command,name)
+                            if prompt is not None:
+                                if busy:files.reply(uid,'Đang cập nhật ASO2; chưa gửi tới AI.')
+                                elif prompt:ai.submit(uid,prompt)
+                                else:files.reply(uid,'Đính kèm ảnh/file, nhập /c hoặc /chat cùng câu hỏi trong chú thích rồi gửi. Album sẽ được gom tự động.')
                                 continue
                             if busy and command not in UPDATE_ALLOWED:
                                 api('sendMessage',{'chat_id':uid,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
@@ -841,6 +842,8 @@ def run(root,folder):
                             write(folder/'in'/('%020d.json'%u['update_id']),event)
                         elif uid==owner:
                             api('sendMessage',{'chat_id':uid,'text':'Hàng đợi ASO2 đang đầy; lệnh chưa được thực hiện. Thử lại.'})
+                for uid,docs,caption,overflow in albums.due(time.monotonic()):
+                    deliver_batch(uid,docs,caption,update_seen or (folder/'update-pending').exists() or update_worker_running(root),overflow)
                 status('Bot @'+name+' · đã kết nối',ready=True)
                 if time.monotonic()>=lifecycle_retry:
                     if not send_lifecycle_notices(root,folder,token,launcher,api):
@@ -858,6 +861,8 @@ def run(root,folder):
     except (OSError,ValueError,BotError) as e:
         if alive():status(str(e) if isinstance(e,BotError) else 'Không khởi động được bot ASO2.')
 def selftest():
+    from ai_chat import selftest as ai_selftest
+    ai_selftest()
     from media import selftest as media_selftest
     media_selftest()
     from shared_files import selftest as files_selftest
@@ -937,7 +942,13 @@ def selftest():
     commands=command_payload(d)['commands']
     assert len(commands)==len({c['command'] for c in commands}) and len(commands)<=100
     assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
-    assert {'update','menu','s','rtmp','rtmpoff','files','launcher'} <= {c['command'] for c in commands}
+    assert [c['command'] for c in commands]==['menu','live','s','rtmp','files','apps','awake','settings','status','version','update','launcher','start','help']
+    assert not {'updateaso','updateaso2','liveoff','rtmpoff','hide','pair'} & {c['command'] for c in commands}
+    reversed_launcher=dict(d,commands=list(reversed(d['commands'])))
+    assert command_payload(reversed_launcher)==command_payload(d)
+    for alias in ('/updateaso','/updateaso2','/install'):
+        assert update_priority(dict(u,message=dict(u['message'],text=alias)),8,d,'aso2bot')==0
+    print('ASO2_CLEAN_COMMAND_ORDER_PASS',flush=True)
     assert menu_route('main','files',d)==('files','/files')
     assert menu_route('main','apps',d)==('swift','/apps')
     assert menu_route('main','awakemenu',d)==('group','awakemenu')

@@ -69,11 +69,9 @@ class SharedFiles:
         settings=self.read(self.root/'settings.json');cfg=self.read(self.root/'file-share.json')
         if not self.alive() or (self.folder/'update-pending').exists() or settings.get('remote') is not True or settings.get('owner')!=uid or settings.get('token')!=self.token:raise ValueError('consent')
         if cfg.get('enabled') is not True:return ()
-        roots=cfg.get('favorites')
-        if not isinstance(roots,list):
-            # Migrate only an explicitly shared standard folder, never expand prior consent.
-            roots=[name for name in FAVORITES if cfg.get('path')==str(self.home/name)]
-        return tuple(name for name in FAVORITES if name in roots)
+        # Already enabled file sharing now includes the six standard folders.
+        # Explicitly disabled sharing remains disabled.
+        return FAVORITES
     def selected(self,uid,selection=None):
         roots=self.favorites(uid)
         if selection is None:
@@ -88,7 +86,7 @@ class SharedFiles:
             rows.append([self.button(name if name in roots else name+' · chưa cấp quyền','list' if name in roots else 'locked','',(name,))])
         rows.append([{'text':'Applications · Ứng dụng Mac','callback_data':'a2:main:apps'}])
         rows.append([self.button('Nhận file vào Downloads','receive','',()),{'text':'Menu chính','callback_data':'a2:main:main'}])
-        text='Quản lý file · Thư mục cơ bản\nChọn thư mục để xem. Chỉ các thư mục được bật trên Mac mới truy cập được.'
+        text='Quản lý file · Thư mục cơ bản\nChọn thư mục để xem. Khi bật chia sẻ trên Mac, cả sáu thư mục cơ bản đều khả dụng.'
         params={'chat_id':uid,'text':text,'reply_markup':{'inline_keyboard':rows}}
         if mid is not None:
             try:self.api('editMessageText',dict(params,message_id=mid));return
@@ -295,7 +293,7 @@ class SharedFiles:
             mid=q.get('message',{}).get('message_id')
             if op=='home':self.home_menu(owner,mid);return True
             if op=='receive':self.receiving_help(owner);return True
-            if op=='locked':self.reply(owner,'Bật thư mục này trong mục Thư mục cơ bản trên Mac.');return True
+            if op=='locked':self.reply(owner,'Bật tất cả thư mục trong mục File trên Mac.');return True
             self.selected(owner,selection)
             if op=='list':self.listing(owner,rel,page,selection,mid)
             elif op=='toggle':
@@ -333,20 +331,22 @@ def selftest():
         assert m.command(8,'/files')
         homebuttons=calls[-1][1]['reply_markup']['inline_keyboard']
         assert any(b['text']=='Documents' for row in homebuttons for b in row)
-        assert any('Downloads · chưa cấp quyền'==b['text'] for row in homebuttons for b in row)
+        assert any('Downloads'==b['text'] for row in homebuttons for b in row)
+        assert m.favorites(8)==FAVORITES
         assert m.command(8,'/files Documents')
         buttons=calls[-1][1]['reply_markup']['inline_keyboard']
         assert any('a.txt' in b['text'] for row in buttons for b in row)
         assert not any('link' in b['text'] for row in buttons for b in row)
         for bad in ('../x','/etc','link','a/../b'):
             try:
-                with m.directory(8,bad):raise AssertionError('escape')
+                with m.directory(8,bad,('Documents',)):raise AssertionError('escape')
             except (OSError,ValueError):pass
         assert m.command(8,'/mkdir Documents/new') and (share/'new').is_dir()
         assert m.command(9,'/mkdir Documents/bad') and not (share/'bad').exists()
         cfg['file-share.json']['favorites']=['Documents','Downloads','Library','..']
         assert m.selected(8,('Downloads',))==('Downloads',)
-        for denied in (('Library',),('..',),('Desktop',)):
+        assert m.selected(8,('Desktop',))==('Desktop',)
+        for denied in (('Library',),('..',),('Users',)):
             try:m.selected(8,denied);raise AssertionError('unapproved root')
             except ValueError:pass
         cfg['file-share.json']['enabled']=False

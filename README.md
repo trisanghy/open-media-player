@@ -41,4 +41,14 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 
 1.0.24: owner-only /menu and /start handled directly by Telegram transport even during updates; read-only submenu navigation available during update; Swift polling timer uses common run-loop modes; regression tests for menu routing and authorization. No architecture migration or checkpoint changes.
 
-Windows 1.0.24-win.1: direct owner-only inline menu, read-only navigation independent of UI, Windows x64 CI. Windows preview remains a partial port; RTMP, recording, remote application launch, remote file browsing, and auto-update are not available.
+1.0.25: 100 installed applications per logical Telegram page, split into 50-button messages, reusable short-lived owner-bound launch buttons. Existing enabled app/file sharing migrates to all installed standard apps and six basic folders; explicit off or missing consent remains off. One local enable-all control for each. Stable branch only.
+
+1.0.26: local persistent menu-bar visibility toggle with Dock/Applications reopen; canonical 14 Telegram slash commands in requested order, expanded help and legacy aliases retained. Launcher 1.2.6 requires the updated app validator.
+
+1.0.27: optional owner-only text AI chat with OpenAI Responses or Gemini generateContent; local API keys stored in permission-restricted ai-chat.json, independent configuration, bounded in-memory conversation history, /newchat, background queue, no tools or command execution. API usage billed independently. Default off. Stable branch only.
+
+1.0.28: /c and /chat captions explicitly route photo/document albums to selected AI using in-memory bounded downloads, one request per album. Normal uploads retain existing Downloads batch queue. Common AI attachments: JPEG/PNG/WebP, PDF, UTF-8 text; OpenAI also DOCX/XLSX/PPTX. Max 10 files and 12 MiB total per AI batch, no local file writes; unknown formats rejected without Downloads fallback. Album settle window 5s.
+
+1.0.29: /c and /chat share the automatic Vietnamese analysis prompt, preserving additional user instructions. Remove extension allowlist; infer content MIME with text/signature detection, declared MIME or generic binary fallback. Provider/model may still reject unsupported types; no Downloads fallback. Existing 12 MiB/10 file limits retained.
+
+Windows 1.0.29-win.1: merge macOS commits 1.0.25–1.0.29; adapt AI text and attachment batches, canonical supported command list, help, timed awake, Start Menu shortcut inventory (100 per page), basic personal-folder browser, background receipt into Downloads. Windows retains explicit local opt-in and Credential Manager. RTMP, video recording, standalone launcher/updater, wake notices, and menu-bar visibility have not been ported; no false parity claim.
