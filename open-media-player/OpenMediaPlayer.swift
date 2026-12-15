@@ -6720,7 +6720,12 @@ final class PlayerState: ObservableObject {
     }
     @MainActor func coverExchangeEntries()->[MediaEntry]{
         var seen=Set<String>()
-        let all=library+items+savedPlaylists.flatMap{$0.entries}+history+savedHistory+(current.map{[$0]} ?? [])
+        var all:[MediaEntry]=library
+        all.append(contentsOf:items)
+        for playlist in savedPlaylists{all.append(contentsOf:playlist.entries)}
+        all.append(contentsOf:history)
+        all.append(contentsOf:savedHistory)
+        if let current{all.append(current)}
         return all.filter{$0.kind == .music && $0.url.isFileURL && seen.insert($0.id).inserted}
     }
     @MainActor fileprivate func lyricExportEntries()->[OMPBulkLyricExport.Entry]{
