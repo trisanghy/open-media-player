@@ -158,7 +158,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refreshFileSharing()
         refreshAppSharing()
         updatePairLabel()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
+        let pollTimer = Timer(timeInterval: 0.7, repeats: true) { [weak self] _ in self?.tick() }
+        timer = pollTimer
+        RunLoop.main.add(pollTimer, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(macDidWake(_:)),name:NSWorkspace.didWakeNotification,object:nil)
         if remote.state == .on {
             queueLifecycleNotice("launch")
@@ -927,6 +929,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let p = Process()
             p.executableURL = resources.appendingPathComponent("engine/RTMPEngine")
             p.arguments = ["telegram",root.path,folder.path]
+            var env=ProcessInfo.processInfo.environment
+            if let executable=Bundle.main.executableURL {
+                if #available(macOS 14.0,*) {env["ASO2_NATIVE_PHOTO"]=executable.path}
+                if #available(macOS 15.0,*) {env["ASO2_NATIVE_RECORD"]=executable.path}
+            }
+            p.environment=env
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
             try p.run(); botFolder = folder; botProcess = p; botActive = true
             botConnection.stringValue = "Đang kiểm tra Token và kết nối Telegram..."
@@ -1182,6 +1190,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stopAll(); stopBot()
         return .terminateNow
     }
+}
+let nativeArgs=Array(CommandLine.arguments.dropFirst())
+if let mode=nativeArgs.first,["--native-photo","--native-record","--native-capture-selftest"].contains(mode) {
+    Task {
+        do {try await NativeCapture.run(nativeArgs);exit(0)}
+        catch {FileHandle.standardError.write(Data("Native capture failed; check macOS permission or capture settings.\n".utf8));exit(1)}
+    }
+    dispatchMain()
 }
 let app = NSApplication.shared
 let controller = Controller()

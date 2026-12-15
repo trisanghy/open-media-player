@@ -38,3 +38,6 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.22: paired-owner startup and macOS system-wake notifications with local event time, app and active launcher versions, RTMP/media/awake/permission status. Separate retry queue until Telegram reconnects; no notification on window focus. No credentials transmitted.
 
 1.0.23: approved purple sidebar dashboard with five real pages (Home/Live/File/Apps/Settings); one contextual Live start/stop button, native permission/receive controls, awake selector, actual active launcher version and connection status, RTMP/Python/FFmpeg architecture unchanged. No duplicate advanced panel.
+
+## Native migration preview 2.0.0-dev.1
+Experimental branch only. Integrates native ScreenCaptureKit still capture (macOS 14+) and recording output (macOS 15+), ImageIO compression, and direct menu fix from 1.0.24. Older macOS retains existing capture commands. Python Telegram/file orchestration and Python/FFmpeg RTMP remain pending migration. CI builds isolated artifact and records exact DMG/ZIP/executable sizes; no stable publish. Do not treat this preview as the final pure Swift build.

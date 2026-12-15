@@ -1,7 +1,7 @@
 """Owner-authorized screen capture and timed photo live, adapted from ASO 1.0.36.
 No capture without the local ASO2 screen-sharing opt-in and macOS permission.
 """
-import contextlib, hashlib, json, pathlib, re, subprocess, tempfile, threading, time, urllib.request, uuid
+import contextlib, hashlib, json, os, pathlib, re, subprocess, tempfile, threading, time, urllib.request, uuid
 
 MEDIA_COMMANDS = frozenset(['s','r5','r15','r30','r60','live','liveoff','livestatus','livei1','livei2','livei5','livep480','livep720','livep1080','liveq45','liveq65','liveq85','liveinfo'])
 def live_minutes(action):
@@ -21,6 +21,17 @@ def live_keyboard(interval,height,quality,details,minutes):
         [btn('Không giới hạn','live',minutes==0),btn('Info','liveinfo',details)],
         [btn('Dừng Live','liveoff')]
     ]}
+
+def capture_plan(path,seconds=0,live=False,height=720,quality=65,native_photo='',native_record=''):
+    if seconds:
+        if native_record:return [[native_record,'--native-record',str(path),str(seconds)]]
+        return [['/usr/sbin/screencapture','-x','-v','-V',str(seconds),str(path)]]
+    if native_photo:
+        edge={480:854,720:1280,1080:1920}[height] if live else 8192
+        return [[native_photo,'--native-photo',str(path),str(edge),str(quality if live else 100)]]
+    if not live:return [['/usr/sbin/screencapture','-x','-m','-t','png',str(path)]]
+    return [['/usr/sbin/screencapture','-x','-m','-t','jpg',str(path)],
+            ['/usr/bin/sips','-Z',str({480:854,720:1280,1080:1920}[height]),'-s','formatOptions',str(quality),str(path)]]
 
 class Media:
     def __init__(self,root,folder,token,api,opener,read,write,alive):
@@ -115,18 +126,20 @@ class Media:
         return True
     def work(self,uid,live,seconds):
         mid=None;last=None;failures=0
+        native_photo=os.environ.get('ASO2_NATIVE_PHOTO','');native_record=os.environ.get('ASO2_NATIVE_RECORD','')
         try:
             with tempfile.TemporaryDirectory(prefix='aso2-media-',dir=self.folder) as td:
                 path=pathlib.Path(td)/('screen.jpg' if live else 'screen.mov' if seconds else 'screen.png')
                 if not live:
-                    args=['/usr/sbin/screencapture','-x']+(['-v','-V',str(seconds)] if seconds else ['-m','-t','png'])+[str(path)]
-                    self.capture(uid,args,path,seconds+20);self.upload(uid,path,seconds);return
+                    for args in capture_plan(path,seconds=seconds,native_photo=native_photo,native_record=native_record):
+                        self.capture(uid,args,path,seconds+30)
+                    self.upload(uid,path,seconds);return
                 while self.authorized(uid) and not self.cancel.is_set() and time.monotonic()<self.deadline:
                     started=time.monotonic()
                     try:
                         path.unlink(missing_ok=True)
-                        self.capture(uid,['/usr/sbin/screencapture','-x','-m','-t','jpg',str(path)],path,10)
-                        self.capture(uid,['/usr/bin/sips','-Z',str({480:854,720:1280,1080:1920}[self.height]),'-s','formatOptions',str(self.quality),str(path)],path,10)
+                        for args in capture_plan(path,live=True,height=self.height,quality=self.quality,native_photo=native_photo):
+                            self.capture(uid,args,path,15)
                         data=path.read_bytes()
                         if not 0<len(data)<9*1024*1024:raise RuntimeError('Ảnh quá lớn hoặc trống.')
                         digest=(hashlib.sha256(data).digest(),self.interval,self.height,self.quality,self.details,self.minutes,self.deadline)
@@ -150,6 +163,10 @@ class Media:
                     with contextlib.suppress(Exception):self.api('editMessageCaption',{'chat_id':uid,'message_id':mid,'caption':'ASO2 · Live ảnh đã kết thúc.','reply_markup':{'inline_keyboard':[]}})
                 self.reply(uid,'Live ảnh đã dừng.')
 def selftest():
+    assert capture_plan('/tmp/screen.jpg',live=True,height=720,quality=65,native_photo='/app/ASO2')==[['/app/ASO2','--native-photo','/tmp/screen.jpg','1280','65']]
+    assert capture_plan('/tmp/screen.mov',seconds=15,native_record='/app/ASO2')==[['/app/ASO2','--native-record','/tmp/screen.mov','15']]
+    assert len(capture_plan('/tmp/screen.jpg',live=True))==2
+    print('ASO2_NATIVE_CAPTURE_ROUTING_PASS',flush=True)
     assert {'s','r60','liveoff','liveq85'}<=MEDIA_COMMANDS
     assert 'exec' not in MEDIA_COMMANDS
     with tempfile.TemporaryDirectory() as td:
