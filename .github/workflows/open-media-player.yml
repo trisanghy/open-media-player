@@ -264,6 +264,8 @@ jobs:
           exit 1
   windows-preview:
     name: Windows x64 build and playback smoke
+    needs: [preview]
+    if: ${{ always() && !cancelled() }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -443,6 +445,8 @@ jobs:
             ${{ runner.temp }}/windows-stdout.log
           if-no-files-found: warn
   localization-gate:
+    needs: [preview]
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
