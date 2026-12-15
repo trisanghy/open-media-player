@@ -1029,12 +1029,12 @@ def selftest():
     assert menu_route('settingsmenu','autocaptureoff',d)==('swift','/autocaptureoff')
     q={'callback_query':{'from':{'id':8},'message':{'chat':{'type':'private','id':8}},'id':'q','data':'a2auto:3600'}}
     assert auto_inline_callback(q,8)=='/autocapturedelay 3600' and auto_inline_callback(q,9) is None
-    cfg={'callback_query':{'from':{'id':8},'message':{'chat':{'type':'private','id':8},'message_id':42},'id':'q','data':'a2cfg:height:1080'}}
-    assert settings_inline_callback(cfg,8)==('/asoconfig height:1080',42) and settings_inline_callback(cfg,9) is None
+    settings_cb={'callback_query':{'from':{'id':8},'message':{'chat':{'type':'private','id':8},'message_id':42},'id':'q','data':'a2cfg:height:1080'}}
+    assert settings_inline_callback(settings_cb,8)==('/asoconfig height:1080',42) and settings_inline_callback(settings_cb,9) is None
     for invalid in ('a2cfg:height:9999','a2cfg:media:on','a2cfg:files:on','a2cfg:apps:on','a2cfg:encoder:bad'):
-        cfg['callback_query']['data']=invalid;assert settings_inline_callback(cfg,8) is None
-    cfg['callback_query']['data']='a2cfg:ai:off';cfg['callback_query']['message']['chat']['type']='group'
-    assert settings_inline_callback(cfg,8) is None
+        settings_cb['callback_query']['data']=invalid;assert settings_inline_callback(settings_cb,8) is None
+    settings_cb['callback_query']['data']='a2cfg:ai:off';settings_cb['callback_query']['message']['chat']['type']='group'
+    assert settings_inline_callback(settings_cb,8) is None
     q['callback_query']['data']='a2auto:0';assert auto_inline_callback(q,8) is None
     assert menu_route('main','updateaso',d)==('swift','/updateaso')
     cb['callback_query']['data']='a2:main:updateaso'
