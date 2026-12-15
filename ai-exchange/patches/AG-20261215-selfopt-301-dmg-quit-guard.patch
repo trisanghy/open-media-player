@@ -1,0 +1,20 @@
+diff --git a/open-media-player/update-dmg-mac.sh b/open-media-player/update-dmg-mac.sh
+index d272444..dea8c55 100755
+--- a/open-media-player/update-dmg-mac.sh
++++ b/open-media-player/update-dmg-mac.sh
+@@ -140,7 +140,14 @@ function run(argv) {
+     for(var i=0;i<Number(apps.count);i++){
+       var app=apps.objectAtIndex(i);
+       if(app.terminated)continue;
+-      var path=ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path);
++      var url=app.bundleURL;
++      if(!url){
++        if(app.processIdentifier>0)throw Error('Running OMP process '+app.processIdentifier+' has no bundle URL.');
++        continue;
++      }
++      var resolved=url.URLByResolvingSymlinksInPath;
++      var path=resolved ? ObjC.unwrap(resolved.path):'';
++      if(!path)throw Error('Another OMP installation has an unreadable bundle URL.');
+       if(path!==target)throw Error('Another OMP installation is running: '+path);
+       found.push(app);
+     }
