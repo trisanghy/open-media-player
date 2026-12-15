@@ -10,7 +10,7 @@ from PIL import ImageGrab
 import keyring
 from ai_chat import AIChat, AlbumRouter, attachment_prompt, chat_caption, plain_text, configuration
 
-VERSION = "1.0.29-win.2"
+VERSION = "1.0.29-win.3"
 MAC_CHECKPOINT = "4b3a4fcf96c7590c6b615325bf589ade56f62a58"
 BASE = pathlib.Path(os.environ.get("LOCALAPPDATA", pathlib.Path.home())) / "ASO2-Windows"
 MAX_FILE = 20 * 1024 * 1024
@@ -107,7 +107,9 @@ def private_sender(m):
     return u if type(u) is int and c.get("type")=="private" and c.get("id")==u and not f.get("is_bot") and type(t) in (int,float) and abs(time.time()-t)<=120 else None
 
 def load():
-    try: return json.loads((BASE/"settings.json").read_text(encoding="utf-8"))
+    try:
+        data=json.loads((BASE/"settings.json").read_text(encoding="utf-8"))
+        return data if isinstance(data,dict) else {}
     except (OSError, ValueError): return {}
 
 def save(d):
@@ -323,7 +325,7 @@ class Bot:
         self.code=f"{secrets.randbelow(1000000):06d}"; self.expires=time.monotonic()+300; self.attempts=0
         return self.code
     def permitted(self,uid):
-        return not self.stop.is_set() and self.enabled and self.owner==uid
+        return type(uid) is int and not self.stop.is_set() and self.enabled and self.owner==uid
     def photo(self,uid):
         if not self.permitted(uid) or not self.capture: return
         import io
@@ -352,14 +354,19 @@ class Bot:
         name=doc.get("file_name")
         size=doc.get("file_size")
         if not valid_name(name) or (size is not None and (type(size) is not int or not 0<size<=MAX_FILE)): raise ValueError("Tệp không hợp lệ")
-        meta=self.api("getFile",{"file_id":doc["file_id"]})
+        fid=doc.get("file_id")
+        if not isinstance(fid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}",fid):raise ValueError("File ID không hợp lệ")
+        meta=self.api("getFile",{"file_id":fid})
+        actual=meta.get("file_size",size)
+        if actual is not None and (type(actual) is not int or not 0<actual<=MAX_FILE or (size is not None and size!=actual)):raise ValueError("Dung lượng không hợp lệ")
         path=meta.get("file_path","")
         if not re.fullmatch(r"[A-Za-z0-9_./-]+",path) or any(p in ("",".","..") for p in path.split("/")): raise ValueError("Đường dẫn Telegram không hợp lệ")
         dest=pathlib.Path.home()/"Downloads"
         if not dest.is_dir() or dest.is_symlink() or getattr(dest.stat(),"st_file_attributes",0)&0x400: raise ValueError("Thư mục không hợp lệ")
         with self.net.open("https://api.telegram.org/file/bot"+self.token+"/"+path,timeout=30) as response:
             data=response.read(MAX_FILE+1)
-        if not 0<len(data)<=MAX_FILE or not self.permitted(uid) or not self.incoming: raise ValueError("Tệp quá lớn hoặc đã tắt quyền")
+        if not 0<len(data)<=MAX_FILE or (actual is not None and len(data)!=actual) or not self.permitted(uid) or not self.incoming: raise ValueError("Tệp thiếu dữ liệu, quá lớn hoặc đã tắt quyền")
+        if not safe_entry(dest):raise ValueError("Thư mục nhận không còn khả dụng")
         stem,suffix=pathlib.Path(name).stem,pathlib.Path(name).suffix
         for i in range(1000):
             target=dest/(name if i==0 else f"{stem} ({i}){suffix}")
@@ -374,13 +381,17 @@ class Bot:
         text=m.get("text","")
         if not isinstance(text,str): return
         cmd,*args=text.strip().split(maxsplit=1) if text.strip() else [""]
-        cmd,target,*_=cmd.partition("@")
-        if target and cmd and text.split()[0].split("@")[-1].lower()!=self.name.lower(): return
+        if cmd.startswith("/"):
+            cmd,separator,target=cmd.partition("@")
+            if separator and target.lower()!=self.name.lower():return
         cmd=cmd.lower()
         if cmd=="/pair" and self.code and time.monotonic()<self.expires and self.attempts<5:
             self.attempts+=1
-            if args and secrets.compare_digest(args[0],self.code):
-                self.owner=uid; self.code=None; self.events.put(("pair",uid)); self.reply(uid,"Đã ghép đôi ASO2 Windows."); return
+            if args and re.fullmatch(r"[0-9]{6}",args[0]) and secrets.compare_digest(args[0],self.code):
+                if self.owner!=uid:
+                    self.enabled=False;self.capture=False;self.incoming=False;self.file_allowed=False;self.apps_allowed=False
+                    self.drive_allowed={};self.actions.clear();self.albums=AlbumRouter();self.live_stop.set()
+                self.owner=uid;self.code=None;self.events.put(("pair",uid));self.reply(uid,"Đã ghép đôi ASO2 Windows. Bật quyền điều khiển trên máy.");return
         if not self.permitted(uid):return
         doc=media_document(m)
         if doc is not None:
@@ -404,11 +415,11 @@ class Bot:
         if cmd=="/awakestatus":
             d=self.awake_until
             self.reply(uid,"Giữ sáng: "+("tắt" if d is None else "liên tục" if d==float("inf") else str(max(0,int(d-time.monotonic())))+" giây"));return
-        if cmd=="/awakeoff":self.events.put(("awake",None));return
+        if cmd=="/awakeoff":self.events.put(("awake",(self,uid,None)));return
         if cmd.startswith("/awake"):
             n=timed_command(cmd,args,"/awake")
             if n is None:self.reply(uid,"Thời lượng hợp lệ 1–1440 phút.")
-            else:self.events.put(("awake",n))
+            else:self.events.put(("awake",(self,uid,n)))
             return
         if cmd=="/s":
             if self.capture:self.photo(uid)
@@ -592,20 +603,28 @@ class App:
     def keep_awake(self,minutes):
         flags=0x80000000|(2 if minutes is not None else 0)
         if not ctypes.windll.kernel32.SetThreadExecutionState(flags):
-            messagebox.showerror("ASO2","Windows không chấp nhận yêu cầu giữ sáng."); return
+            messagebox.showerror("ASO2","Windows không chấp nhận yêu cầu giữ sáng."); return False
         self.awake_until=None if minutes is None else time.monotonic()+minutes*60 if minutes else float("inf")
         if self.bot:self.bot.awake_until=self.awake_until
         self.status.set("Đã tắt giữ sáng" if minutes is None else "Đang giữ màn hình sáng")
+        return True
     def tick(self):
         while True:
             try:k,v=self.events.get_nowait()
             except queue.Empty:break
             if k=="status" and self.bot:self.status.set(v)
             elif k=="live":self.live_state.set(v)
-            elif k=="awake" and self.bot and self.bot.enabled:
-                self.keep_awake(v)
-                threading.Thread(target=self.bot.reply,args=(self.bot.owner,"Đã áp dụng tùy chọn giữ sáng."),daemon=True).start()
-            elif k=="pair" and self.bot and self.bot.owner==v:self.status.set("Đã ghép đôi chủ sở hữu · bật quyền tại Trang chủ")
+            elif k=="awake":
+                bot,uid,minutes=v
+                if self.bot is bot and bot.permitted(uid):
+                    ok=self.keep_awake(minutes)
+                    if bot.permitted(uid):
+                        threading.Thread(target=bot.reply,args=(uid,"Đã áp dụng tùy chọn giữ sáng." if ok else "Windows từ chối tùy chọn giữ sáng."),daemon=True).start()
+            elif k=="pair" and self.bot and self.bot.owner==v:
+                if not self.bot.enabled:
+                    for var in (self.remote,self.capture,self.receive,self.file_allowed,self.apps_allowed):var.set(False)
+                    self.selected_drives={};self.drive_status.set("Chưa chọn ổ chia sẻ");self.sync()
+                self.status.set("Đã ghép đôi chủ sở hữu · bật quyền tại Trang chủ")
         if self.awake_until is not None and time.monotonic()>=self.awake_until:self.keep_awake(None)
         self.root.after(200,self.tick)
     def close(self):
@@ -652,10 +671,60 @@ def selftest():
     assert attachment_prompt(chat_caption("/c"))==attachment_prompt(chat_caption("/chat"))
     from ai_chat import selftest as ai_selftest
     ai_selftest()
+    from unittest.mock import patch
+    import io
+    bot.enabled=True;bot.owner=1;bot.name="testbot";bot.code=None;bot.events=queue.Queue()
+    requests=[]
+    class MockAI:
+        def submit(self,*args):requests.append(args)
+    bot.ai=MockAI()
+    def msg(value,uid=1):return {"chat":{"type":"private","id":uid},"from":{"id":uid},"date":time.time(),"text":value}
+    bot.dispatch(msg("hello@example.org giải thích email"))
+    assert requests[-1]==(1,"hello@example.org giải thích email")
+    bot.dispatch(msg("/chat@testbot xin chào"))
+    assert requests[-1]==(1,"xin chào")
+    bot.dispatch(msg("/chat@other không gửi"))
+    assert len(requests)==2
+    bot.dispatch(msg("/awake30"))
+    assert bot.events.get_nowait()==("awake",(bot,1,30))
+    bot.code="123456";bot.expires=time.monotonic()+60;bot.attempts=0
+    bot.actions={};bot.live_stop=threading.Event();bot.capture=True;bot.incoming=True;bot.file_allowed=True;bot.apps_allowed=True;bot.drive_allowed={"D:":123}
+    bot.dispatch(msg("/pair không-phải-số",2))
+    assert bot.owner==1
+    bot.dispatch(msg("/pair 123456",2))
+    assert bot.owner==2 and not bot.enabled and not bot.capture and not bot.incoming and not bot.drive_allowed
+    assert not bot.permitted(1) and not bot.permitted(2) and not bot.permitted(None)
+    bot.owner=1;bot.enabled=True;bot.incoming=True;bot.token="fake";bot.api=lambda *a:{"file_path":"docs/a.txt","file_size":3}
+    class MockNet:
+        def __init__(self,raw):self.raw=raw
+        def open(self,*args,**kwargs):return io.BytesIO(self.raw)
+    with tempfile.TemporaryDirectory() as temp:
+        home=pathlib.Path(temp);dest=home/"Downloads";dest.mkdir()
+        doc={"file_name":"a.txt","file_id":"fake","file_size":3}
+        with patch.object(pathlib.Path,"home",return_value=home):
+            bot.net=MockNet(b"ab")
+            try:bot.receive_doc(1,doc)
+            except ValueError:pass
+            else:raise AssertionError("truncated file accepted")
+            assert not list(dest.iterdir())
+            bot.net=MockNet(b"abc")
+            assert bot.receive_doc(1,doc)
+            assert bot.receive_doc(1,doc)
+            assert (dest/"a.txt").read_bytes()==b"abc" and (dest/"a (1).txt").read_bytes()==b"abc"
+    print("ASO2_WINDOWS_REGRESSION_PASS")
     print("ASO2_WINDOWS_SELFTEST_PASS")
 
 if __name__=="__main__":
-    if "--selftest" in sys.argv: selftest()
+    if "--selftest" in sys.argv:selftest()
+    elif "--gui-smoke" in sys.argv:
+        if os.name!="nt":raise SystemExit("Windows only")
+        root=tk.Tk();ui=App(root)
+        for page in ("Trang chủ","Live","File","Ứng dụng","Cài đặt"):
+            ui.show(page);root.update_idletasks();root.update()
+        ui.choose_drives();root.update()
+        ui.configure_ai();root.update()
+        ui.close()
+        print("ASO2_WINDOWS_GUI_SMOKE_PASS")
     else:
         if os.name!="nt":raise SystemExit("Windows only")
         app=tk.Tk(); App(app); app.mainloop()
