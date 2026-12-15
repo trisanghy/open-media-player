@@ -1618,6 +1618,166 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Transport resolves the current data-only Telegram launcher layout.
         botAPI("sendMessage",params:["chat_id":uid,"text":prefix,"_aso2_menu":true]) { _ in }
     }
+    private static func settingsModelID(_ id:String)->String {
+        String(SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined().prefix(20))
+    }
+    private func telegramSettings(_ uid:Int64, action:String="home", messageID:Int?=nil) {
+        var page="home",notice=""
+        let parts=action.split(separator:":").map(String.init)
+        func yn(_ v:Bool)->String {v ? "Bật" : "Tắt"}
+        func change(_ key:String,_ value:Any)->Bool {
+            var next=config;next[key]=value
+            do {try write(next,"settings.json");config=next;return true}
+            catch {notice="Không lưu được cài đặt.";return false}
+        }
+        func select(_ popup:NSPopUpButton,_ value:String) {
+            if let i=popup.itemArray.first(where:{($0.representedObject as? String)==value}) {popup.select(i)}
+        }
+        if ["home","general","rtmp","ai","permissions","awake"].contains(action) {page=action}
+        else if parts.count==2 {
+            let k=parts[0],v=parts[1],on=v=="on"
+            switch k {
+            case "login":
+                page="general"
+                if ["on","off"].contains(v) {
+                    login.state=on ? .on:.off;changeLogin();notice=status.stringValue
+                }
+            case "hidden":
+                page="general"
+                if ["on","off"].contains(v),change("hidden",on) {hidden.state=on ? .on:.off;notice="Đã lưu."}
+            case "quiet":
+                page="general"
+                if ["on","off"].contains(v),change("quiet",on) {notice="Đã lưu."}
+            case "menubar":
+                page="general"
+                if ["on","off"].contains(v) {
+                    menuBarVisible.state=on ? .on:.off;changeMenuBarVisibility();notice=status.stringValue
+                }
+            case "downloads":
+                page="permissions"
+                if ["on","off"].contains(v) {
+                    var d=read(root.appendingPathComponent("file-share.json"));d["receive_downloads"]=on
+                    do {try write(d,"file-share.json");refreshFileSharing();notice="Đã lưu."}
+                    catch {notice="Không lưu được quyền nhận file."}
+                }
+            case "media":
+                page="permissions"
+                if v=="off" {mediaConsent.state = .off;changeMediaConsent();notice=mediaStatus.stringValue}
+            case "files":
+                page="permissions"
+                if v=="off" {disableFileSharing();notice=fileStatus.stringValue}
+            case "apps":
+                page="permissions"
+                if v=="off" {disableRemoteApps();notice=appsStatus.stringValue}
+            case "autocapture":
+                if v=="status" {autoTelegramPanel(uid,messageID:messageID);return}
+                page="permissions"
+                if v=="off" {disableAutoCapture();notice=autoScreenshotStatus.stringValue}
+            case "height","fps","duration","encoder":
+                page="rtmp"
+                let allowed:[String:[String]]=["height":["480","720","1080"],"fps":["15","30","60"],"duration":["0","60","120","300","600","900","1800","3600","14400","86400"],"encoder":["sw","hw"]]
+                if allowed[k]?.contains(v)==true {
+                    let value:Any
+                    if k=="encoder" {value=v} else {value=Int(v) ?? 0}
+                    if change(k,value) {
+                        let popup=k=="height" ? resolution : (k=="fps" ? rate : (k=="duration" ? duration:encoder))
+                        select(popup,v);notice="Đã lưu cho lần Live tiếp theo; không tự bật hoặc khởi động lại Live."
+                    }
+                }
+            case "awake":
+                page="awake"
+                if v=="off" {notice=releaseAwake() ? awakeSummary():"Không tắt được giữ sáng."}
+                else if v=="always" {notice=setAwake(nil)}
+                else if let n=Int(v),[15,30,60,120].contains(n) {notice=setAwake(n)}
+            case "ai":
+                page="ai"
+                if v=="refresh" {refreshAIModels();notice="Đang tải danh sách model. Bấm Làm mới sau khi tải xong."}
+                else if v=="off" {
+                    var d=read(root.appendingPathComponent("ai-chat.json"));d["provider"]="off"
+                    do {try write(d,"ai-chat.json");select(aiProvider,"off");aiStatus.stringValue="Đã tắt AI.";notice="Đã tắt AI, giữ nguyên phiên đăng nhập."}
+                    catch {notice="Không lưu được AI."}
+                }
+            case "modelsopenai","modelsgemini":
+                page=action
+            case "modelopenai","modelgemini":
+                page="ai"
+                let provider=k=="modelopenai" ? "openai":"gemini"
+                let matches=(catalogIDs[provider] ?? []).filter{Self.settingsModelID($0)==v}
+                if matches.count==1,let model=matches.first {
+                    var d=read(root.appendingPathComponent("ai-chat.json"))
+                    let chosen=provider=="openai" ? "chatgpt":"gemini_cli"
+                    d["provider"]=chosen;d[provider=="openai" ? "openai_model":"gemini_model"]=model
+                    do {try write(d,"ai-chat.json");select(aiProvider,chosen);select(provider=="openai" ? openAIModel:geminiModel,model);aiStatus.stringValue="Đã lưu AI theo tài khoản.";notice="Đã chọn "+model}
+                    catch {notice="Không lưu được AI."}
+                } else {notice="Model không còn trong danh sách đã xác thực. Tải lại danh sách."}
+            default:notice="Tùy chọn không hợp lệ."
+            }
+        }
+        var rows=[[[String:String]]]()
+        func button(_ title:String,_ cmd:String,_ selected:Bool=false)->[String:String] {
+            ["text":(selected ? "✓ ":"")+title,"callback_data":"a2cfg:"+cmd]
+        }
+        func toggle(_ title:String,_ key:String,_ value:Bool) {
+            rows.append([button(title+": Bật",key+":on",value),button("Tắt",key+":off",!value)])
+        }
+        var text="ASO2 · Cài đặt"
+        switch page {
+        case "general":
+            text += "\nMở cùng hệ thống: "+yn(login.state == .on)+"\nMở ẩn: "+yn(hidden.state == .on)+"\nThông báo RTMP: "+yn(config["quiet"] as? Bool != true)+"\nIcon menu: "+yn(Self.menuBarPreference(config))
+            toggle("Khởi động","login",login.state == .on)
+            toggle("Mở ẩn","hidden",hidden.state == .on)
+            toggle("Icon menu","menubar",Self.menuBarPreference(config))
+            toggle("Im lặng RTMP","quiet",config["quiet"] as? Bool == true)
+        case "rtmp":
+            let h=config["height"] as? Int ?? 720,f=config["fps"] as? Int ?? 15,d=config["duration"] as? Int ?? 0,e=config["encoder"] as? String ?? "sw"
+            text += " · RTMP\n\(h)p · \(f) FPS · "+(e=="hw" ? "GPU":"CPU")+"\nThời lượng: "+(d==0 ? "Không giới hạn":"\(d/60) phút")+"\nChỉ lưu cấu hình; không tự phát. Server, khóa phát và link riêng cấu hình trên Mac."
+            rows.append([480,720,1080].map{button("\($0)p","height:\($0)",h==$0)})
+            rows.append([15,30,60].map{button("\($0) FPS","fps:\($0)",f==$0)})
+            rows.append([button("CPU","encoder:sw",e=="sw"),button("GPU","encoder:hw",e=="hw")])
+            let times=[0,60,120,300,600,900,1800,3600,14400,86400]
+            for i in stride(from:0,to:times.count,by:3) {rows.append(times[i..<min(i+3,times.count)].map{button($0==0 ? "∞":"\($0/60)p","duration:\($0)",d==$0)})}
+        case "permissions":
+            let files=read(root.appendingPathComponent("file-share.json")),a=autoConfig()
+            text += " · Quyền và file\nNhận Downloads: "+yn(files["receive_downloads"] as? Bool == true)+"\nChia sẻ thư mục: "+yn(files["enabled"] as? Bool == true)+"\nẢnh/video: "+yn(mediaConsent.state == .on)+"\nẢnh tự động: "+yn(autoEnabled(a))+"\n"+appsStatus.stringValue+"\n"+screenPermission.stringValue+"\nBật lại quyền chia sẻ, mở app từ xa, ảnh tự động và quyền hệ thống tại Mac."
+            toggle("Nhận file","downloads",files["receive_downloads"] as? Bool == true)
+            rows.append([button("Tắt chia sẻ file","files:off"),button("Tắt mở app","apps:off")])
+            rows.append([button("Tắt ảnh/video","media:off"),button("Ảnh tự động","autocapture:status")])
+        case "awake":
+            text += "\n"+awakeSummary()
+            rows.append([15,30,60].map{button("\($0)p","awake:\($0)")})
+            rows.append([button("120p","awake:120"),button("Luôn bật","awake:always"),button("Tắt","awake:off")])
+        case "ai":
+            let d=read(root.appendingPathComponent("ai-chat.json")),provider=d["provider"] as? String ?? "off"
+            text += " · AI\nĐang dùng: "+(provider=="chatgpt" ? "ChatGPT":(provider=="gemini_cli" ? "Gemini":"Tắt"))+"\nModel: "+(provider=="chatgpt" ? d["openai_model"] as? String ?? "—":(provider=="gemini_cli" ? d["gemini_model"] as? String ?? "—":"—"))+"\nĐăng nhập và cấp quyền tài khoản trên Mac."
+            rows.append([button("ChatGPT","modelsopenai:0",provider=="chatgpt"),button("Gemini","modelsgemini:0",provider=="gemini_cli"),button("Tắt","ai:off",provider=="off")])
+            rows.append([button("Tải danh sách model","ai:refresh")])
+        default:
+            if parts.count==2,["modelsopenai","modelsgemini"].contains(parts[0]),let n=Int(parts[1]) {
+                let provider=parts[0]=="modelsopenai" ? "openai":"gemini"
+                let ids=(catalogIDs[provider] ?? []).sorted(),last=max(0,(ids.count-1)/8),idx=max(0,min(last,n))
+                text += " · "+(provider=="openai" ? "ChatGPT":"Gemini")+"\n\(ids.count) model · trang \(idx+1)/\(last+1)"
+                if ids.isEmpty {text += "\nChưa tải model đã xác thực. Đăng nhập trên Mac hoặc tải danh sách ở mục AI."}
+                for model in ids.dropFirst(idx*8).prefix(8) {rows.append([button(model,(provider=="openai" ? "modelopenai:":"modelgemini:")+Self.settingsModelID(model))])}
+                var nav=[[String:String]]()
+                if idx>0 {nav.append(button("←",parts[0]+":\(idx-1)"))}
+                if idx<last {nav.append(button("→",parts[0]+":\(idx+1)"))}
+                if !nav.isEmpty {rows.append(nav)}
+                rows.append([button("← AI","ai")])
+            } else {
+                text += "\nChọn nhóm để xem trạng thái và thay đổi cài đặt trực tiếp."
+                rows.append([button("Khởi động & giao diện","general"),button("RTMP","rtmp")])
+                rows.append([button("AI & model","ai"),button("Quyền & file","permissions")])
+                rows.append([button("Giữ sáng","awake"),button("Ảnh tự động","autocapture:status")])
+                text += "\nCấu hình bot, đăng nhập, khóa phát và cấp quyền bảo mật thực hiện trên Mac."
+                page="home"
+            }
+        }
+        if !notice.isEmpty {text += "\n\n"+notice}
+        if page != "home" {rows.append([button("← Cài đặt","home"),button("↻ Làm mới",page)])}
+        var params:[String:Any]=["chat_id":uid,"text":text,"reply_markup":["inline_keyboard":rows]]
+        if let mid=messageID,mid>0 {params["_aso2_edit_message"]=mid}
+        botAPI("sendMessage",params:params){_ in}
+    }
     private func receive(_ u: [String:Any]) {
         guard remote.state == .on, let m = u["message"] as? [String:Any], let chat = m["chat"] as? [String:Any], let sender = m["from"] as? [String:Any], chat["type"] as? String == "private", sender["is_bot"] as? Bool != true, let uid = (sender["id"] as? NSNumber)?.int64Value, (chat["id"] as? NSNumber)?.int64Value == uid, let text = m["text"] as? String, let date = m["date"] as? NSNumber, abs(Date().timeIntervalSince1970-date.doubleValue) < 120 else { return }
         func reply(_ s:String) { botAPI("sendMessage",params:["chat_id":uid,"text":s]) { _ in } }
@@ -1689,8 +1849,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             } catch {autoTelegramPanel(uid,messageID:autoMessageID,notice:"Không lưu được thời gian.")}
             return
         }
-        if text == "/settings" {
-            reply("ASO2 · Cài đặt\nMở cùng hệ thống: "+(login.state == .on ? "Bật" : "Tắt")+"\nMở ẩn: "+(hidden.state == .on ? "Bật" : "Tắt")+"\nChia sẻ ảnh/video: "+(mediaConsent.state == .on ? "Bật" : "Tắt")+"\nHiện trên thanh menu Mac: "+(Self.menuBarPreference(config) ? "Bật" : "Tắt")); return
+        let settingsMessageID=(u["_aso2_settings_message_id"] as? NSNumber)?.intValue
+        if text == "/settings" {telegramSettings(uid,messageID:settingsMessageID);return}
+        if text.hasPrefix("/asoconfig ") {
+            telegramSettings(uid,action:String(text.dropFirst("/asoconfig ".count)),messageID:settingsMessageID);return
         }
         if ["/loginon","/loginoff"].contains(text) {
             login.state = text == "/loginon" ? .on : .off; changeLogin()
@@ -1724,7 +1886,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             /start · bắt đầu
             /status · trạng thái
             /version · phiên bản
-            /settings · xem cài đặt
+            /settings · bảng cài đặt tương tác
             /update · cập nhật ASO2
             /launcher · cập nhật riêng menu Telegram
             /help · hướng dẫn

@@ -485,6 +485,17 @@ def menu_route(group,action,launcher):
     return 'unsupported',action
 UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
 UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
+def settings_inline_callback(u,owner):
+    q=u.get('callback_query',{})
+    if not isinstance(q,dict):return None
+    sender=q.get('from',{});m=q.get('message',{});chat=m.get('chat',{})
+    if type(owner) is not int or sender.get('id')!=owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=owner:return None
+    data=q.get('data','');mid=m.get('message_id')
+    if not isinstance(data,str) or not isinstance(q.get('id'),str) or type(mid) is not int or mid<=0:return None
+    if not data.startswith('a2cfg:'):return None
+    action=data[6:]
+    if not re.fullmatch(r'(?:home|general|rtmp|ai|permissions|awake|(?:login|hidden|quiet|menubar|downloads):(?:on|off)|(?:media|files|apps):off|autocapture:(?:status|off)|height:(?:480|720|1080)|fps:(?:15|30|60)|duration:(?:0|60|120|300|600|900|1800|3600|14400|86400)|encoder:(?:sw|hw)|awake:(?:off|always|15|30|60|120)|ai:(?:off|refresh)|models(?:openai|gemini):[0-9]{1,5}|model(?:openai|gemini):[0-9a-f]{20})',action):return None
+    return '/asoconfig '+action,mid
 def auto_inline_callback(u,owner):
     q=u.get('callback_query',{})
     if not isinstance(q,dict):return None
@@ -775,6 +786,21 @@ def run(root,folder):
                             if not (update_seen or (folder/'update-pending').exists() or update_worker_running(root)):
                                 files.callback(u,owner)
                             continue
+                        if isinstance(data,str) and data.startswith('a2cfg:'):
+                            settings=read(root/'settings.json')
+                            choice=settings_inline_callback(u,settings.get('owner'))
+                            if choice and settings.get('remote') is True and settings.get('token')==token:
+                                busy=update_seen or (folder/'update-pending').exists() or update_worker_running(root)
+                                full=len(list((folder/'in').glob('*.json')))>=128
+                                with contextlib.suppress(BotError):
+                                    api('answerCallbackQuery',{'callback_query_id':u['callback_query']['id'],'text':'Đang cập nhật.' if busy else ('Hàng đợi đầy.' if full else 'Đã nhận yêu cầu.')})
+                                if not busy and not full:
+                                    command,mid=choice;uid=settings['owner']
+                                    event=normalize({'update_id':u['update_id'],'message':{'chat':{'type':'private','id':uid},'from':{'id':uid},'date':int(time.time()),'text':command}},name)
+                                    if event:
+                                        event['_aso2_settings_message_id']=mid
+                                        write(folder/'in'/('%020d.json'%u['update_id']),event)
+                            continue
                         if isinstance(data,str) and data.startswith('a2auto:'):
                             settings=read(root/'settings.json')
                             command=auto_inline_callback(u,settings.get('owner'))
@@ -826,6 +852,8 @@ def run(root,folder):
                         try:api('answerCallbackQuery',{'callback_query_id':qid})
                         except BotError:pass
                         route,value=menu_route(group,action,launcher)
+                        if route=='group' and value=='settingsmenu':
+                            route,value='swift','/settings'
                         if (update_seen or (folder/'update-pending').exists() or update_worker_running(root)) and value not in UPDATE_ALLOWED and route!='group':
                             api('sendMessage',{'chat_id':owner,'text':'Đang ưu tiên cập nhật ASO2. Lệnh này không được chạy.'})
                             continue
@@ -840,6 +868,12 @@ def run(root,folder):
                             continue
                         text=value
                         u={'update_id':u['update_id'],'message':{'chat':{'type':'private','id':owner},'from':{'id':owner},'date':int(time.time()),'text':text}}
+                        if text=='/settings':
+                            event=normalize(u,name)
+                            if event and len(list((folder/'in').glob('*.json')))<128:
+                                event['_aso2_settings_message_id']=mid
+                                write(folder/'in'/('%020d.json'%u['update_id']),event)
+                            continue
                     doc=document_message(u,owner,name)
                     if doc is not None:
                         message=u['message']
@@ -995,6 +1029,12 @@ def selftest():
     assert menu_route('settingsmenu','autocaptureoff',d)==('swift','/autocaptureoff')
     q={'callback_query':{'from':{'id':8},'message':{'chat':{'type':'private','id':8}},'id':'q','data':'a2auto:3600'}}
     assert auto_inline_callback(q,8)=='/autocapturedelay 3600' and auto_inline_callback(q,9) is None
+    cfg={'callback_query':{'from':{'id':8},'message':{'chat':{'type':'private','id':8},'message_id':42},'id':'q','data':'a2cfg:height:1080'}}
+    assert settings_inline_callback(cfg,8)==('/asoconfig height:1080',42) and settings_inline_callback(cfg,9) is None
+    for invalid in ('a2cfg:height:9999','a2cfg:media:on','a2cfg:files:on','a2cfg:apps:on','a2cfg:encoder:bad'):
+        cfg['callback_query']['data']=invalid;assert settings_inline_callback(cfg,8) is None
+    cfg['callback_query']['data']='a2cfg:ai:off';cfg['callback_query']['message']['chat']['type']='group'
+    assert settings_inline_callback(cfg,8) is None
     q['callback_query']['data']='a2auto:0';assert auto_inline_callback(q,8) is None
     assert menu_route('main','updateaso',d)==('swift','/updateaso')
     cb['callback_query']['data']='a2:main:updateaso'
