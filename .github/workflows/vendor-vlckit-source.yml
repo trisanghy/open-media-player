@@ -1,0 +1,69 @@
+name: Retain verified upstream VLCKit in source branches
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/vendor-vlckit-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: omp-vendor-vlckit
+  cancel-in-progress: false
+jobs:
+  hydrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Obtain the exact already-pinned upstream archive once
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=VLCKit-3.7.3-319ed2c0-79128878.tar.xz
+          sha=019afdae4e2e2d0f3ac325fac8f7ba0af25dca70b9d157df7d60db88e0be8e5d
+          mkdir -p "$RUNNER_TEMP/omp-vendor"
+          file="$RUNNER_TEMP/omp-vendor/$name"
+          if test -s "open-media-player/vendor/$name"; then
+            cp "open-media-player/vendor/$name" "$file"
+          else
+            curl --proto '=https' --proto-redir '=https' -fLsS --retry 3 --connect-timeout 15 --max-time 600 "https://download.videolan.org/pub/cocoapods/prod/$name" -o "$file"
+          fi
+          test "$(wc -c < "$file" | tr -d ' ')" = 88186488
+          printf '%s  %s\n' "$sha" "$name" > "$RUNNER_TEMP/omp-vendor/SHA256SUMS-VLCKit.txt"
+          (cd "$RUNNER_TEMP/omp-vendor" && sha256sum -c SHA256SUMS-VLCKit.txt)
+      - name: Put the same verified Git blob into each matching source branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=VLCKit-3.7.3-319ed2c0-79128878.tar.xz
+          sha=019afdae4e2e2d0f3ac325fac8f7ba0af25dca70b9d157df7d60db88e0be8e5d
+          blob="$(git hash-object -w "$RUNNER_TEMP/omp-vendor/$name")"
+          sum="$(git hash-object -w "$RUNNER_TEMP/omp-vendor/SHA256SUMS-VLCKit.txt")"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          fail=0
+          for branch in main experiment/open-media-player-lab experiment/open-media-player-self-optimize experiment/codex-omp-repair-20261212 experiment/omp-all-self-rebuild experiment/omp-codex-ag-combined-20261212 experiment/omp-local-agent; do
+            git fetch --depth=1 --no-tags origin "refs/heads/$branch"
+            parent="$(git rev-parse FETCH_HEAD)"
+            if ! git show "$parent:open-media-player/prepare-vlckit.sh" | grep -Fq "sha=$sha"; then
+              echo "Skipping $branch: different upstream archive pin"; continue
+            fi
+            if [[ "$(git rev-parse "$parent:open-media-player/vendor/$name" 2>/dev/null || true)" == "$blob" ]]; then
+              echo "Already vendored: $branch"; continue
+            fi
+            export GIT_INDEX_FILE="$RUNNER_TEMP/omp-vendor-index"
+            rm -f "$GIT_INDEX_FILE"
+            git read-tree "$parent"
+            git update-index --add --cacheinfo "100644,$blob,open-media-player/vendor/$name"
+            git update-index --add --cacheinfo "100644,$sum,open-media-player/vendor/SHA256SUMS-VLCKit.txt"
+            tree="$(git write-tree)"
+            commit="$(printf '%s\n' 'build: retain verified upstream VLCKit archive [skip ci]' | git commit-tree "$tree" -p "$parent")"
+            unset GIT_INDEX_FILE
+            if git push origin "$commit:refs/heads/$branch"; then
+              echo "Vendored: $branch $commit"
+            else
+              echo "Branch moved; retry manually rather than overwrite: $branch"
+              fail=1
+            fi
+          done
+          exit "$fail"
