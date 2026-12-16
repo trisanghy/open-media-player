@@ -7,6 +7,13 @@ repo="${GITHUB_REPOSITORY:?repository}"; source="${GITHUB_SHA:?source}"
 branch="updates/omp-$channel"; path=update-release.json
 work="$(mktemp -d)"; trap 'rm -rf -- "$work"' EXIT
 gh api "repos/$repo/releases/tags/$tag" > "$work/release.json"
+# Check the actual remote tag, not only the release's target_commitish metadata.
+tag_refs="$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")"
+tag_sha="$(printf '%s\n' "$tag_refs" | awk -v ref="refs/tags/$tag^{}" '$2 == ref {print $1}')"
+if [[ -z "$tag_sha" ]]; then
+  tag_sha="$(printf '%s\n' "$tag_refs" | awk -v ref="refs/tags/$tag" '$2 == ref {print $1}')"
+fi
+[[ "$tag_sha" == "$source" ]] || { echo "::error::Release tag does not resolve to exact tested source"; exit 1; }
 python3 - "$work/release.json" "$work/manifest.json" "$channel" "$source" <<'PY'
 import json,re,sys
 src,dst,channel,sha=sys.argv[1:]
@@ -28,7 +35,7 @@ for asset in json.load(open(sys.argv[1]))["assets"]:
     subprocess.run(["curl","--fail","--silent","--show-error","--location","--head","--retry","2","--max-time","30",asset["browser_download_url"]],check=True,stdout=subprocess.DEVNULL)
 PY
 # Optimistic compare-and-swap; retry if another authorized publisher advances the pointer.
-payload="$(base64 < "$work/manifest.json" | tr -d '\\r\\n')"
+payload="$(base64 < "$work/manifest.json" | tr -d '\r\n')"
 for attempt in 1 2 3; do
   gh api "repos/$repo/contents/$path?ref=$branch" > "$work/current.json"
   decision="$(python3 - "$work/current.json" "$work/manifest.json" <<'PY'
