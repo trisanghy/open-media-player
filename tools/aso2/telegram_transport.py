@@ -10,7 +10,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.7",
+    "version": "1.2.8",
     "commands": [
         {
             "command": "menu",
@@ -35,6 +35,18 @@ DEFAULT_LAUNCHER = {
         {
             "command": "apps",
             "description": "Mở ứng dụng Mac"
+        },
+        {
+            "command": "running",
+            "description": "Ứng dụng đang mở"
+        },
+        {
+            "command": "close",
+            "description": "Đóng ứng dụng"
+        },
+        {
+            "command": "system",
+            "description": "Thông tin hệ thống"
         },
         {
             "command": "awake",
@@ -111,6 +123,22 @@ DEFAULT_LAUNCHER = {
                 [
                     "Ứng dụng Mac",
                     "apps"
+                ]
+            ],
+            [
+                [
+                    "Ứng dụng đang mở",
+                    "running"
+                ],
+                [
+                    "Đóng ứng dụng",
+                    "close"
+                ]
+            ],
+            [
+                [
+                    "Thông tin hệ thống",
+                    "system"
                 ]
             ],
             [
@@ -475,7 +503,7 @@ def callback_action(u,owner,launcher):
     if action not in actions|{group,'main'} and not (group=='main' and action=='launcher'):return None
     return qid,mid,group,action
 # Single routing contract used by production callbacks and regression tests.
-SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet','apps','autocapturestatus','autocaptureoff'))
+SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet','apps','running','close','system','autocapturestatus','autocaptureoff'))
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
     if action=='launcher':return 'launcher','/launcher'
@@ -523,10 +551,12 @@ def app_callback(u,owner):
     if type(owner) is not int or sender.get('id')!=owner or sender.get('is_bot') or chat.get('type')!='private' or chat.get('id')!=owner:return None
     data=q.get('data','')
     if not isinstance(data,str) or not isinstance(q.get('id'),str):return None
-    match=re.fullmatch(r'a2app:(p|o):([0-9]{1,3}|[a-f0-9]{32})',data)
+    match=re.fullmatch(r'a2app:(p|o|r|c|q|x):([0-9]{1,3}|[a-f0-9]{32})',data)
     if not match:return None
     kind,value=match.groups()
     if kind=='p' and re.fullmatch(r'[0-9]{1,3}',value):return '/apps '+value
+    if kind in ('r','c') and re.fullmatch(r'[0-9]{1,3}',value):return ('/running ' if kind=='r' else '/close ')+value
+    if kind in ('q','x') and re.fullmatch(r'[a-f0-9]{32}',value):return ('/appcloseask ' if kind=='q' else '/appcloseconfirm ')+value
     if kind=='o' and re.fullmatch(r'[a-f0-9]{32}',value):return '/appopen '+value
     return None
 def update_priority(u,owner,launcher,name):
@@ -1000,7 +1030,7 @@ def selftest():
         assert send_lifecycle_notices(r,r,'test',d,ok) and not p.exists() and len(sent)==1
     print('ASO2_LIFECYCLE_NOTICE_RETRY_SCOPE_PASS',flush=True)
     assert launcher_menu(d,8)['reply_markup']['inline_keyboard'][0][0]['text']=='Cập nhật ASO2'
-    assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==67
+    assert len(d['groups'])==6 and sum(len(row) for rows in d['groups'].values() for row in rows)==70
     cb={'callback_query':{'id':'q','data':'a2:main:rtmpmenu','from':{'id':8},'message':{'message_id':1,'chat':{'type':'private','id':8}}}}
     assert callback_action(cb,8,d)==('q',1,'main','rtmpmenu') and callback_action(cb,9,d) is None
     for action in ('p480','p720','p1080','fps15','fps30','fps60','stop'):
@@ -1066,7 +1096,7 @@ def selftest():
     commands=command_payload(d)['commands']
     assert len(commands)==len({c['command'] for c in commands}) and len(commands)<=100
     assert all(re.fullmatch(r'[a-z0-9_]{1,32}',c['command']) and 1<=len(c['description'])<=256 for c in commands)
-    assert [c['command'] for c in commands]==['menu','live','s','rtmp','files','apps','awake','settings','status','version','update','launcher','start','help']
+    assert [c['command'] for c in commands]==['menu','live','s','rtmp','files','apps','running','close','system','awake','settings','status','version','update','launcher','start','help']
     assert not {'updateaso','updateaso2','liveoff','rtmpoff','hide','pair'} & {c['command'] for c in commands}
     reversed_launcher=dict(d,commands=list(reversed(d['commands'])))
     assert command_payload(reversed_launcher)==command_payload(d)
@@ -1084,6 +1114,13 @@ def selftest():
     cb['callback_query']['data']='a2app:o:'+('a'*32)
     assert app_callback(cb,8)=='/appopen '+('a'*32)
     cb['callback_query']['data']='a2app:o:/Applications/Other.app'
+    assert app_callback(cb,8) is None
+    for action in ('running','close','system'):
+        assert menu_route('main',action,d)==('swift','/'+action)
+    for kind,value,expected in [('r','2','/running 2'),('c','0','/close 0'),('q','a'*32,'/appcloseask '+'a'*32),('x','b'*32,'/appcloseconfirm '+'b'*32)]:
+        cb['callback_query']['data']='a2app:'+kind+':'+value
+        assert app_callback(cb,8)==expected and app_callback(cb,9) is None
+    cb['callback_query']['data']='a2app:x:123'
     assert app_callback(cb,8) is None
     print('ASO2_APP_CALLBACK_SCOPE_PASS',flush=True)
     assert ssl.create_default_context(cafile=certifi.where()).cert_store_stats()['x509_ca']>0

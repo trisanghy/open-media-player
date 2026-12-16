@@ -88,3 +88,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.47: actual 11-button delay grid on Mac and Telegram status panel. A separate locally saved remote-delay permission allows the paired owner to change future delays only while automatic capture is already authorized; it cannot enable capture. Delay change cancels any pending capture. OFF remains persistent. Add owner-scoped callback test.
 
 1.0.48: borderless-style native full-size content window, transparent title bar and hidden title; preserve native traffic lights, resizing, normal close/reopen behavior and screen-sharing indicators. Reserve header space and remove decorative card outlines. No permission changes.
+
+1.0.52: Launcher 1.2.8 adds /running, /close and /system. Running apps use paginated native listings; graceful close requires existing local app-sharing permission, paired owner and a short-lived single-use confirmation. ASO2 and critical desktop apps are protected. System summary reports OS, logical cores, physical RAM, disk free space, uptime and thermal state.

@@ -301,6 +301,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private let appsStatus = NSTextField(wrappingLabelWithString: "Mở app từ xa: chưa chọn ứng dụng")
     private var appActions: [String:(URL,String,Date)] = [:]
+    private var runningActions: [String:(NSRunningApplication,Date,Bool)] = [:]
     private let fileStatus = NSTextField(wrappingLabelWithString: "Chia sẻ file: tắt")
     private let mediaStatus = NSTextField(wrappingLabelWithString: "Chia sẻ ảnh/video: tắt")
     private var displayAssertion: IOPMAssertionID?
@@ -1051,11 +1052,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.informativeText="Chỉ chủ bot đã ghép đôi được mở các ứng dụng đã cài trong thư mục Applications chuẩn. Có thể tắt bất kỳ lúc nào."
         alert.addButton(withTitle:"Cho phép");alert.addButton(withTitle:"Hủy")
         guard alert.runModal() == .alertFirstButtonReturn else {return}
-        do {try write(["mode":"all"],"remote-apps.json");appActions.removeAll();refreshAppSharing()}
+        do {try write(["mode":"all"],"remote-apps.json");appActions.removeAll();runningActions.removeAll();refreshAppSharing()}
         catch {setStatus("Không lưu được quyền mở ứng dụng.")}
     }
     @objc private func disableRemoteApps() {
-        do {try write(["mode":"off","allowed":[String:String]()],"remote-apps.json");appActions.removeAll();refreshAppSharing()}
+        do {try write(["mode":"off","allowed":[String:String]()],"remote-apps.json");appActions.removeAll();runningActions.removeAll();refreshAppSharing()}
         catch {setStatus("Không tắt được quyền mở ứng dụng.")}
     }
     private static func appPage(_ count:Int,_ requested:Int) -> (page:Int,total:Int,range:Range<Int>) {
@@ -1124,6 +1125,87 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 reply(error == nil && app != nil ? "Đã mở "+entry.0.deletingPathExtension().lastPathComponent+"." : "Không mở được ứng dụng.")
             }
         }
+    }
+    private func runningApps() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated
+        }.sorted { ($0.localizedName ?? "").localizedStandardCompare($1.localizedName ?? "") == .orderedAscending }
+    }
+    private func canCloseRemote(_ app:NSRunningApplication) -> Bool {
+        guard !app.isTerminated, app.activationPolicy == .regular,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              let id=app.bundleIdentifier, !["com.trisanghy.aso2","com.apple.finder","com.apple.loginwindow","com.apple.dock","com.apple.systemuiserver"].contains(id.lowercased()),
+              let url=app.bundleURL?.resolvingSymlinksInPath() else {return false}
+        let roots=["/Applications/","/System/Applications/",fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path+"/"]
+        return url.pathExtension.lowercased()=="app" && roots.contains(where:{url.path.hasPrefix($0)})
+    }
+    private func showRunning(_ uid:Int64,page:Int,closing:Bool) {
+        let apps=runningApps(),permitted=allAppsAllowed()
+        let total=max(1,(apps.count+29)/30),p=max(0,min(page,total-1))
+        let now=Date()
+        runningActions=runningActions.filter{$0.value.1>now && !$0.value.0.isTerminated}
+        if runningActions.count>1000 {runningActions.removeAll()}
+        var lines=[closing ? "Đóng ứng dụng Mac" : "Ứng dụng Mac đang mở","\(apps.count) ứng dụng · Trang \(p+1)/\(total)"]
+        var rows:[[[String:String]]]=[]
+        for app in apps.dropFirst(p*30).prefix(30) {
+            let name=String((app.localizedName ?? app.bundleIdentifier ?? "Ứng dụng").prefix(55))
+            if closing && permitted && canCloseRemote(app) {
+                let key=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+                runningActions[key]=(app,now.addingTimeInterval(300),false)
+                rows.append([["text":"Đóng · "+name,"callback_data":"a2app:q:"+key]])
+            } else {lines.append("• "+name+(closing && !canCloseRemote(app) ? " (được bảo vệ)" : ""))}
+        }
+        if closing && !permitted {lines.append("Điều khiển ứng dụng từ xa đang tắt. Bật quyền Ứng dụng trên Mac.")}
+        if closing && permitted {lines.append("Chọn ứng dụng, sau đó xác nhận thoát thông thường.")}
+        let mode=closing ? "c":"r"
+        var nav:[[String:String]]=[]
+        if p>0 {nav.append(["text":"← Trước","callback_data":"a2app:"+mode+":"+String(p-1)])}
+        if p+1<total {nav.append(["text":"Sau →","callback_data":"a2app:"+mode+":"+String(p+1)])}
+        if !nav.isEmpty {rows.append(nav)}
+        rows.append([["text":"↻ Làm mới","callback_data":"a2app:"+mode+":"+String(p)],["text":closing ? "Đang mở":"Đóng ứng dụng","callback_data":"a2app:"+(closing ? "r":"c")+":0"]])
+        rows.append([["text":"Menu","callback_data":"a2:main:main"]])
+        botAPI("sendMessage",params:["chat_id":uid,"text":lines.joined(separator:"\n"),"reply_markup":["inline_keyboard":rows]]){_ in}
+    }
+    private func closeRunning(_ uid:Int64,key:String,confirm:Bool) {
+        func reply(_ text:String){botAPI("sendMessage",params:["chat_id":uid,"text":text]){_ in}}
+        guard !updateBusy,remote.state == .on,botOwner==uid,allAppsAllowed(),
+              let entry=runningActions.removeValue(forKey:key),entry.1>Date(),entry.2==confirm,
+              canCloseRemote(entry.0) else {reply("Không được phép, ứng dụng đã đóng hoặc nút hết hạn. Dùng /close.");return}
+        let name=String((entry.0.localizedName ?? "Ứng dụng").prefix(100))
+        if !confirm {
+            let next=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+            runningActions[next]=(entry.0,Date().addingTimeInterval(60),true)
+            let rows=[[["text":"Xác nhận đóng","callback_data":"a2app:x:"+next],["text":"Hủy","callback_data":"a2app:c:0"]]]
+            botAPI("sendMessage",params:["chat_id":uid,"text":"Đóng "+name+"? Tài liệu chưa lưu có thể yêu cầu xác nhận trên Mac.","reply_markup":["inline_keyboard":rows]]){_ in}
+            return
+        }
+        guard entry.0.terminate() else {reply("Không gửi được yêu cầu đóng "+name+".");return}
+        DispatchQueue.main.asyncAfter(deadline:.now()+2) {
+            guard self.remote.state == .on,self.botOwner==uid else {return}
+            reply(entry.0.isTerminated ? "Đã đóng "+name+"." : "Đã yêu cầu đóng "+name+"; ứng dụng vẫn đang chạy, có thể đang chờ lưu tài liệu.")
+        }
+    }
+    private func systemSummary() -> String {
+        let info=ProcessInfo.processInfo
+        let uptime=Int(info.systemUptime),hours=uptime/3600
+        let ram=String(format:"%.1f",Double(info.physicalMemory)/1073741824)
+        let thermal:String
+        switch info.thermalState {
+        case .nominal:thermal="Bình thường"
+        case .fair:thermal="Ấm"
+        case .serious:thermal="Cao"
+        case .critical:thermal="Rất cao"
+        @unknown default:thermal="Không rõ"
+        }
+        var lines=["Thông tin hệ thống Mac","macOS: "+info.operatingSystemVersionString,
+                   "CPU: \(info.activeProcessorCount)/\(info.processorCount) lõi logic",
+                   "RAM vật lý: "+ram+" GiB","Hoạt động: \(hours/24) ngày \(hours%24) giờ \((uptime/60)%60) phút",
+                   "Trạng thái nhiệt: "+thermal,"Ứng dụng đang mở: \(runningApps().count)"]
+        if let attrs=try? fm.attributesOfFileSystem(forPath:fm.homeDirectoryForCurrentUser.path),
+           let free=attrs[.systemFreeSize] as? NSNumber,let size=attrs[.systemSize] as? NSNumber,size.doubleValue>0 {
+            lines.append(String(format:"Ổ đĩa: còn %.1f / %.1f GiB (%.0f%% trống)",free.doubleValue/1073741824,size.doubleValue/1073741824,100*free.doubleValue/size.doubleValue))
+        }
+        return lines.joined(separator:"\n")
     }
     private let basicFileFolders = ["Downloads","Desktop","Documents","Pictures","Movies","Music"]
     private func approvedFileFolders(_ d:[String:Any]) -> [String] {
@@ -1820,6 +1902,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let n=Int(value),(1...1440).contains(n) else {reply("Dùng /awake 30, /awake hoặc /awakeoff. Thời lượng 1–1440 phút.");return}
             reply(setAwake(n));return
         }
+        if text == "/running" {showRunning(uid,page:0,closing:false);return}
+        if text == "/close" {showRunning(uid,page:0,closing:true);return}
+        if text.hasPrefix("/running "),let p=Int(text.dropFirst(9)),(0...999).contains(p) {showRunning(uid,page:p,closing:false);return}
+        if text.hasPrefix("/close "),let p=Int(text.dropFirst(7)),(0...999).contains(p) {showRunning(uid,page:p,closing:true);return}
+        if text.hasPrefix("/appcloseask ") {closeRunning(uid,key:String(text.dropFirst(13)),confirm:false);return}
+        if text.hasPrefix("/appcloseconfirm ") {closeRunning(uid,key:String(text.dropFirst(17)),confirm:true);return}
+        if text == "/system" {
+            let rows=[[["text":"↻ Làm mới","callback_data":"a2:main:system"],["text":"Menu","callback_data":"a2:main:main"]]]
+            botAPI("sendMessage",params:["chat_id":uid,"text":systemSummary(),"reply_markup":["inline_keyboard":rows]]){_ in};return
+        }
         if text == "/apps" {showApps(uid,page:0);return}
         if text.hasPrefix("/apps "),let p=Int(text.dropFirst(6)),(0...999).contains(p) {showApps(uid,page:p);return}
         if text.hasPrefix("/appopen ") {launchRemoteApp(uid,key:String(text.dropFirst(9)));return}
@@ -1929,6 +2021,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             /put · hướng dẫn nhận file; gửi file trực tiếp để lưu Downloads
             /apps · danh sách ứng dụng
             /apps 1 · trang thứ hai (trang đầu là 0)
+            /running · ứng dụng đang mở
+            /close · chọn ứng dụng để đóng, xác nhận trước khi thoát
+            /system · thông tin hệ thống Mac
 
             GIỮ SÁNG & CÀI ĐẶT
             /awake · giữ sáng liên tục
