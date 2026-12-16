@@ -3576,6 +3576,7 @@ final class PlayerState: ObservableObject {
     private var pendingResume: Double?
     // Silent decoder preparation for restoring a paused frame/track.
     private var startupPausePending=false
+    fileprivate var benchmarkStartupPausePending:Bool{startupPausePending}
     private var startupPauseIssued=false
     @Published var autoplayRestoredFile=UserDefaults.standard.bool(forKey:"media.autoplayRestoredFile.v1"){didSet{UserDefaults.standard.set(autoplayRestoredFile,forKey:"media.autoplayRestoredFile.v1")}}
     private var autoSubtitleAttempted=false
@@ -22614,8 +22615,12 @@ struct PlayerView: View {
                     pipExitWaitMs=(ProcessInfo.processInfo.systemUptime-waitStart)*1000
                     if pipActive || state.videoHostInPiP{result="pip_exit_not_verified"}
                 case "show":
-                    NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
-                    NSApp.activate(ignoringOtherApps:true);playerHostWindow?.makeKeyAndOrderFront(nil)
+                    // Reuse the main-window reopen path, including native ordering
+                    // and guarded recovery, rather than acknowledging activation alone.
+                    if !OMPMainWindowReopen.shared.reopen(){
+                        NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
+                        NSApp.activate(ignoringOtherApps:true);playerHostWindow?.makeKeyAndOrderFront(nil)
+                    }
                 case "hide":NSApp.hide(nil)
                 case "minimize":playerHostWindow?.miniaturize(nil)
                 case "pause":
@@ -22623,7 +22628,11 @@ struct PlayerView: View {
                         // Explicit intent, not a transient isPlaying gate.
                         // The benchmark still verifies actual paused state.
                         state.requestActiveStreamPause()
-                    }else if state.player.isPlaying{state.toggle()}
+                    }else if !state.benchmarkStartupPausePending && state.player.isPlaying{
+                        // toggle() cancels a pending startup pause as a Play intent.
+                        // Leave that existing pause transaction to finish instead.
+                        state.toggle()
+                    }
                 case "play":if state.current != nil && !state.player.isPlaying{state.toggle()}
                 // Only the local benchmark can rewind a verified selected music fixture.
                 // The runner checks the native clock after settling, not the optimistic UI seek.
@@ -22727,6 +22736,8 @@ struct PlayerView: View {
                     "state":String(describing:state.player.state),
                     "hidden":NSApp.isHidden,"minimized":w?.isMiniaturized ?? false,
                     "visible":w?.occlusionState.contains(.visible) ?? false,
+                    "benchmarkWindowReady":NSApp.isActive && !NSApp.isHidden && (w.map{$0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)} ?? false),
+                    "benchmarkStartupPausePending":state.benchmarkStartupPausePending,
                     "videoOutput":video && state.player.currentVideoTrackIndex>=0 && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
                     "nativeVideoOutput":state.player.hasVideoOut,
                     "renderedFrameCount":state.frameOutput.frameCount,

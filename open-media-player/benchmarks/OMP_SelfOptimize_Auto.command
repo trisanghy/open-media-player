@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.357: distinguish UI preparation and scored IPC memory boundaries.
+# Unified supervisor V13.358: verify window readiness and startup pause before UI scoring.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8138,6 +8138,43 @@ wait_ui_input_quiet(){
   log "UI_INPUT_QUIET_DEFER action=$action attempt=$attempt reason=input_still_active"
   return 1
 }
+prepare_ui_window(){
+  local action="$1" attempt="$2" ready=0 poll
+  for poll in 1 2 3 4 5 6; do
+    request status || return 2
+    if [ "$(json benchmarkWindowReady)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
+      ready=1; break
+    fi
+    case "$poll" in
+      3|5)
+        log "UI_RECOVERY_RESHOW action=$action attempt=$attempt poll=$poll"
+        request show || return 2;;
+    esac
+    sleep 1
+  done
+  log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
+  [ "$ready" = 1 ]
+}
+prepare_ui_baseline_pause(){
+  local stable=0 probe
+  for probe in 1 2 3 4 5 6 7 8; do
+    request status || return 2
+    if [ "$(json benchmarkStartupPausePending)" = true ]; then
+      stable=0
+    elif [ "$(json playing)" = true ]; then
+      stable=0
+      request pause || return 2
+    elif [ "$(json playing)" = false ] && [ "$(json benchmarkStartupPausePending)" = false ]; then
+      stable=$((stable+1))
+      [ "$stable" -lt 2 ] || break
+    else
+      stable=0
+    fi
+    sleep .5
+  done
+  [ "$stable" -ge 2 ] || return 1
+  log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
+}
 # Retry only interrupted/invalid focus-related measurements. Never replace
 # a valid PENDING result, merge partial samples, or reinstall during retries.
 retry_ui_focus(){
@@ -8156,57 +8193,26 @@ retry_ui_focus(){
     fi
     request show || return 1
     sleep 2
-    if [ "$attempt" -gt 1 ]; then
-      local ready=0 poll
-      for poll in 1 2 3 4 5 6; do
-        request status || return 1
-        if [ "$(json playing)" = true ]; then
-          request pause || return 1
-          sleep .5
-          continue
-        fi
-        if [ "$(json visible)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
-          ready=1; break
-        fi
-        # A single show can be acknowledged before the window is actually
-        # ordered on screen. Retry only while status still proves it unready.
-        case "$poll" in
-          3|5)
-            log "UI_RECOVERY_RESHOW action=$action attempt=$attempt poll=$poll"
-            request show || return 1;;
-        esac
-        sleep 1
-      done
-      log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
-      if [ "$ready" = 0 ] && [ "$attempt" -lt 3 ]; then
-        log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
-        continue
-      fi
-      # Retain the app's own validity check as the final authority.
+    # Verify the actual native window on every attempt, including the first.
+    # Playback must not prevent the window re-show path from running.
+    local prepare_rc=0
+    prepare_ui_window "$action" "$attempt" || prepare_rc=$?
+    [ "$prepare_rc" != 2 ] || return 1
+    if [ "$prepare_rc" != 0 ] && [ "$attempt" -lt 3 ]; then
+      log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
+      continue
     fi
+    # On the last attempt, the app's original window validity guard remains
+    # authoritative. A baseline also needs a settled paused/idle state.
     if [ "$action" = ui_benchmark ]; then
-      # Navigation baseline is a paused/idle-media test; playback performance
-      # belongs to the full interaction suite and optional CPU phases.
-      # Verify two consecutive paused statuses outside the timed window.
-      local stable=0 probe
-      for probe in 1 2 3 4 5 6 7 8; do
-        request status || return 1
-        if [ "$(json playing)" = true ]; then
-          stable=0
-          request pause || return 1
-        elif [ "$(json playing)" = false ]; then
-          stable=$((stable+1))
-          [ "$stable" -lt 2 ] || break
-        else
-          stable=0
-        fi
-        sleep .5
-      done
-      if [ "$stable" -lt 2 ]; then
-        log 'UI_BASELINE_SETUP_NOT_READY: paused state not verified'
+      prepare_rc=0
+      prepare_ui_baseline_pause || prepare_rc=$?
+      [ "$prepare_rc" != 2 ] || return 1
+      if [ "$prepare_rc" != 0 ]; then
+        log "UI_BASELINE_SETUP_NOT_READY: paused state not verified attempt=$attempt"
+        [ "$attempt" -lt 3 ] && continue
         return 1
       fi
-      log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
     fi
     # Capture process memory at actual IPC boundaries, after focus and pause
     # preparation. Stage 85 is unscored profiling and must stay separate.
