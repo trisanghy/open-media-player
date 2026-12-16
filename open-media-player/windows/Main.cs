@@ -2620,6 +2620,7 @@ sealed class MainWindow:Window {
     detail.Children.Add(new TextBlock{Text=platform+" · Stable"+(arch==null?"":" · "+arch),FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,5,0,2)});
     if(command==null){detail.Children.Add(new TextBlock{Text=T("Chưa phát hành trên nền tảng này","Not released on this platform"),Foreground=mutedInk});return;}
     var copy=B(T("Sao chép lệnh","Copy command"),()=>{});copy.Click+=(_,_)=>{try{System.Windows.Clipboard.SetText(command);copy.Content=T("Đã sao chép","Copied");}catch{copy.Content=T("Sao chép thất bại","Copy failed");}};detail.Children.Add(copy);
+    detail.Children.Add(new TextBlock{Text=platform=="macOS"?T("1. Nhấn ⌘ + Space, tìm và mở Terminal. 2. Sao chép lệnh, dán bằng ⌘ + V rồi nhấn Return. 3. Làm theo thông báo cài đặt.","1. Open Terminal via ⌘ + Space. 2. Copy the command, paste with ⌘ + V and press Return. 3. Follow the installation prompts."):T("1. Mở Start, tìm và mở Windows PowerShell. 2. Sao chép lệnh, dán bằng Ctrl + V rồi nhấn Enter. 3. Làm theo thông báo cài đặt.","1. Open Start and search for Windows PowerShell. 2. Copy the command, paste with Ctrl + V and press Enter. 3. Follow the installation prompts."),Foreground=mutedInk,TextWrapping=TextWrapping.Wrap,FontSize=11,Margin=new Thickness(0,2,0,8)});
    }
    Add("macOS",app.MacArch,app.Mac);Add("Windows",app.WinArch,app.Win);
   }
