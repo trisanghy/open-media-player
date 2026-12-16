@@ -40,6 +40,10 @@ capture(){
 if [[ "$MODE" == home ]]; then
   rm -f dist/home-real.png
   mkdir -p dist/library-fixture
+  if [[ -d ci/fixtures/home ]]; then
+    cp ci/fixtures/home/* dist/library-fixture/
+  else
+    # Historical pinned builds without tracked fixtures.
   python3 - <<'PY'
 import struct,zlib,wave
 from pathlib import Path
@@ -52,6 +56,7 @@ for name,colors in [("Sunset", (130,45,170)),("Mountain",(40,110,160)),("Garden"
 for name in ("Piano","Ambient"):
     with wave.open(str(root/(name+".wav")),"wb") as f: f.setparams((1,2,8000,0,"NONE","not compressed")); f.writeframes(b"\0\0"*8000)
 PY
+  fi
   CI=true OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/launch.log 2>&1 &
   PID=$!
   capture dist/home-real.png
@@ -72,6 +77,9 @@ PY
   cleanup; PID=""
   # Capture the real music player from the same binary, with synthetic audio
   # and lyrics (no personal media, no network or copyrighted song fixture).
+  if [[ -d ci/fixtures/music ]]; then
+    cp ci/fixtures/music/* dist/library-fixture/
+  else
   python3 - <<'PY'
 import math, struct, wave
 from pathlib import Path
@@ -82,6 +90,7 @@ with wave.open(str(root/"Piano.wav"),"wb") as f:
 (root/"Piano.lrc").write_text("[00:00.00] Synthetic audio demonstration\n[00:05.00] Synchronized lyrics preview\n[00:10.00] Next line of the test fixture\n[00:16.00] End of the demonstration\n",encoding="utf-8")
 (root/"Piano.png").write_bytes((root/"Garden.png").read_bytes())
 PY
+  fi
   rm -f dist/music-external-open.json
   CI=true OMP_EXTERNAL_OPEN_FIXTURE="$PWD/dist/library-fixture/Piano.wav" OMP_EXTERNAL_OPEN_REPORT="$PWD/dist/music-external-open.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/music-capture.log 2>&1 &
   PID=$!
