@@ -292,8 +292,10 @@ sealed class MainWindow:Window {
       await Task.Delay(1200);
       root.UpdateLayout();
       void CaptureHome(string filename){
+       SmokeTrace("capture start: "+filename);
        var frame=new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),(int)Math.Ceiling(root.ActualHeight),96,96,PixelFormats.Pbgra32);frame.Render(root);
-       var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(frame));using var output=File.Create(Path.Combine(Path.GetDirectoryName(layoutPath)!,filename));png.Save(output);
+       var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(frame));using(var output=File.Create(Path.Combine(Path.GetDirectoryName(layoutPath)!,filename)))png.Save(output);
+       SmokeTrace("capture done: "+filename);
       }
       CaptureHome("home-win.png");
       search.Text="nbtm";if(!filteredMedia.Any(e=>e.Name.Contains("Những bức tranh màu")))throw new Exception("GUI initial search failed");
@@ -382,7 +384,7 @@ sealed class MainWindow:Window {
       var themeReport=new List<object>();
       try{
        foreach(var theme in new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}){
-        prefs.Theme=theme;ApplyTheme();
+        SmokeTrace("theme begin: "+theme);prefs.Theme=theme;ApplyTheme();
         string key=theme.ToLowerInvariant().Replace(' ','-');
         double a=RelativeLuminance(accent.Color),fg=RelativeLuminance(accentInk.Color);
         if((Math.Max(a,fg)+.05)/(Math.Min(a,fg)+.05)<4.5)throw new Exception("Accent contrast regression: "+theme);
@@ -400,11 +402,11 @@ sealed class MainWindow:Window {
         }
         ChangeSection("Home");
         var settingsFile=key+"-settings.png";themeAuditDialogPath=Path.Combine(themeDir,settingsFile);
-        try{Settings();if(!File.Exists(themeAuditDialogPath))throw new Exception("Settings screenshot not captured: "+theme);}
+        try{SmokeTrace("settings begin: "+theme);Settings();if(!File.Exists(themeAuditDialogPath))throw new Exception("Settings screenshot not captured: "+theme);SmokeTrace("settings done: "+theme);}
         finally{themeAuditDialogPath=null;}
         themeReport.Add(new{theme,view="Settings",filename=settingsFile});
        }
-       File.WriteAllText(Path.Combine(themeDir,"report.json"),JsonSerializer.Serialize(themeReport));
+       SmokeTrace("theme matrix complete");File.WriteAllText(Path.Combine(themeDir,"report.json"),JsonSerializer.Serialize(themeReport));
        prefs.Theme="Midnight Blue";ApplyTheme();ChangeSection("Home");root.UpdateLayout();CaptureHome("home-win-midnight.png");
       }finally{themeAuditDialogPath=null;prefs.Theme=originalTheme;ApplyTheme();ChangeSection("Home");}
       Width=MinWidth;Height=MinHeight;await Task.Delay(250);root.UpdateLayout();
@@ -414,7 +416,7 @@ sealed class MainWindow:Window {
       File.WriteAllText(layoutPath,JsonSerializer.Serialize(rects));
       var bitmap=new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),(int)Math.Ceiling(root.ActualHeight),96,96,PixelFormats.Pbgra32);bitmap.Render(root);
       var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var output=File.Create(Path.ChangeExtension(layoutPath,"png")))encoder.Save(output);
-    }catch(Exception ex){Console.Error.WriteLine(ex);Application.Current.Shutdown(1);return;} _=AddFiles(new[]{fixture});}));
+    }catch(Exception ex){SmokeTrace("managed failure: "+ex);Console.Error.WriteLine(ex);Application.Current.Shutdown(1);return;} SmokeTrace("video fixture begin");_=AddFiles(new[]{fixture});}));
    }else _=AddFiles(new[]{fixture});
   }};
   Closing+=(_,_)=>{SaveLibraryView();SaveProgress();};
@@ -1965,7 +1967,7 @@ sealed class MainWindow:Window {
   }
   if(Environment.GetEnvironmentVariable("CI")=="true"&&Environment.GetEnvironmentVariable("MEDIA_SMOKE_REPORT") is string report&&player.IsPlaying&&player.Time>200&&player.VoutCount>0&&!File.Exists(report)){
    if(smokeSeekBefore==null){if(localSubtitleLoaded&&lyrics.Count==0&&player.IsSeekable){smokeSeekBefore=player.Time;SeekTo(12);}}
-   else if(smokeSeekBefore<8000&&player.Time>=11500&&player.Time<16000&&completedSeekFades>0&&seekGain==1)File.WriteAllText(report,JsonSerializer.Serialize(new{engine="libVLC",playing=true,elapsed=player.Time,videoOutput=player.VoutCount,videoSeekBefore=smokeSeekBefore,videoSeekTarget=12000,videoSeekActual=player.Time,localSubtitleLoaded,videoLyricsEmpty=lyrics.Count==0,seekFadeCompleted=true,seekFadeOutMs=SeekFadeOutMs,seekFadeInMs=SeekFadeInMs}));
+   else if(smokeSeekBefore<8000&&player.Time>=11500&&player.Time<16000&&completedSeekFades>0&&seekGain==1){var temporary=report+".tmp";File.WriteAllText(temporary,JsonSerializer.Serialize(new{engine="libVLC",playing=true,elapsed=player.Time,videoOutput=player.VoutCount,videoSeekBefore=smokeSeekBefore,videoSeekTarget=12000,videoSeekActual=player.Time,localSubtitleLoaded,videoLyricsEmpty=lyrics.Count==0,seekFadeCompleted=true,seekFadeOutMs=SeekFadeOutMs,seekFadeInMs=SeekFadeInMs}));File.Move(temporary,report,true);SmokeTrace("video report published");}
   }
  }
  static BitmapImage Bitmap(byte[] bytes){using var stream=new MemoryStream(bytes);var b=new BitmapImage();b.BeginInit();b.CacheOption=BitmapCacheOption.OnLoad;b.StreamSource=stream;b.EndInit();b.Freeze();return b;}
@@ -2531,6 +2533,10 @@ sealed class MainWindow:Window {
  }
  readonly Queue<string> debugEvents=new();
  DateTime debugSampleAt=DateTime.MinValue;
+ static void SmokeTrace(string message){
+  if(Environment.GetEnvironmentVariable("CI")!="true"||Environment.GetEnvironmentVariable("OMP_SMOKE_TRACE") is not string path)return;
+  try{File.AppendAllText(path,DateTime.UtcNow.ToString("O")+" "+message+Environment.NewLine);}catch(IOException ex){Console.Error.WriteLine(ex.Message);}catch(UnauthorizedAccessException ex){Console.Error.WriteLine(ex.Message);}
+ }
  void DebugEvent(string message){if(!prefs.DebugEnabled)return;debugEvents.Enqueue(DateTime.UtcNow.ToString("O")+" "+message);while(debugEvents.Count>600)debugEvents.Dequeue();}
  string DebugVideoState(){
   return $"kind={current?.Kind??"none"} state={player.State} playing={player.IsPlaying} time={player.Time}/{player.Length} outputs={player.VoutCount} seekable={player.IsSeekable} mainVideo={video.ActualWidth:F0}x{video.ActualHeight:F0} visible={video.IsVisible} mainAttached={video.MediaPlayer==player} pip={pipWindow!=null} browser={browserOpen} fullscreen={videoFocus} dpi={VisualTreeHelper.GetDpi(this).DpiScaleX:F2}";
