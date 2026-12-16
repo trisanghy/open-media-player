@@ -180,7 +180,7 @@ else
   unset OMP_FAST_BUILD_CACHE
   /usr/bin/git -c protocol.version=2 clone --no-checkout --filter=blob:none --single-branch --no-tags --branch "$branch" "$repo" "$source_dir"
 fi
-/usr/bin/git -C "$source_dir" sparse-checkout set --no-cone '/LICENSE' '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**'
+/usr/bin/git -C "$source_dir" sparse-checkout set --no-cone '/LICENSE' '/open-media-player/**' '/media-player-demo/**' '!/media-player-demo/previews/**' '!/media-player-demo/previews-local/**' '!/media-player-demo/dist/**' '!/open-media-player/previews/**' '!/open-media-player/previews-local/**' '!/open-media-player/dist/**' '!*.dmg' '!*.zip' '!*.app/**' '/open-media-player/previews-local/build-reuse/frame-output/**'
 anchor=53e581a48cc49a4ba9f6e51c8aa4ea5360308052
 cd "$source_dir"
 tip="$(/usr/bin/git rev-parse "refs/remotes/origin/$branch")"
