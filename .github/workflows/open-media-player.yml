@@ -7,8 +7,8 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: open-media-player-${{ github.ref }}
-  cancel-in-progress: false
+  group: open-media-player-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
+  cancel-in-progress: ${{ !(contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) }}
 jobs:
   preview:
     name: Mac ARM64 build, verified DMG and functional smoke
@@ -42,7 +42,7 @@ jobs:
         id: compiler_cache
         shell: bash
         run: |
-          key="$({ xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version; uname -m; } | shasum -a 256 | awk '{print $1}')"
+          key="$({ xcrun swiftc --version; xcrun clang --version; rustc -vV 2>/dev/null || true; xcrun --sdk macosx --show-sdk-build-version; uname -m; } | shasum -a 256 | awk '{print $1}')"
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Restore native bridge cache
         id: bridge_cache
@@ -50,12 +50,34 @@ jobs:
         with:
           path: ${{ runner.temp }}/omp-native-cache
           key: omp-bridge-${{ steps.compiler_cache.outputs.key }}-${{ hashFiles('open-media-player/build.sh', 'open-media-player/FrameOutput.h', 'open-media-player/FrameOutput.m') }}
+      - name: Restore Swift incremental and Rust parity cache
+        id: fast_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/omp-fast
+          key: omp-fast-v2-${{ steps.compiler_cache.outputs.key }}-${{ hashFiles('open-media-player/build.sh', 'open-media-player/prepare-vlckit.sh') }}-${{ hashFiles('open-media-player/*.swift', 'open-media-player/*.rs', 'open-media-player/FrameOutput.*') }}
+          restore-keys: |
+            omp-fast-v2-${{ steps.compiler_cache.outputs.key }}-${{ hashFiles('open-media-player/build.sh', 'open-media-player/prepare-vlckit.sh') }}-
       - name: Build native ARM64 preview (no release)
         id: native_build
         env:
           OMP_CI_VLC_CACHE: ${{ runner.temp }}/omp-vlc-cache
           OMP_CI_COMPONENT_CACHE: ${{ runner.temp }}/omp-native-cache
-        run: OMP_SKIP_DMG=1 bash open-media-player/build.sh
+          OMP_CI_FAST_BUILD: "1"
+          OMP_FAST_BUILD_CACHE: ${{ runner.temp }}/omp-fast
+        shell: bash
+        run: |
+          set -o pipefail
+          if OMP_SKIP_DMG=1 bash open-media-player/build.sh 2>&1 | tee "$RUNNER_TEMP/omp-native-build.log"; then
+            exit 0
+          fi
+          if grep -Fq 'Incremental compile failed; cache invalidated.' "$RUNNER_TEMP/omp-native-build.log"; then
+            echo "Retrying the native compile without incremental cache."
+            rm -rf "$OMP_FAST_BUILD_CACHE"
+            OMP_CI_FAST_BUILD=0 OMP_SKIP_DMG=1 bash open-media-player/build.sh
+          else
+            exit 1
+          fi
       - name: Create and verify full macOS DMG
         id: dmg
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -83,25 +105,18 @@ jobs:
           test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/OpenMediaPlayer-GPL-3.0.txt"
           test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/VLCKit-3.7.3-COPYING.txt"
           python3 open-media-player/collect-license-evidence.py --publish "open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-license-mac"
-      - name: Test local scanner and M3U parser
-        run: |
-          cd open-media-player
-          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift LibraryTests.swift -o /tmp/media-library-tests
-          /tmp/media-library-tests
-          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
-          /tmp/media-enrichment-tests
-      - name: Validate interface translation coverage
-        run: python3 open-media-player/localization/check.py
-      - name: Validate DMG updater shell syntax
-        run: bash -n open-media-player/update-dmg-mac.sh
       - name: Verify Mac home, external open and compact layout
         id: home
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
         run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh home
-      - name: Prepare synthetic test clip tool
+      - name: Prepare verified reusable media fixtures
         id: fixture
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
-        run: command -v ffmpeg || brew install ffmpeg
+        run: |
+          if ! python3 open-media-player/ci/prepare-fixtures.py all --check; then
+            command -v ffmpeg || brew install ffmpeg
+          fi
+          python3 open-media-player/ci/prepare-fixtures.py all
       - name: Verify actual VLC video output (strict parity gate)
         id: capture
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
@@ -172,9 +187,28 @@ jobs:
           name: OMP-license-evidence-mac-${{ github.sha }}
           path: ${{ runner.temp }}/omp-license-mac/
           if-no-files-found: error
+      - name: Test local scanner and M3U parser
+        run: |
+          cd open-media-player
+          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift LibraryTests.swift -o /tmp/media-library-tests
+          /tmp/media-library-tests
+          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
+          /tmp/media-enrichment-tests
       - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
+      - name: Validate interface translation coverage
+        run: python3 open-media-player/localization/check.py
+      - name: Validate DMG updater shell syntax
+        run: bash -n open-media-player/update-dmg-mac.sh
+      - name: Save verified Swift and Rust compiler cache
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fast_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/omp-fast
+          key: ${{ steps.fast_cache.outputs.cache-primary-key }}
       - name: Save verified VLC archive
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.vlc_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
@@ -253,11 +287,6 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f "$out"
-          if test -d open-media-player/dist/build-reuse; then
-            mkdir -p open-media-player/previews-local/build-reuse
-            ditto open-media-player/dist/build-reuse open-media-player/previews-local/build-reuse
-            git add -f open-media-player/previews-local/build-reuse
-          fi
           if test "$DMG_RESULT" = success; then
             version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "open-media-player/dist/Open Media Player.app/Contents/Info.plist")
             printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > open-media-player/previews-local/mac-local-current.txt
@@ -287,6 +316,10 @@ jobs:
           done
           echo "Could not archive test evidence after three attempts." >&2
           exit 1
+      - name: Persist reusable first-party resources directly to source branch
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
+        continue-on-error: true
+        run: bash open-media-player/ci/archive-build-reuse.sh
   windows-preview:
     name: Windows x64 build and playback smoke
     runs-on: windows-2022
@@ -309,11 +342,15 @@ jobs:
         with:
           msbuild-architecture: x64
       - name: Restore NuGet packages
-        uses: actions/cache@v4
+        id: nuget_cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.nuget/packages
           key: omp-nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'open-media-player/windows/*.csproj', 'open-media-player/windows/packages.lock.json') }}
+          restore-keys: |
+            omp-nuget-${{ runner.os }}-${{ runner.arch }}-
       - name: Build self-contained Windows x64 preview
+        id: windows_build
         shell: pwsh
         run: |
           dotnet --version
@@ -321,7 +358,7 @@ jobs:
           # Visual Studio MSBuild supplies the PRI/Appx packaging tasks used by transitive Windows SDK dependencies.
           msbuild -version
           Write-Host "Publishing Windows x64: Platform=x64, PlatformTarget=x64, RID=win-x64"
-          msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:PlatformTarget=x64 /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/"
+          msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /m /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:PlatformTarget=x64 /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
       - name: Preserve exact .NET runtime pack license notices
@@ -377,23 +414,23 @@ jobs:
         env:
           OMP_SCREENSHOTS: "0"
         run: |
-          $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
-          if (!$ff) { choco install ffmpeg -y --no-progress; $env:Path += ";C:\ProgramData\chocolatey\bin" }
+          python open-media-player/ci/prepare-fixtures.py windows --check
+          if ($LASTEXITCODE -ne 0 -and !(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "FFmpeg installation failed" }
+            $env:Path += ";C:\ProgramData\chocolatey\bin"
+          }
+          python open-media-player/ci/prepare-fixtures.py windows "$env:RUNNER_TEMP"
+          if ($LASTEXITCODE -ne 0) { throw "Synthetic fixture preparation failed" }
           $env:MEDIA_SMOKE_FILE = "$env:RUNNER_TEMP/fixture.mkv"
           $env:MEDIA_SMOKE_REPORT = "$env:RUNNER_TEMP/playback-win.json"
           $env:OMP_LAYOUT_REPORT = "$env:RUNNER_TEMP/layout-win.json"
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 30 -c:v mpeg4 -g 25 -q:v 4 -c:a aac $env:MEDIA_SMOKE_FILE
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path $env:MEDIA_SMOKE_FILE)) { throw "Video fixture generation failed" }
-          @("[00:00.00] Synthetic test opening","[00:05.00] First checkpoint","[00:12.00] Selected lyric checkpoint","[00:18.00] Final checkpoint") | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/fixture.lrc"
-          @("1","00:00:00,000 --> 00:00:08,000","Synthetic subtitle","","2","00:00:12,000 --> 00:00:16,000","Seek checkpoint") | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/fixture.srt"
           $env:OMP_LIBRARY_FIXTURE = "$env:RUNNER_TEMP/library-fixture"
           New-Item -ItemType Directory -Force $env:OMP_LIBRARY_FIXTURE | Out-Null
           Copy-Item $env:MEDIA_SMOKE_FILE "$env:OMP_LIBRARY_FIXTURE/Sample video.mkv"
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=220" -t 2 "$env:OMP_LIBRARY_FIXTURE/Sample music.wav"
-          if ($LASTEXITCODE -ne 0) { throw "Audio library fixture failed" }
-          Copy-Item "$env:OMP_LIBRARY_FIXTURE/Sample music.wav" "$env:OMP_LIBRARY_FIXTURE/Những bức tranh màu.wav"
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=320x180:rate=1" -frames:v 1 -threads 1 "$env:OMP_LIBRARY_FIXTURE/Sample image.png"
-          if ($LASTEXITCODE -ne 0) { throw "Image library fixture failed" }
+          Copy-Item "$env:RUNNER_TEMP/Sample music.wav" "$env:OMP_LIBRARY_FIXTURE/Sample music.wav"
+          Copy-Item "$env:RUNNER_TEMP/Sample music.wav" "$env:OMP_LIBRARY_FIXTURE/Những bức tranh màu.wav"
+          Copy-Item "$env:RUNNER_TEMP/Sample image.png" "$env:OMP_LIBRARY_FIXTURE/Sample image.png"
           $env:OMP_CRASH_LOG = "$env:RUNNER_TEMP/windows-crash.log"
           $env:OMP_SMOKE_TRACE = "$env:RUNNER_TEMP/windows-smoke-trace.log"
           $p = Start-Process "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/windows-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/windows-stderr.log"
@@ -464,6 +501,13 @@ jobs:
             ${{ runner.temp }}/windows-stderr.log
             ${{ runner.temp }}/windows-stdout.log
           if-no-files-found: warn
+      - name: Save restored NuGet dependencies even when later smoke fails
+        if: ${{ always() && !cancelled() && steps.windows_build.outcome == 'success' && steps.nuget_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget_cache.outputs.cache-primary-key }}
       - name: Collect native dump inventory on failure
         if: ${{ failure() && !cancelled() }}
         shell: pwsh
@@ -489,7 +533,7 @@ jobs:
       - run: python3 open-media-player/localization/check.py
       - name: Validate build and updater shell scripts
         run: |
-          for script in open-media-player/{version,build,package-dmg,capture,update-dmg-mac,publish-update-manifest}.sh; do
+          for script in open-media-player/{version,build,package-dmg,capture,update-dmg-mac,publish-update-manifest}.sh open-media-player/ci/archive-build-reuse.sh; do
             bash -n "$script" || exit 1
           done
   parity-gate:
