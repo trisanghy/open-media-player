@@ -556,7 +556,7 @@ sealed class MainWindow:Window {
   record.Children.Add(new System.Windows.Shapes.Ellipse{Fill=panel,Width=size*.24,Height=size*.24});
   record.Children.Add(new System.Windows.Shapes.Ellipse{Fill=Brushes.Black,Width=5,Height=5});
   shell.Children.Add(record);
-  rimSpectrum.Width=size*1.09;rimSpectrum.Height=size*1.09;rimSpectrum.HorizontalAlignment=HorizontalAlignment.Left;rimSpectrum.VerticalAlignment=VerticalAlignment.Center;rimSpectrum.Margin=new Thickness(size*.11,0,0,0);rimSpectrum.Visibility=Visibility.Collapsed;shell.Children.Add(rimSpectrum);
+  if(ReferenceEquals(picture,cover)){rimSpectrum.Width=size*1.09;rimSpectrum.Height=size*1.09;rimSpectrum.HorizontalAlignment=HorizontalAlignment.Left;rimSpectrum.VerticalAlignment=VerticalAlignment.Center;rimSpectrum.Margin=new Thickness(size*.11,0,0,0);rimSpectrum.Visibility=Visibility.Collapsed;shell.Children.Add(rimSpectrum);}
   var art=new Grid{Width=size,Height=size,HorizontalAlignment=HorizontalAlignment.Left,Clip=new RectangleGeometry(new Rect(0,0,size,size),19,19)};
   art.Children.Add(new Border{CornerRadius=new CornerRadius(19),Background=Gradient()});art.Children.Add(fallback);
   picture.Width=size;picture.Height=size;picture.Stretch=Stretch.UniformToFill;art.Children.Add(picture);
@@ -606,10 +606,14 @@ sealed class MainWindow:Window {
    var cell=new StackPanel{Width=196};var preview=new SpectrumView{StyleIndex=index,Preview=true,Height=80,Ink=ink};cell.Children.Add(preview);cell.Children.Add(new TextBlock{Text=I18n.T(SpectrumView.Names[index]),TextAlignment=TextAlignment.Center,TextWrapping=TextWrapping.Wrap});var b=B("",()=>{prefs.SpectrumStyle=index;prefs.SpectrumEnabled=true;prefs.Save();UpdateSpectrumLayout();w.Close();});b.Content=cell;b.Background=prefs.SpectrumStyle==index?selectionAccent:buttonFill;list.Children.Add(b);
   }w.ShowDialog();
  }
+ FrameworkElement FixedMusicLabel(TextBlock label,double height,Thickness margin){
+  label.TextWrapping=TextWrapping.NoWrap;label.TextAlignment=TextAlignment.Center;label.Margin=new Thickness(0);
+  return new Viewbox{Height=height,Margin=margin,Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,HorizontalAlignment=HorizontalAlignment.Stretch,Child=label};
+ }
  void BuildMusic(){
   music.Margin=new Thickness(10);music.VerticalAlignment=VerticalAlignment.Center;music.HorizontalAlignment=HorizontalAlignment.Stretch;
   music.Children.Add(AlbumVisual(cover,coverFallback));
-  headline.TextAlignment=TextAlignment.Center;headline.MaxHeight=64;headline.TextTrimming=TextTrimming.CharacterEllipsis;headline.Margin=new Thickness(6,12,6,3);headline.Foreground=ink;music.Children.Add(headline);artistLabel.TextAlignment=TextAlignment.Center;artistLabel.MinHeight=20;music.Children.Add(artistLabel);
+  headline.Foreground=ink;music.Children.Add(FixedMusicLabel(headline,34,new Thickness(6,12,6,3)));music.Children.Add(FixedMusicLabel(artistLabel,20,new Thickness(6,0,6,0)));
   var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,5,0,0)};actions.Children.Add(IconButton("heart","Favorites",Favorite));actions.Children.Add(IconButton("list","Show media list",ToggleTrackList));actions.Children.Add(IconButton("settings","Edit song information",EditSong));var spectrumToggle=IconButton("spectrum","Toggle spectrum",()=>{prefs.SpectrumEnabled=!prefs.SpectrumEnabled;prefs.Save();UpdateSpectrumLayout();});actions.Children.Add(spectrumToggle);var picker=B("⌄",ShowSpectrumPicker);picker.ToolTip=I18n.T("Spectrum style");picker.Background=Brushes.Transparent;actions.Children.Add(picker);music.Children.Add(actions);BuildTrackList();
  }
  void BuildTrackList(){
@@ -1602,18 +1606,33 @@ sealed class MainWindow:Window {
   swipePreviewPage.RenderTransform=swipePreviewMove;swipeVideoOutgoing.RenderTransform=swipeMove;
   swipeIdle.Tick+=(_,_)=>{swipeIdle.Stop();FinishSwipe();};
   void Attach(UIElement element){
+   double verticalX=0,verticalY=0;int axis=0;bool transformed=false;
    element.IsManipulationEnabled=true;
-   element.ManipulationStarting+=(_,e)=>{if(!prefs.MediaGestures||browserOpen||current==null||showingTrackList||flippingTrackList||pipWindow!=null){e.Cancel();return;}photoSnap.Reset();e.ManipulationContainer=element;e.Mode=System.Windows.Input.ManipulationModes.Translate|System.Windows.Input.ManipulationModes.Scale|System.Windows.Input.ManipulationModes.Rotate;};
+   element.ManipulationStarting+=(_,e)=>{if(!prefs.MediaGestures||browserOpen||current==null||showingTrackList||flippingTrackList||pipWindow!=null){e.Cancel();return;}photoSnap.Reset();verticalX=verticalY=0;axis=0;transformed=false;e.ManipulationContainer=element;e.Mode=System.Windows.Input.ManipulationModes.Translate|System.Windows.Input.ManipulationModes.Scale|System.Windows.Input.ManipulationModes.Rotate;};
    element.ManipulationDelta+=(_,e)=>{
     if(browserOpen||!prefs.MediaGestures||current==null)return;
     var d=e.DeltaManipulation;
     if(currentMode=="photo"&&(Math.Abs(d.Scale.X-1)>.004||Math.Abs(d.Rotation)>.15||photoScale.ScaleX>1)){
-     CancelSwipe();SetPhotoZoom(photoScale.ScaleX*d.Scale.X);photoRotation.Angle=photoSnap.Step(photoRotation.Angle,d.Rotation);PanPhoto(d.Translation.X,d.Translation.Y);e.Handled=true;
+     transformed=true;CancelSwipe();SetPhotoZoom(photoScale.ScaleX*d.Scale.X);photoRotation.Angle=photoSnap.Step(photoRotation.Angle,d.Rotation);PanPhoto(d.Translation.X,d.Translation.Y);e.Handled=true;
     }else if(currentMode=="video"&&(Math.Abs(d.Scale.X-1)>.004||videoZoom>1)){
-     CancelSwipe();SetVideoZoom(videoZoom*d.Scale.X);e.Handled=true;
-    }else if(prefs.HorizontalSwipe&&Math.Abs(d.Translation.X)>Math.Abs(d.Translation.Y)*1.4){DragSwipe(d.Translation.X);e.Handled=true;}
+     transformed=true;CancelSwipe();SetVideoZoom(videoZoom*d.Scale.X);e.Handled=true;
+    }else if(!transformed){
+     verticalX+=d.Translation.X;verticalY+=d.Translation.Y;
+     if(axis==0){if(Math.Abs(verticalY)>=12&&Math.Abs(verticalY)>Math.Abs(verticalX)*1.5)axis=1;else if(Math.Abs(verticalX)>=12&&Math.Abs(verticalX)>=Math.Abs(verticalY))axis=-1;}
+     if(axis==1)e.Handled=true;
+     else if(axis==-1&&prefs.HorizontalSwipe){DragSwipe(d.Translation.X);e.Handled=true;}
+    }
    };
-   element.ManipulationCompleted+=(_,_)=>{photoSnap.Reset();FinishSwipe();};
+   element.ManipulationCompleted+=(_,_)=>{
+    photoSnap.Reset();
+    if(!transformed&&axis==1&&Math.Abs(verticalY)>=64&&Math.Abs(verticalY)>Math.Abs(verticalX)*1.5&&!browserOpen&&current!=null&&prefs.MediaGestures){
+     CancelSwipe();bool full=fullscreen||photoFocus||videoFocus;
+     if(verticalY<0&&!full)FullScreen();
+     else if(verticalY>0&&full)FullScreen();
+     else if(verticalY>0){var item=current;ChangeSection(item.Kind);}
+    }else FinishSwipe();
+    axis=0;verticalX=verticalY=0;transformed=false;
+   };
   }
   Attach(screen);
   if(videoSwipeOverlay is Grid overlay){
@@ -1646,8 +1665,8 @@ sealed class MainWindow:Window {
   if(item.Kind=="Music"){
    var body=new StackPanel{Margin=new Thickness(10),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Stretch};
    body.Children.Add(AlbumVisual(new WImage{Source=art},new TextBlock{Text="♫",FontSize=coverFallback.FontSize,Foreground=coverFallback.Foreground,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Visibility=art==null?Visibility.Visible:Visibility.Collapsed}));
-   body.Children.Add(new TextBlock{Text=SongTitle(item),FontSize=headline.FontSize,FontWeight=headline.FontWeight,Foreground=ink,TextWrapping=headline.TextWrapping,TextAlignment=TextAlignment.Center,Margin=new Thickness(6,12,6,3)});
-   var artist=SongArtist(item);body.Children.Add(new TextBlock{Text=string.IsNullOrEmpty(artist)?" ":artist,FontSize=artistLabel.FontSize,Foreground=artistLabel.Foreground,TextAlignment=TextAlignment.Center,MinHeight=20});
+   body.Children.Add(FixedMusicLabel(new TextBlock{Text=SongTitle(item),FontSize=headline.FontSize,FontWeight=headline.FontWeight,Foreground=ink},34,new Thickness(6,12,6,3)));
+   var artist=SongArtist(item);body.Children.Add(FixedMusicLabel(new TextBlock{Text=string.IsNullOrEmpty(artist)?" ":artist,FontSize=artistLabel.FontSize,Foreground=artistLabel.Foreground},20,new Thickness(6,0,6,0)));
    var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,5,0,0)};
    actions.Children.Add(IconButton("heart","Favorites",()=>{}));actions.Children.Add(IconButton("list","Show media list",()=>{}));actions.Children.Add(IconButton("settings","Edit song information",()=>{}));body.Children.Add(actions);page.Children.Add(body);
   }else if(art!=null){page.Children.Add(new WImage{Source=art,Stretch=Stretch.Uniform});}
