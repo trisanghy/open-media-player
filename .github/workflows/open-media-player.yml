@@ -151,6 +151,7 @@ jobs:
             gh release create "$tag" "$work"/* --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Open Media Player $OMP_VERSION Mac Nightly ($channel)" --notes "macOS ARM64 Nightly only, not Stable. Native build, DMG validation, home and VLC playback gates passed. Windows and extended theme checks are independent; this does not claim their success. Source: $GITHUB_SHA. CI: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID. Ad-hoc signed, not notarized. Verify SHA256SUMS.txt; third-party notices and provenance attached."
           fi
           gh release edit "$tag" --draft=false --prerelease=true --latest=false
+          bash open-media-player/publish-update-manifest.sh "$channel" "$tag"
       - name: Capture and verify actual macOS theme matrix
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' }}
         timeout-minutes: 12
@@ -806,6 +807,7 @@ jobs:
           fi
           git push origin "$EVIDENCE_SHA:refs/heads/main"
           gh release edit "$tag" --draft=false --prerelease=false --latest
+          bash open-media-player/publish-update-manifest.sh stable "$tag"
   publish-lab-prerelease:
     name: Publish verified Lab prerelease
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && contains(github.event.head_commit.message, '[lab prerelease]') && success() }}

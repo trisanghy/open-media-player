@@ -27,7 +27,23 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 download(){ /usr/bin/curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -H 'Cache-Control: no-cache' --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
 api="https://api.github.com/repos/$repo/releases"
-if [[ "$channel" == stable ]]; then download "$api/latest" "$work/releases.json"; else download "$api?per_page=100" "$work/releases.json"; fi
+if [[ "$channel" == stable ]]; then
+  api_url="$api/latest"; manifest_channel=stable
+else
+  api_url="$api?per_page=100"
+  case "$prefix" in
+    nightly-lab-) manifest_channel=lab ;;
+    nightly-self-optimize-) manifest_channel=self-optimize ;;
+    *) echo "Unknown Nightly channel" >&2; exit 1 ;;
+  esac
+fi
+# Public static manifests are maintained only after the release publish gate.
+# No GitHub token or git installation is needed on the user's Mac.
+# Prefer the API when available to detect releases published outside this workflow.
+if ! /usr/bin/curl -fsSL --connect-timeout 5 --max-time 12 --proto '=https' --proto-redir '=https' "$api_url" -o "$work/releases.json"; then
+  echo "GitHub Releases API unavailable; checking published $manifest_channel manifest." >&2
+  /usr/bin/curl -fsSL --connect-timeout 8 --max-time 20 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/omp-$manifest_channel/update-release.json" -o "$work/releases.json" || { echo "No verified update metadata available. Existing app retained." >&2; exit 1; }
+fi
 cat > "$work/parse.js" <<'JXA'
 ObjC.import('Foundation');
 function run(argv) {
