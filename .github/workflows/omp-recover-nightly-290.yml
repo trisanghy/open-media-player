@@ -1,0 +1,75 @@
+name: OMP — recover verified Mac Nightly 290
+on:
+  push:
+    branches: [experiment/open-media-player-lab]
+    paths: ['.github/workflows/omp-recover-nightly-290.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE: 79249a01f1a844ce0ab0e153f8d4ccca6b64f4dd
+      RUN: '49744348599'
+      VERSION: 0.10.2.290
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify original Mac CI provenance
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > "$RUNNER_TEMP/original.json"
+          gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          jq -e --arg sha "$SOURCE" '.head_sha == $sha and .head_branch == "experiment/open-media-player-lab" and .workflow_id == 440508454' "$RUNNER_TEMP/original.json"
+          jq -e '.jobs | any(.name == "Mac ARM64 build, verified DMG and functional smoke" and .conclusion == "success" and ([.steps[] | select(.name == "Build native ARM64 preview (no release)" or .name == "Create and verify full macOS DMG" or .name == "Collect macOS binary license evidence" or .name == "Verify Mac home, external open and compact layout" or .name == "Verify actual VLC video output (strict parity gate)")] | length == 5 and all(.conclusion == "success")))' "$RUNNER_TEMP/jobs.json"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49744348599
+          name: OpenMediaPlayer-0.10.2.290-mac-arm64-DMG-79249a01
+          path: recovered/dmg
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49744348599
+          name: OMP-license-evidence-mac-79249a01f1a844ce0ab0e153f8d4ccca6b64f4dd
+          path: recovered/omp-license-mac
+      - name: Verify original artifacts and publish immutable Nightly
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE
+          python3 - <<'PY'
+          import json,os,pathlib
+          folder=pathlib.Path("recovered/omp-license-mac")
+          assert json.loads((folder/"inventory.json").read_text())["source_sha"]==os.environ["SOURCE"]
+          for suffix in ("OpenMediaPlayer-GPL-3.0.txt","LGPL-2.1.txt","VLC-3.0.24-COPYING.txt","VLC-3.0.24-COPYING.LIB.txt","THIRD_PARTY.md"):
+              assert any(f.is_file() and f.name==suffix and f.stat().st_size>0 for f in (folder/"published-notices").rglob("*")),suffix
+          mac=json.loads((folder/"native-vlc-inventory.json").read_text())["mac_framework"]
+          assert mac["upstream_archive_sha256"]=="019afdae4e2e2d0f3ac325fac8f7ba0af25dca70b9d157df7d60db88e0be8e5d"
+          assert len(mac["sha256"])==64 and mac["application-linked-libraries_exit_code"]==0
+          PY
+          dmg="OpenMediaPlayer-$VERSION-mac-arm64-${SOURCE:0:8}.dmg"
+          (cd recovered/dmg && sha256sum -c "${dmg%.dmg}-SHA256SUMS.txt" && grep -qx verified "${dmg%.dmg}-DMG-VALIDATION.txt")
+          mkdir -p recovered/release
+          cp "recovered/dmg/$dmg" recovered/release/
+          git fetch --depth=1 origin "$SOURCE"
+          git show "$SOURCE:LICENSE" > recovered/release/LICENSE.txt
+          git show "$SOURCE:open-media-player/THIRD_PARTY.md" > recovered/release/THIRD_PARTY.md
+          git show "$SOURCE:open-media-player/RELEASE-LICENSE-STATUS.md" > recovered/release/REDISTRIBUTION-STATUS.md
+          (cd recovered && zip -q -r "release/OpenMediaPlayer-$VERSION-mac-dependency-evidence.zip" omp-license-mac)
+          (cd recovered/release && sha256sum *.dmg *.zip LICENSE.txt THIRD_PARTY.md REDISTRIBUTION-STATUS.md > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          tag="nightly-lab-$SOURCE"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" recovered/release/* --target "$SOURCE" --draft --prerelease --latest=false --title "Open Media Player $VERSION Mac Nightly (lab)" --notes "Recovered exact verified macOS ARM64 DMG from CI #442; native build, DMG verification, home, playback and license evidence gates passed. Not Stable. Ad-hoc signed, not notarized."
+          fi
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
+            test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$SOURCE"
+            gh release upload "$tag" recovered/release/* --clobber
+            gh release edit "$tag" --draft=false --prerelease=true --latest=false
+          fi
+          GITHUB_SHA="$SOURCE" bash open-media-player/publish-update-manifest.sh lab "$tag"
+          gh api "repos/$GH_REPO/contents/update-release.json?ref=updates/omp-lab" --jq .content | base64 -d | jq -e --arg sha "$SOURCE" '.target_commitish == $sha'
