@@ -37,19 +37,18 @@ else
     *) echo "Unknown Nightly channel" >&2; exit 1 ;;
   esac
 fi
-# Public static manifests are maintained only after the release publish gate.
-# No GitHub token or git installation is needed on the user's Mac.
-# Prefer the API when available to detect releases published outside this workflow.
-if ! /usr/bin/curl -fsSL --connect-timeout 5 --max-time 12 --proto '=https' --proto-redir '=https' "$api_url" -o "$work/releases.json"; then
-  echo "GitHub Releases API unavailable; checking published $manifest_channel manifest." >&2
-  /usr/bin/curl -fsSL --connect-timeout 8 --max-time 20 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/omp-$manifest_channel/update-release.json" -o "$work/releases.json" || { echo "No verified update metadata available. Existing app retained." >&2; exit 1; }
-fi
+# The published channel manifest is authoritative; the general Releases list
+# may be cached, paginated or contain older releases even when HTTP succeeds.
+manifest_url="https://raw.githubusercontent.com/$repo/updates/omp-$manifest_channel/update-release.json"
+scan_nonce="$(date +%s)"
+fetch_metadata(){ /usr/bin/curl -fsSL --connect-timeout 5 --max-time 12 -H 'Cache-Control: no-cache, no-store, max-age=0' -H 'Pragma: no-cache' --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
 cat > "$work/parse.js" <<'JXA'
 ObjC.import('Foundation');
 function run(argv) {
   var raw=$.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
   var payload=JSON.parse(ObjC.unwrap(raw)), channel=argv[1], prefix=argv[2];
   var releases=Array.isArray(payload)?payload:[payload];
+  // The fallback listing may contain releases out of publication order.
   releases.sort(function(a,b){return String(b.published_at||'').localeCompare(String(a.published_at||''));});
   for(var i=0;i<releases.length;i++){
     var r=releases[i], sha=String(r.target_commitish||''), tag=String(r.tag_name||'');
@@ -69,7 +68,17 @@ function run(argv) {
   throw Error('No verified '+channel+' DMG is available for this channel.');
 }
 JXA
-record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/releases.json" "$channel" "$prefix")"
+# Fall back on both network failure and invalid/empty metadata, not just HTTP failure.
+record=""
+if fetch_metadata "$manifest_url?omp_scan=$scan_nonce" "$work/manifest.json"; then
+  record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/manifest.json" "$channel" "$prefix" 2>"$work/manifest-error.txt")" || record=""
+fi
+if [[ -z "$record" ]]; then
+  echo "Published $manifest_channel manifest unavailable or invalid; checking Releases API." >&2
+  case "$api_url" in *\?*) api_scan="$api_url&omp_scan=$scan_nonce";; *) api_scan="$api_url?omp_scan=$scan_nonce";; esac
+  fetch_metadata "$api_scan" "$work/releases.json" || { echo "No verified update metadata available. Existing app retained." >&2; exit 1; }
+  record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/releases.json" "$channel" "$prefix")"
+fi
 IFS=$'\t' read -r version sha date dmg_url checksum_url dmg_name tag <<< "$record"
 [[ -n "$version" && "$sha" =~ ^[0-9a-f]{40}$ && -n "$tag" && -n "$dmg_url" && -n "$checksum_url" ]] || exit 1
 if [[ "$mode" == list ]]; then
