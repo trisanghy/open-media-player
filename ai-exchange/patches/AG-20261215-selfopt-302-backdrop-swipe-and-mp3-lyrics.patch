@@ -1,0 +1,51 @@
+diff --git a/open-media-player/OpenMediaPlayer.swift b/open-media-player/OpenMediaPlayer.swift
+index b561b07..ecade5d 100644
+--- a/open-media-player/OpenMediaPlayer.swift
++++ b/open-media-player/OpenMediaPlayer.swift
+@@ -2261,17 +2261,19 @@ private struct OMPCoverBackdropReader:View,Equatable{
+     let reduceMotion:Bool
+     var light=false
+     var visible=true
++    var skipTrackCrossfade=false
+     @OMPState private var image:NSImage?
+-    init(model:OMPCoverState,songID:String?,reduceMotion:Bool,light:Bool=false,visible:Bool=true){
+-        self.model=model;self.songID=songID;self.reduceMotion=reduceMotion;self.light=light;self.visible=visible
++    init(model:OMPCoverState,songID:String?,reduceMotion:Bool,light:Bool=false,visible:Bool=true,skipTrackCrossfade:Bool=false){
++        self.model=model;self.songID=songID;self.reduceMotion=reduceMotion;self.light=light;self.visible=visible;self.skipTrackCrossfade=skipTrackCrossfade
+         _image=OMPState(initialValue:model.image)
+     }
+     static func ==(lhs:Self,rhs:Self)->Bool{
+         lhs.model === rhs.model && lhs.songID==rhs.songID &&
+-        lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light && lhs.visible==rhs.visible
++        lhs.reduceMotion==rhs.reduceMotion && lhs.light==rhs.light && lhs.visible==rhs.visible &&
++        lhs.skipTrackCrossfade==rhs.skipTrackCrossfade
+     }
+     var body:some View{
+-        OMPCoverBackdrop(cover:image,songID:songID,reduceMotion:reduceMotion,light:light,visible:visible).equatable()
++        OMPCoverBackdrop(cover:skipTrackCrossfade ? model.image : image,songID:songID,reduceMotion:reduceMotion,light:light,visible:visible).equatable()
+             .onReceive(model.images){next in if image !== next{image=next}}
+     }
+ }
+@@ -6972,7 +6974,11 @@ final class PlayerState: ObservableObject {
+             if !manual,self.lyrics.isEmpty,self.plainLyrics.isEmpty,item.url.pathExtension.lowercased()=="mp3"{
+                 let embedded=await Task.detached(priority:.utility){OMPMusicFileTags.readLyrics(item.url)}.value
+                 guard !Task.isCancelled,self.current?.id==id else{return}
+-                self.lyrics=embedded.timed;self.plainLyrics=embedded.plain
++                // Preserve lyrics loaded or manually selected during disk I/O and avoid empty @Published writes.
++                if self.selectedLyrics[id]==nil,self.lyrics.isEmpty,self.plainLyrics.isEmpty,
++                   !embedded.timed.isEmpty || !embedded.plain.isEmpty{
++                    self.lyrics=embedded.timed;self.plainLyrics=embedded.plain
++                }
+             }
+             guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
+             let duration=(try? await asset.load(.duration))?.seconds ?? 0
+@@ -20925,7 +20931,8 @@ struct PlayerView: View {
+                 ZStack{
+                     dark
+                     OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:motionReduced,
+-                        light:themeScheme == .light,visible:musicBackdropActive).equatable()
++                        light:themeScheme == .light,visible:musicBackdropActive,
++                        skipTrackCrossfade:state.musicSwipePresentationID != nil && state.musicSwipePresentationID==state.current?.id).equatable()
+                 }.ignoresSafeArea(.container,edges:.top)
+             }else if photoFullscreen || videoFullscreen{
+                 Color.black.ignoresSafeArea()
