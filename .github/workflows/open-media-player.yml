@@ -349,6 +349,11 @@ jobs:
           key: omp-nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'open-media-player/windows/*.csproj', 'open-media-player/windows/packages.lock.json') }}
           restore-keys: |
             omp-nuget-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore source-vendored NuGet feed
+        shell: pwsh
+        run: |
+          python open-media-player/ci/vendor-nuget.py restore "$env:RUNNER_TEMP/omp-nuget-feed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build self-contained Windows x64 preview
         id: windows_build
         shell: pwsh
@@ -358,7 +363,7 @@ jobs:
           # Visual Studio MSBuild supplies the PRI/Appx packaging tasks used by transitive Windows SDK dependencies.
           msbuild -version
           Write-Host "Publishing Windows x64: Platform=x64, PlatformTarget=x64, RID=win-x64"
-          msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /m /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:PlatformTarget=x64 /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/"
+          msbuild open-media-player/windows/OpenMediaPlayer.Windows.csproj /m /restore /t:Publish /p:Configuration=Release /p:Platform=x64 /p:PlatformTarget=x64 /p:RuntimeIdentifier=win-x64 /p:RuntimeIdentifiers=win-x64 /p:SelfContained=true /p:WindowsPackageType=None "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" /p:IncludeSourceRevisionInInformationalVersion=false "/p:PublishDir=$env:RUNNER_TEMP/omp-win/" "/p:RestoreAdditionalProjectSources=$env:RUNNER_TEMP/omp-nuget-feed"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.exe")) { throw "Missing executable" }
       - name: Preserve exact .NET runtime pack license notices
@@ -508,6 +513,25 @@ jobs:
         with:
           path: ~/.nuget/packages
           key: ${{ steps.nuget_cache.outputs.cache-primary-key }}
+      - name: Persist original verified NuGet packages after installer upload
+        if: success()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python open-media-player/ci/vendor-nuget.py archive open-media-player/windows/obj/project.assets.json
+          git add -f open-media-player/vendor/nuget
+          git diff --cached --quiet && exit 0
+          git fetch --no-tags origin "$GITHUB_REF_NAME"
+          remote="$(git rev-parse FETCH_HEAD)"
+          if ! git diff --quiet "$GITHUB_SHA" "$remote" -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/vendor/**' ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**'; then
+            echo "Source changed; retaining successful installer and local cache only."; exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'build: retain verified original NuGet packages [skip ci]'
+          git rebase "$remote"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
       - name: Collect native dump inventory on failure
         if: ${{ failure() && !cancelled() }}
         shell: pwsh
