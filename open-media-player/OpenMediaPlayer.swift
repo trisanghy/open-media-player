@@ -10632,7 +10632,24 @@ private final class OMPVersionUpdater:ObservableObject{
     @Published private(set) var updating=false
     @Published private(set) var error=""
     @Published var selection=""
+    @Published var automaticUpdates=UserDefaults.standard.bool(forKey:"media.automaticCIUpdates") {
+        didSet {UserDefaults.standard.set(automaticUpdates,forKey:"media.automaticCIUpdates")}
+    }
+    private var lastAutomaticCheck=Date.distantPast
+    static let automaticChannel="stable"
+    func automaticCheck(canInstall:@escaping()->Bool,beforeQuit:@escaping()->Void) {
+        guard automaticUpdates,worker==nil,canInstall(),Date().timeIntervalSince(lastAutomaticCheck)>=900 else{return}
+        lastAutomaticCheck=Date()
+        let channel=Self.automaticChannel
+        start(arguments:["list",channel],listing:true,channel:channel,afterList:{[weak self] in
+            guard let self,self.automaticUpdates,canInstall(),let version=self.results[channel],
+                  version.version.compare(self.currentVersion,options:.numeric) == .orderedDescending else{return}
+            self.install(channel,beforeQuit:beforeQuit,canQuit:{[weak self] in self?.automaticUpdates==true && canInstall()})
+        })
+    }
+    @Published private(set) var results:[String:OMPSourceVersion]=[:]
     private var worker:Process?
+    private var quitTimer:Timer?
     var currentSHA:String{Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") as? String ?? ""}
     var currentVersion:String{Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"}
     var latest:OMPSourceVersion?{versions.first}
@@ -10640,9 +10657,10 @@ private final class OMPVersionUpdater:ObservableObject{
     var logURL:URL{
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/OpenMediaPlayer-Update.log")
     }
-    private func start(arguments:[String],listing:Bool){
+    private func start(arguments:[String],listing:Bool,channel:String,beforeQuit:(()->Void)?=nil,canQuit:(()->Bool)?=nil,afterList:(()->Void)?=nil){
         guard worker==nil else{return}
         error=""
+        if listing{results.removeValue(forKey:channel)}
         let fm=FileManager.default
         guard let resource=Bundle.main.url(forResource:"omp-updater",withExtension:"sh") else{
             error="Updater is unavailable in this build";return
@@ -10652,25 +10670,31 @@ private final class OMPVersionUpdater:ObservableObject{
             try fm.createDirectory(at:temp,withIntermediateDirectories:false)
             let script=temp.appendingPathComponent("update.sh")
             try fm.copyItem(at:resource,to:script)
+            let ready=temp.appendingPathComponent("ready")
             let output=listing ? temp.appendingPathComponent("versions.txt"):logURL
             try fm.createDirectory(at:output.deletingLastPathComponent(),withIntermediateDirectories:true)
             _=fm.createFile(atPath:output.path,contents:nil)
             let handle=try FileHandle(forWritingTo:output)
+            try handle.truncate(atOffset:0)
             let process=Process()
             process.executableURL=URL(fileURLWithPath:"/bin/bash")
             // The staged script lives outside the bundle being replaced.
             // Remove it when the helper exits, even if the app has quit.
-            process.arguments=["-c","script=\"$1\"; shift; trap 'rm -f \"$script\"' EXIT; /bin/bash \"$script\" \"$@\"","omp-updater",script.path]+arguments
+            process.arguments=["-c","dir=\"$1\"; shift; if [ \"$1\" = list ]; then /bin/bash \"$dir/update.sh\" \"$@\"; exit $?; fi; trap 'rm -rf -- \"$dir\"' EXIT; /bin/bash \"$dir/update.sh\" \"$@\"","omp-updater",temp.path]+arguments
             process.standardInput=FileHandle.nullDevice
             process.standardOutput=handle;process.standardError=handle
             var env=ProcessInfo.processInfo.environment
-            env["OMP_GUI_UPDATE"]="1";process.environment=env
+            env["OMP_GUI_PID"]=String(ProcessInfo.processInfo.processIdentifier)
+            env["OMP_UPDATE_READY"]=ready.path
+            env.removeValue(forKey:"OMP_ALLOW_IDENTITY_MIGRATION")
+            process.environment=env
             process.terminationHandler={[weak self] p in
                 try? handle.close()
                 let result=(try? String(contentsOf:output,encoding:.utf8)) ?? ""
                 let status=p.terminationStatus
                 DispatchQueue.main.async{
                     guard let self else{try? fm.removeItem(at:temp);return}
+                    self.quitTimer?.invalidate();self.quitTimer=nil
                     self.worker=nil;self.checking=false;self.updating=false
                     if status != 0{
                         self.error=String(result.split(separator:"\n").suffix(5).joined(separator:"\n"))
@@ -10683,20 +10707,34 @@ private final class OMPVersionUpdater:ObservableObject{
                             return OMPSourceVersion(version:fields[1],sha:fields[2],date:fields[3],summary:fields[4])
                         }
                         self.selection=self.latest?.sha ?? ""
+                        if let latest=self.latest{self.results[channel]=latest}
                         if self.versions.isEmpty{self.error="No versions found"}
                     }
                     try? fm.removeItem(at:temp)
+                    if status==0 && listing {afterList?()}
                 }
             }
             checking=listing;updating = !listing
             worker=process
             do{try process.run()}catch{worker=nil;checking=false;updating=false;try? handle.close();try? fm.removeItem(at:temp);throw error}
+            if !listing{
+                quitTimer=Timer.scheduledTimer(withTimeInterval:0.25,repeats:true){[weak self] timer in
+                    guard let self,self.updating else{timer.invalidate();return}
+                    guard fm.fileExists(atPath:ready.path) else{return}
+                    timer.invalidate()
+                    // A user may resume playback while the DMG downloads. Leave
+                    // the app running; the verified helper times out without replacing it.
+                    guard canQuit?() ?? true else{return}
+                    beforeQuit?()
+                    NSApp.terminate(nil)
+                }
+            }
         }catch{self.error=error.localizedDescription;try? fm.removeItem(at:temp)}
     }
-    func check(){start(arguments:["list"],listing:true)}
-    func install(_ sha:String){
-        guard versions.contains(where:{$0.sha==sha}),sha != currentSHA else{return}
-        start(arguments:["install",sha,Bundle.main.bundleURL.standardizedFileURL.path],listing:false)
+    func check(_ channel:String){start(arguments:["list",channel],listing:true,channel:channel)}
+    func install(_ channel:String,beforeQuit:@escaping ()->Void,canQuit:(()->Bool)?=nil){
+        guard let version=results[channel],version.sha != currentSHA else{return}
+        start(arguments:["install",channel,version.sha,Bundle.main.bundleURL.standardizedFileURL.path],listing:false,channel:channel,beforeQuit:beforeQuit,canQuit:canQuit)
     }
 }
 private struct OMPUpdateSettings:View{
@@ -10705,93 +10743,50 @@ private struct OMPUpdateSettings:View{
     let installed:Bool
     let beforeUpdate:()->Void
     @OMPState private var confirm=false
+    @OMPState private var channel=OMPVersionUpdater.automaticChannel
     private var busy:Bool{updater.checking || updater.updating}
-    private var canInstall:Bool{installed && !busy && updater.chosen != nil && updater.selection != updater.currentSHA}
-    private var currentHeader:some View{
-        HStack{
-            VStack(alignment:.leading,spacing:4){
-                Text(I18n.text("Current version")).foregroundStyle(.secondary).font(.caption)
-                Text(updater.currentVersion).font(.title2.bold())
-                Text(String(updater.currentSHA.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(I18n.text("Check for updates"),action:updater.check).disabled(busy)
-            if updater.checking{ProgressView().controlSize(.small)}
-        }
-    }
-    private var versionPicker:some View{
-        VStack(alignment:.leading,spacing:8){
-            Text(I18n.text("Experimental versions")).font(.headline)
-            latestVersionRow
-            availableVersionRows
-        }
-    }
-    @ViewBuilder private var latestVersionRow:some View{
-        if let latest=updater.latest{
+    private func channelRow(_ key:String,_ title:String,_ detail:String)->some View{
+        VStack(alignment:.leading,spacing:6){
             HStack{
-                Text(latestVersionText(latest)).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.headline)
                 Spacer()
-                if latest.sha==updater.currentSHA{
-                    Text(I18n.text("You are up to date")).font(.caption)
-                }else{
-                    Button(I18n.text("Update to latest")){
-                        updater.selection=latest.sha
-                        confirm=true
-                    }.disabled(!installed || busy)
+                Button(I18n.text(key=="stable" ? "Check latest Stable":"Check latest Nightly")){
+                    channel=key;updater.check(key)
+                }.disabled(busy)
+            }
+            Text(I18n.text(detail)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if let v=updater.results[key]{
+                HStack{
+                    Text(v.version+" · "+String(v.sha.prefix(8))+" · "+v.date).font(.caption.monospaced())
+                    Spacer()
+                    if v.sha==updater.currentSHA{Text(I18n.text("You are up to date")).font(.caption)}
+                    else{Button(I18n.text("Install DMG")){channel=key;confirm=true}.buttonStyle(.borderedProminent).tint(accent).disabled(busy || !installed)}
                 }
             }
         }
     }
-    private func latestVersionText(_ latest:OMPSourceVersion)->String{
-        I18n.text("Latest version")+": "+latest.version+" · "+String(latest.sha.prefix(8))
-    }
-    @ViewBuilder private var availableVersionRows:some View{
-        if !updater.versions.isEmpty{
-            versionSelection
-            selectedVersionDetail
-        }
-    }
-    private var versionSelection:some View{
-        Picker(I18n.text("Choose version"),selection:$updater.selection){
-            ForEach(updater.versions){v in
-                Text(versionLabel(v)).tag(v.sha)
-            }
-        }.disabled(updater.updating)
-    }
-    @ViewBuilder private var selectedVersionDetail:some View{
-        if let v=updater.chosen{
-            Text(v.date+" · "+v.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }
-    }
-    private func versionLabel(_ v:OMPSourceVersion)->String{
-        let suffix=v.sha==updater.currentSHA ? " · "+I18n.text("Current version"):""
-        return v.version+" · "+String(v.sha.prefix(8))+suffix
-    }
-    @ViewBuilder private var installControls:some View{
-        if !installed{Text(I18n.text("Install the app in Applications before updating.")).font(.caption).foregroundStyle(.secondary)}
-        HStack{
-            if updater.updating{ProgressView().controlSize(.small);Text(I18n.text("Building update…")).font(.caption)}
-            Spacer()
-            Button(I18n.text("Install selected version")){confirm=true}.buttonStyle(.borderedProminent).tint(accent).disabled(!canInstall)
-        }
-        if updater.updating{
-            Text(I18n.text("The current app remains open until the new build is verified. It then restarts automatically.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }
-        if !updater.error.isEmpty{Text(updater.error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}
-        Button(I18n.text("Open update log")){NSWorkspace.shared.open(updater.logURL)}.disabled(!FileManager.default.fileExists(atPath:updater.logURL.path))
-    }
     var body:some View{
         VStack(alignment:.leading,spacing:12){
-            currentHeader
+            Text(I18n.text("Current version")).foregroundStyle(.secondary).font(.caption)
+            Text(updater.currentVersion).font(.title2.bold())
+            Text(String(updater.currentSHA.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
             Divider()
-            versionPicker
-            installControls
+            Toggle(I18n.text("Automatic updates"),isOn:$updater.automaticUpdates).disabled(!installed)
+            channelRow("stable","Stable","Latest official release. May be older than Nightly.")
+            Divider()
+            channelRow("nightly","Nightly","Latest published DMG that passed CI on this build's channel.")
+            Divider()
+            Text(I18n.text("Updates install verified DMGs only. No source build. Existing signing identity is checked before replacement.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            if !installed{Text(I18n.text("Install the app in Applications before updating.")).font(.caption).foregroundStyle(.secondary)}
+            if busy{HStack{ProgressView().controlSize(.small);Text(I18n.text(updater.updating ? "Downloading and verifying DMG…":"Check for updates")).font(.caption)}}
+            if !updater.error.isEmpty{Text(updater.error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}
+            Button(I18n.text("Open update log")){NSWorkspace.shared.open(updater.logURL)}.disabled(!FileManager.default.fileExists(atPath:updater.logURL.path))
         }.padding(14).background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
-        .onAppear{if updater.versions.isEmpty && !busy{updater.check()}}
-        .alert(I18n.text("Install selected version"),isPresented:$confirm){
+        .onAppear{if updater.results[OMPVersionUpdater.automaticChannel]==nil && !busy {updater.check(OMPVersionUpdater.automaticChannel)}}
+        .alert(I18n.text("Install DMG"),isPresented:$confirm){
             Button(I18n.text("Cancel"),role:.cancel){}
-            Button(I18n.text("Install selected version")){beforeUpdate();updater.install(updater.selection)}
-        }message:{Text(I18n.text("This may install an older experimental version. Your library and settings are kept."))}
+            Button(I18n.text("Install DMG")){beforeUpdate();updater.install(channel,beforeQuit:beforeUpdate)}
+        }message:{Text(I18n.text("The app closes after verification and restarts automatically. Stable may be older and may not contain this updater."))}
     }
 }
 private struct OMPPressFadeStyle: ButtonStyle {
@@ -22275,6 +22270,16 @@ struct PlayerView: View {
         }
         .task{await activateStartupTransport()}
         .task{await activateStartupHeader()}
+        .task{
+            guard installed,!OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil else{return}
+            while !Task.isCancelled {
+                do{try await Task.sleep(nanoseconds:60_000_000_000)}catch{return}
+                updater.automaticCheck(canInstall:{
+                    installed && !NSApp.isActive && !state.playing && !state.slideshowRunning &&
+                    !state.scanning && !state.importingStream && state.sleepDeadline==nil
+                },beforeQuit:{state.saveProgress()})
+            }
+        }
         .task{
             if #available(macOS 14.0,*),spectrumEnabled,(spectrumStyle==24 || (OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))){
                 OMPSpectrumMetalPrewarm.warmAsync(bars:OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))
