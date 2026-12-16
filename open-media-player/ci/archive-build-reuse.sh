@@ -18,7 +18,7 @@ if ! git diff --quiet "$GITHUB_SHA" "$remote" -- open-media-player .github/workf
 fi
 git checkout --detach "$remote"
 mkdir -p "$target"
-for resource in frame-output fixtures-v2; do
+for resource in frame-output fixtures-v2 rust-hybrid-arm64 rust-hybrid-x86_64; do
   [[ -d "$staged/$resource" ]] || continue
   mkdir -p "$target/$resource"
   cp -R "$staged/$resource/." "$target/$resource/"
