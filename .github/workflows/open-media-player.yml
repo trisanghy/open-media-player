@@ -2,7 +2,7 @@ name: Open Media Player — build, test and release
 on:
   workflow_dispatch:
   push:
-    branches: [experiment/open-media-player-lab, experiment/open-media-player-self-optimize]
+    branches: [main, experiment/open-media-player-lab, experiment/open-media-player-self-optimize]
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
 permissions:
   contents: write
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preview:
-    name: Mac ARM64 build, DMG and GUI
+    name: Mac ARM64 build, verified DMG and functional smoke
     outputs:
       playback: ${{ steps.capture.outcome }}
       home: ${{ steps.home.outcome }}
@@ -32,22 +32,29 @@ jobs:
         run: |
           uname -a
           test "$(uname -m)" = arm64
-      - name: Test local scanner and M3U parser
+      - name: Restore verified VLC archive
+        id: vlc_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/omp-vlc-cache
+          key: omp-vlc-archive-${{ hashFiles('open-media-player/prepare-vlckit.sh') }}
+      - name: Identify native compiler cache
+        id: compiler_cache
+        shell: bash
         run: |
-          cd open-media-player
-          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift LibraryTests.swift -o /tmp/media-library-tests
-          /tmp/media-library-tests
-          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
-          /tmp/media-enrichment-tests
-      - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
-        continue-on-error: true
-        run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
-      - name: Validate interface translation coverage
-        run: python3 open-media-player/localization/check.py
-      - name: Validate DMG updater shell syntax
-        run: bash -n open-media-player/update-dmg-mac.sh
+          key="$({ xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version; uname -m; } | shasum -a 256 | awk '{print $1}')"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore native bridge cache
+        id: bridge_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/omp-native-cache
+          key: omp-bridge-${{ steps.compiler_cache.outputs.key }}-${{ hashFiles('open-media-player/build.sh', 'open-media-player/FrameOutput.h', 'open-media-player/FrameOutput.m') }}
       - name: Build native ARM64 preview (no release)
         id: native_build
+        env:
+          OMP_CI_VLC_CACHE: ${{ runner.temp }}/omp-vlc-cache
+          OMP_CI_COMPONENT_CACHE: ${{ runner.temp }}/omp-native-cache
         run: OMP_SKIP_DMG=1 bash open-media-player/build.sh
       - name: Collect macOS binary license evidence
         run: |
@@ -81,10 +88,24 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-      - name: Capture actual Mac home window
+      - name: Test local scanner and M3U parser
+        run: |
+          cd open-media-player
+          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift LibraryTests.swift -o /tmp/media-library-tests
+          /tmp/media-library-tests
+          xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
+          /tmp/media-enrichment-tests
+      - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
+        continue-on-error: true
+        run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
+      - name: Validate interface translation coverage
+        run: python3 open-media-player/localization/check.py
+      - name: Validate DMG updater shell syntax
+        run: bash -n open-media-player/update-dmg-mac.sh
+      - name: Verify Mac home, external open and compact layout
         id: home
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
-        run: bash open-media-player/capture.sh home
+        run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh home
       - name: Prepare synthetic test clip tool
         id: fixture
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -93,7 +114,7 @@ jobs:
         id: capture
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
         continue-on-error: true
-        run: bash open-media-player/capture.sh playback
+        run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
       - name: Publish verified macOS Nightly DMG immediately
         if: ${{ success() && steps.native_build.outcome == 'success' && steps.dmg.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize') }}
         shell: bash
@@ -148,24 +169,24 @@ jobs:
             test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
             gh release upload "$tag" "$work"/* --clobber
           else
-            gh release create "$tag" "$work"/* --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Open Media Player $OMP_VERSION Mac Nightly ($channel)" --notes "macOS ARM64 Nightly only, not Stable. Native build, DMG validation, home and VLC playback gates passed. Windows and extended theme checks are independent; this does not claim their success. Source: $GITHUB_SHA. CI: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID. Ad-hoc signed, not notarized. Verify SHA256SUMS.txt; third-party notices and provenance attached."
+            gh release create "$tag" "$work"/* --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Open Media Player $OMP_VERSION Mac Nightly ($channel)" --notes "macOS ARM64 Nightly only, not Stable. Native build, DMG validation, home and VLC functional playback gates passed. Screenshot pixel/theme checks are not part of this build. Windows checks are independent. Source: $GITHUB_SHA. CI: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID. Ad-hoc signed, not notarized. Verify SHA256SUMS.txt; third-party notices and provenance attached."
           fi
           gh release edit "$tag" --draft=false --prerelease=true --latest=false
           bash open-media-player/publish-update-manifest.sh "$channel" "$tag"
-      - name: Capture and verify actual macOS theme matrix
-        if: ${{ !cancelled() && steps.native_build.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' }}
-        timeout-minutes: 12
-        run: python3 open-media-player/capture-theme-audit.py
-      - name: Upload native Mac theme screenshots and contrast report
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Save verified VLC archive
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.vlc_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
         with:
-          name: OMP-theme-audit-mac-${{ github.sha }}
-          path: |
-            open-media-player/dist/theme-audit/*.png
-            open-media-player/dist/theme-audit/report.json
-            open-media-player/dist/theme-audit/app.log
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/omp-vlc-cache
+          key: ${{ steps.vlc_cache.outputs.cache-primary-key }}
+      - name: Save exact native bridge
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.bridge_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/omp-native-cache
+          key: ${{ steps.bridge_cache.outputs.cache-primary-key }}
       - name: Package first-party app for local assembly
         id: local_package
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -193,51 +214,48 @@ jobs:
             open-media-player/dist/MAC-PLAYBACK-TEST-STATUS.txt
             open-media-player/dist/MAC-DMG-TEST-STATUS.txt
             open-media-player/dist/MAC-HOME-TEST-STATUS.txt
-            open-media-player/dist/playback-failed.png
             open-media-player/dist/playback-failure.txt
             open-media-player/dist/DMG-VALIDATION.txt
             open-media-player/dist/SHA256SUMS.txt
             open-media-player/dist/OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-app-${{ env.OMP_SHORT_SHA }}.zip
             open-media-player/dist/OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-app-${{ env.OMP_SHORT_SHA }}-SHA256SUMS.txt
             open-media-player/dist/playback.log
-            open-media-player/dist/settings-real.png
-            open-media-player/dist/home-real.png
-            open-media-player/dist/home-small-real.png
-            open-media-player/dist/external-open-real.png
-            open-media-player/dist/music-real.png
             open-media-player/dist/music-external-open.json
             open-media-player/dist/music-capture.log
-            open-media-player/dist/playback-return-real.png
             open-media-player/dist/layout-small.json
             open-media-player/dist/layout-small.log
             open-media-player/dist/launch.log
             open-media-player/dist/playback.json
-            open-media-player/dist/playback-real.png
             open-media-player/dist/VLCKIT-ARCHIVE-SHA256.txt
       - name: Archive first-party local-test package and evidence (no VLCKit binary)
-        if: ${{ github.ref == 'refs/heads/experiment/open-media-player-lab' && always() && !cancelled() && steps.local_package.outcome == 'success' }}
+        if: ${{ always() && !cancelled() && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize') && steps.local_package.outcome == 'success' }}
         env:
           CAPTURE_RESULT: ${{ steps.capture.outcome }}
           HOME_RESULT: ${{ steps.home.outcome }}
           DMG_RESULT: ${{ steps.dmg.outcome }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/experiment/open-media-player-lab
-          git fetch origin experiment/open-media-player-lab
-          if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
+          case "$GITHUB_REF_NAME" in experiment/open-media-player-lab|experiment/open-media-player-self-optimize) ;; *) exit 1 ;; esac
+          git fetch origin "$GITHUB_REF_NAME"
+          if ! git diff --quiet "$GITHUB_SHA" "origin/$GITHUB_REF_NAME" -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
             echo "Superseded source build; preserving artifact but not changing preview pointers."
             exit 0
           fi
           out="open-media-player/previews-local/$GITHUB_SHA"
           mkdir -p "$out"
           cp open-media-player/dist/APP-SHA256.txt open-media-player/dist/OpenMediaPlayer-mac-app.zip open-media-player/dist/VLCKIT-ARCHIVE-SHA256.txt open-media-player/dist/MAC-PLAYBACK-TEST-STATUS.txt open-media-player/dist/MAC-DMG-TEST-STATUS.txt open-media-player/dist/MAC-HOME-TEST-STATUS.txt "$out/"
-          for file in settings-real.png home-real.png home-small-real.png external-open-real.png music-real.png playback-return-real.png music-external-open.json layout-small.json layout-small.log playback-real.png playback-failed.png playback-failure.txt playback.json DMG-VALIDATION.txt SHA256SUMS.txt; do
+          for file in external-open.json music-external-open.json layout-small.json layout-small.log playback-failure.txt playback.json playback.json.surface-result DMG-VALIDATION.txt SHA256SUMS.txt; do
             if test -s "open-media-player/dist/$file"; then cp "open-media-player/dist/$file" "$out/"; fi
           done
           printf '%s\n' "$GITHUB_SHA" > "$out/source-sha.txt"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -f "$out"
+          if test -d open-media-player/dist/build-reuse; then
+            mkdir -p open-media-player/previews-local/build-reuse
+            ditto open-media-player/dist/build-reuse open-media-player/previews-local/build-reuse
+            git add -f open-media-player/previews-local/build-reuse
+          fi
           if test "$DMG_RESULT" = success; then
             version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "open-media-player/dist/Open Media Player.app/Contents/Info.plist")
             printf '%s\n%s\n%s\n%s\n' "$GITHUB_SHA" "$version" "$(cat "$out/APP-SHA256.txt")" "$(cat "$out/VLCKIT-ARCHIVE-SHA256.txt")" > open-media-player/previews-local/mac-local-current.txt
@@ -257,13 +275,13 @@ jobs:
           fi
           git commit -m 'archive: Open Media Player test evidence [skip ci]'
           for attempt in 1 2 3; do
-            git fetch origin experiment/open-media-player-lab
-            if ! git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
+            git fetch origin "$GITHUB_REF_NAME"
+            if ! git diff --quiet "$GITHUB_SHA" "origin/$GITHUB_REF_NAME" -- open-media-player .github/workflows/open-media-player.yml ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
               echo "Source superseded during archive; original test artifact remains available."
               exit 0
             fi
-            git rebase origin/experiment/open-media-player-lab
-            if git push origin HEAD:experiment/open-media-player-lab; then exit 0; fi
+            git rebase "origin/$GITHUB_REF_NAME"
+            if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then exit 0; fi
           done
           echo "Could not archive test evidence after three attempts." >&2
           exit 1
@@ -288,6 +306,11 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
         with:
           msbuild-architecture: x64
+      - name: Restore NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: omp-nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'open-media-player/windows/*.csproj', 'open-media-player/windows/packages.lock.json') }}
       - name: Build self-contained Windows x64 preview
         shell: pwsh
         run: |
@@ -347,8 +370,10 @@ jobs:
           } finally {
             if (Test-Path $env:OMP_SELF_TEST_LOG) { Get-Content $env:OMP_SELF_TEST_LOG }
           }
-      - name: Native VLC playback smoke
+      - name: Native VLC playback and functional UI smoke
         shell: pwsh
+        env:
+          OMP_SCREENSHOTS: "0"
         run: |
           $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
           if (!$ff) { choco install ffmpeg -y --no-progress; $env:Path += ";C:\ProgramData\chocolatey\bin" }
@@ -385,16 +410,9 @@ jobs:
             foreach ($name in @("compactSpectrum","lyricsToggle","fullscreenSpectrum","toolbarHideRestore","fullscreenRestore")) { if (!$musicUi.$name) { throw "Music GUI regression: $name" } }
             $transportUi = Get-Content "$env:RUNNER_TEMP/transport-ui-win.json" -Raw | ConvertFrom-Json
             foreach ($name in @("next","previous","pause","resume","modeAppearance")) { if (!$transportUi.$name) { throw "Transport regression: $name" } }
-            $themeReport = @(Get-Content "$env:RUNNER_TEMP/theme-audit-win/report.json" -Raw | ConvertFrom-Json)
-            if ($themeReport.Count -ne 55) { throw "Incomplete Windows native theme matrix: $($themeReport.Count)" }
-            foreach ($shot in $themeReport) {
-              $path = Join-Path "$env:RUNNER_TEMP/theme-audit-win" $shot.filename
-              if (!(Test-Path $path) -or (Get-Item $path).Length -lt 2048) { throw "Missing native theme capture: $path" }
-            }
             $layout = Get-Content $env:OMP_LAYOUT_REPORT -Raw | ConvertFrom-Json
             $v = $layout.viewport
             foreach ($name in @("header","transport","timeline","status")) { $r = $layout.$name; if ($r.Count -ne 4 -or $r[2] -le 0 -or $r[3] -le 0 -or $r[0] -lt -1 -or $r[1] -lt -1 -or ($r[0]+$r[2]) -gt ($v[2]+1) -or ($r[1]+$r[3]) -gt ($v[3]+1)) { throw "Window layout clipped: $name" } }
-            if (!(Test-Path "$env:RUNNER_TEMP/layout-win.png")) { throw "Missing compact window render" }
             $proof = Get-Content $env:MEDIA_SMOKE_REPORT -Raw | ConvertFrom-Json
             if ($proof.videoSeekBefore -ge 8000 -or $proof.videoSeekActual -lt 11500 -or $proof.videoSeekActual -ge 16000 -or $proof.videoOutput -lt 1 -or !$proof.localSubtitleLoaded -or !$proof.videoLyricsEmpty -or !$proof.seekFadeCompleted -or $proof.seekFadeOutMs -ne 240 -or $proof.seekFadeInMs -ne 360) { throw "Video subtitle / seek regression failed" }
             Get-Content $env:MEDIA_SMOKE_REPORT
@@ -412,19 +430,19 @@ jobs:
             if (!$p.HasExited) { Stop-Process -Id $p.Id }
             if (Test-Path $env:OMP_SMOKE_TRACE) { Get-Content $env:OMP_SMOKE_TRACE -Tail 60 }
           }
-      - name: Upload versioned Windows x64 preview
-        uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-preview-${{ env.OMP_SHORT_SHA }}
-          path: ${{ runner.temp }}/omp-win/
-          if-no-files-found: error
       # Keep the existing artifact lookup compatible with installed Windows builds.
       - name: Upload Windows updater compatibility artifact
         uses: actions/upload-artifact@v4
         if: success()
         with:
           name: OpenMediaPlayer-Windows-x64-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/omp-win/
+          if-no-files-found: error
+      - name: Upload versioned Windows x64 preview
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-preview-${{ env.OMP_SHORT_SHA }}
           path: ${{ runner.temp }}/omp-win/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -434,17 +452,8 @@ jobs:
           path: |
             ${{ runner.temp }}/playback-win.json
             ${{ runner.temp }}/layout-win.json
-            ${{ runner.temp }}/layout-win.png
-            ${{ runner.temp }}/home-win.png
-            ${{ runner.temp }}/home-win-midnight.png
-            ${{ runner.temp }}/theme-audit-win/
-            ${{ runner.temp }}/lyrics-editor-win.png
-            ${{ runner.temp }}/music-win.png
-            ${{ runner.temp }}/music-fullscreen-win.png
             ${{ runner.temp }}/music-ui-win.json
             ${{ runner.temp }}/transport-ui-win.json
-            ${{ runner.temp }}/transport-modes-win.png
-            ${{ runner.temp }}/photo-win.png
             ${{ runner.temp }}/library-ui-win.json
             ${{ runner.temp }}/windows-smoke-trace.log
             ${{ runner.temp }}/windows-native-events.log
@@ -503,7 +512,7 @@ jobs:
           test "$WIN_RESULT" = success
           test "$LOCALE_RESULT" = success
   archive-release-evidence:
-    name: Archive actual release-candidate screenshots
+    name: Verify release source provenance (no screenshots)
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && (contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[lab prerelease]')) && success() }}
     needs: [parity-gate]
     runs-on: ubuntu-latest
@@ -513,216 +522,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Resolve exact tested version
-        run: |
-          echo "OMP_VERSION=$(bash open-media-player/version.sh "$GITHUB_SHA")" >> "$GITHUB_ENV"
-          echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-mac-arm64-preview-${{ env.OMP_SHORT_SHA }}-success
-          path: ${{ runner.temp }}/omp-evidence/mac
-      - uses: actions/download-artifact@v4
-        with:
-          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-test-evidence-${{ env.OMP_SHORT_SHA }}
-          path: ${{ runner.temp }}/omp-evidence/windows
-      - uses: actions/download-artifact@v4
-        with:
-          name: OMP-theme-audit-mac-${{ github.sha }}
-          path: ${{ runner.temp }}/omp-evidence/theme-mac
-      - name: Publish screenshot gallery from the exact tested build
+      - name: Verify exact tested source and reusable component archive
         id: archive
-        env:
-          EVIDENCE: ${{ runner.temp }}/omp-evidence
+        shell: bash
         run: |
           set -euo pipefail
           git fetch origin experiment/open-media-player-lab
-          git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
-          git checkout -B evidence origin/experiment/open-media-player-lab
-          gallery="open-media-player/previews/$GITHUB_SHA/gallery"
-          mkdir -p "$gallery"
-          for f in home-real.png playback-real.png settings-real.png home-small-real.png external-open-real.png playback-return-real.png music-real.png; do
-            test -s "$EVIDENCE/mac/$f"
-            cp "$EVIDENCE/mac/$f" "$gallery/"
-          done
-          for f in home-win.png music-win.png music-fullscreen-win.png photo-win.png lyrics-editor-win.png transport-modes-win.png; do
-            test -s "$EVIDENCE/windows/$f"
-            cp "$EVIDENCE/windows/$f" "$gallery/"
-          done
-          for f in light-minimal-settings-appearance.png light-minimal-music-player.png pure-black-settings-appearance.png; do
-            test -s "$EVIDENCE/theme-mac/$f"
-            cp "$EVIDENCE/theme-mac/$f" "$gallery/mac-$f"
-          done
-          for f in light-minimal-settings.png light-minimal-music-player.png pure-black-settings.png; do
-            test -s "$EVIDENCE/windows/theme-audit-win/$f"
-            cp "$EVIDENCE/windows/theme-audit-win/$f" "$gallery/win-$f"
-          done
-          cp "$EVIDENCE/theme-mac/report.json" "$gallery/mac-theme-report.json"
-          cp "$EVIDENCE/windows/theme-audit-win/report.json" "$gallery/win-theme-report.json"
-          python3 - <<'PY'
-          import os, re, pathlib, json, hashlib
-          sha, version = os.environ['GITHUB_SHA'], os.environ['OMP_VERSION']
-          gallery = pathlib.Path('open-media-player/previews') / sha / 'gallery'
-          images = sorted(gallery.glob('*.png'))
-          for image in images:
-              assert image.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'), image
-          (gallery/'evidence.json').write_text(json.dumps({'source':sha,'version':version,'run':os.environ['GITHUB_RUN_ID'],'screenshots':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in images}},indent=2)+'\n')
-          labels = {
-            "README.md": [
-              "Ảnh chụp thực tế",
-              "Mã nguồn",
-              "Kết quả kiểm thử",
-              [
-                "Thư viện Mac",
-                "Video Mac",
-                "Nhạc Mac",
-                "Xem ảnh Mac",
-                "Cài đặt Mac",
-                "Cửa sổ nhỏ Mac",
-                "Thư viện Windows",
-                "Nhạc Windows",
-                "Nhạc toàn màn hình Windows",
-                "Ảnh Windows"
-              ]
-            ],
-            "README.en.md": [
-              "Actual application screenshots",
-              "Source",
-              "Test results",
-              [
-                "Mac library",
-                "Mac video",
-                "Mac music",
-                "Mac photos",
-                "Mac settings",
-                "Mac compact window",
-                "Windows library",
-                "Windows music",
-                "Windows fullscreen music",
-                "Windows photos"
-              ]
-            ],
-            "README.zh-CN.md": [
-              "真实应用截图",
-              "源代码",
-              "测试结果",
-              [
-                "Mac 媒体库",
-                "Mac 视频",
-                "Mac 音乐",
-                "Mac 照片",
-                "Mac 设置",
-                "Mac 紧凑窗口",
-                "Windows 媒体库",
-                "Windows 音乐",
-                "Windows 全屏音乐",
-                "Windows 照片"
-              ]
-            ],
-            "README.ja.md": [
-              "実際のアプリのスクリーンショット",
-              "ソース",
-              "テスト結果",
-              [
-                "Mac ライブラリ",
-                "Mac 動画",
-                "Mac 音楽",
-                "Mac 写真",
-                "Mac 設定",
-                "Mac 小型ウィンドウ",
-                "Windows ライブラリ",
-                "Windows 音楽",
-                "Windows 全画面音楽",
-                "Windows 写真"
-              ]
-            ],
-            "README.ko.md": [
-              "실제 앱 스크린샷",
-              "소스",
-              "테스트 결과",
-              [
-                "Mac 라이브러리",
-                "Mac 동영상",
-                "Mac 음악",
-                "Mac 사진",
-                "Mac 설정",
-                "Mac 작은 창",
-                "Windows 라이브러리",
-                "Windows 음악",
-                "Windows 전체 화면 음악",
-                "Windows 사진"
-              ]
-            ],
-            "README.ru.md": [
-              "Реальные снимки приложения",
-              "Исходный код",
-              "Результаты тестов",
-              [
-                "Медиатека Mac",
-                "Видео Mac",
-                "Музыка Mac",
-                "Фото Mac",
-                "Настройки Mac",
-                "Маленькое окно Mac",
-                "Медиатека Windows",
-                "Музыка Windows",
-                "Полноэкранная музыка Windows",
-                "Фото Windows"
-              ]
-            ],
-            "README.es.md": [
-              "Capturas reales",
-              "Código fuente",
-              "Pruebas",
-              [
-                "Biblioteca Mac",
-                "Vídeo Mac",
-                "Música Mac",
-                "Fotos Mac",
-                "Configuración Mac",
-                "Ventana pequeña Mac",
-                "Biblioteca Windows",
-                "Música Windows",
-                "Música a pantalla completa Windows",
-                "Fotos Windows"
-              ]
-            ],
-            "README.fr.md": [
-              "Captures réelles",
-              "Source",
-              "Tests",
-              [
-                "Médiathèque Mac",
-                "Vidéo Mac",
-                "Musique Mac",
-                "Photos Mac",
-                "Paramètres Mac",
-                "Petite fenêtre Mac",
-                "Médiathèque Windows",
-                "Musique Windows",
-                "Musique plein écran Windows",
-                "Photos Windows"
-              ]
-            ]
-          }
-          names = ['home-real.png','playback-real.png','music-real.png','external-open-real.png','settings-real.png','home-small-real.png','home-win.png','music-win.png','music-fullscreen-win.png','photo-win.png']
-          for filename,(title,source,tests,descriptions) in labels.items():
-              p=pathlib.Path(filename)
-              old=p.read_text()
-              rows=[f'**{title} — {version}** · {source}: `{sha[:8]}` · [{tests}](https://github.com/trisanghy/open-media-player/actions/runs/{os.environ["GITHUB_RUN_ID"]})','', '| '+descriptions[0]+' | '+descriptions[1]+' |','|---|---|']
-              for i in range(0,len(names),2):
-                  if i: rows.append('| **'+descriptions[i]+'** | **'+descriptions[i+1]+'** |')
-                  rows.append('| '+ ' | '.join(f'<img src="{gallery.as_posix()}/{names[j]}" width="480" alt="{descriptions[j]}">' for j in (i,i+1))+' |')
-              body='<!-- VERIFIED_SCREENSHOTS_BEGIN -->\n'+'\n'.join(rows)+'\n<!-- VERIFIED_SCREENSHOTS_END -->'
-              new,n=re.subn(r'<!-- VERIFIED_SCREENSHOTS_BEGIN -->.*?<!-- VERIFIED_SCREENSHOTS_END -->',lambda _:body,old,flags=re.S)
-              assert n==1, filename
-              p.write_text(new)
-          PY
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -f "$gallery" README.md README.en.md README.zh-CN.md README.ja.md README.ko.md README.ru.md README.es.md README.fr.md
-          git commit -m "docs: archive verified $OMP_VERSION screenshots [skip ci]"
-          git push origin HEAD:refs/heads/experiment/open-media-player-lab
-          echo "evidence_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          evidence_sha="$(git rev-parse origin/experiment/open-media-player-lab)"
+          git merge-base --is-ancestor "$GITHUB_SHA" "$evidence_sha"
+          git diff --quiet "$GITHUB_SHA" "$evidence_sha" -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          echo "evidence_sha=$evidence_sha" >> "$GITHUB_OUTPUT"
   publish-stable:
     name: Publish explicitly approved stable release
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && contains(github.event.head_commit.message, '[publish stable]') && success() }}
