@@ -1,0 +1,9 @@
+{
+  "id": "system.diagnostics.debug",
+  "version": "4.3.0",
+  "sha512": "bFj+HjYY5/h2hMHOp+/H07Gb19+NJTX54ntixS9EHxG2eyEiXWvNYvQJ4CwqFiMcTbGb4zuPq1ubClyGYN2rJA==",
+  "content_sha512": "ZUhUOdqmaG5Jk3Xdb8xi5kIyQYAA4PnTNlHx1mu9ZY3qv4ELIdKbnL/akbGaKi2RnNUWaZsAs31rvzFdewTj2g==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "runtime.win.system.io.filesystem",
+  "version": "4.3.0",
+  "sha512": "F7SmclouEOnUE6gDEwzbvWq9K/lFluaMArFeJQD+LUu7w0xQ8buVdv2R0WrhGyGeq59HDfcRoD4JctPpFiiT+Q==",
+  "content_sha512": "Z37zcSCpXuGCYtFbqYO0TwOVXxS2d+BXgSoDFZmRg8BC4Cuy54edjyIvhhcfCrDQA9nl+EPFTgHN54dRAK7mNA==",
+  "parts": [
+    "part-0000"
+  ]
+}

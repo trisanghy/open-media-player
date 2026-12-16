@@ -1,0 +1,9 @@
+{
+  "id": "system.globalization.calendars",
+  "version": "4.3.0",
+  "sha512": "6XGQIxQCs5N3S5Je/AKiv6QdHRF6F/uH2m45n1I0VGlidn6c2POZcO+kCOT0U80eZ1Giph42a8l0BuGwuKS+hg==",
+  "content_sha512": "GUlBtdOWT4LTV3I+9/PJW+56AnnChTaOqqTLFtdmype/L500M2LIyXgmtd9X2P2VOkmJd5c67H5SaC2QcL1bFA==",
+  "parts": [
+    "part-0000"
+  ]
+}

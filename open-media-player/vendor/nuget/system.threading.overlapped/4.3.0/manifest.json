@@ -1,0 +1,9 @@
+{
+  "id": "system.threading.overlapped",
+  "version": "4.3.0",
+  "sha512": "JWEtWIoYBHzMmgt2I/1e4FFG6veDL4yzA1Y7iuEY2G+GyZyrzqx/GQlM92M+d81D1cH2dp2KRhbZdQebn8Q+RA==",
+  "content_sha512": "m3HQ2dPiX/DSTpf+yJt8B0c+SRvzfqAJKx+QDWi+VLhz8svLT23MVjEOHPF/KiSLeArKU/iHescrbLd3yVgyNg==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "microsoft.netcore.platforms",
+  "version": "3.1.0",
+  "sha512": "Y2oeN2j3gs7Rk7GOxhYWwSK1t1Y5W77D7egFsXLOYtstYxQH3uu6c78TYjRHm+SCTwJopX9S/0+NfTfUNwzZZg==",
+  "content_sha512": "z7aeg8oHln2CuNulfhiLYxCVMPEwBl3rzicjvIX+4sUuCwvXw5oXQEtbiU2c0z4qYL5L3Kmx0mMA/+t/SbY67w==",
+  "parts": [
+    "part-0000"
+  ]
+}

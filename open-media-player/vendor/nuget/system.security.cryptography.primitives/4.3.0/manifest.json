@@ -1,0 +1,9 @@
+{
+  "id": "system.security.cryptography.primitives",
+  "version": "4.3.0",
+  "sha512": "WtgnP5mOu5zKL3vQMUPT9tV7XVYGV7Jtb0540DgBD7MMN5ojonwIcw8VybZvS6VloGmE7CRt/Hms8adBsN1DRw==",
+  "content_sha512": "7bDIyVFNL/xKeFHjhobUAQqSpJq9YTOpbEs6mR233Et01STBMXNAc/V+BM6dwYGc95gVh/Zf+iVXWzj3mE8DWg==",
+  "parts": [
+    "part-0000"
+  ]
+}

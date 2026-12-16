@@ -1,0 +1,9 @@
+{
+  "id": "system.runtime.extensions",
+  "version": "4.3.0",
+  "sha512": "aAoysZwr1QJvhoeqU4KupPQytPAy+L3imfrLYYxW1XNpre9/fMjmCtgq48EuXdUHckkTY7+ARMd4d4YopmBbvA==",
+  "content_sha512": "guW0uK0fn5fcJJ1tJVXYd7/1h5F+pea1r7FLSOz/f8vPEqbR2ZAknuRDvTQ8PzAilDveOxNjSfr0CHfIQfFk8g==",
+  "parts": [
+    "part-0000"
+  ]
+}

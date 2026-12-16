@@ -1,0 +1,9 @@
+{
+  "id": "runtime.any.system.resources.resourcemanager",
+  "version": "4.3.0",
+  "sha512": "OfqwPLreKzhI1i4TcxNTDAazchbiTNWMcO1q5Uva+dlhOjtBA3XuFnyH/5NaVYsfh2buAWuLJE/emcOPz0Kkmw==",
+  "content_sha512": "Lxb89SMvf8w9p9+keBLyL6H6x/TEmc6QVsIIA0T36IuyOY3kNvIdyGddA2qt35cRamzxF8K5p0Opq4G4HjNbhQ==",
+  "parts": [
+    "part-0000"
+  ]
+}

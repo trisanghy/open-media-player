@@ -1,0 +1,9 @@
+{
+  "id": "system.threading.tasks.extensions",
+  "version": "4.3.0",
+  "sha512": "LDOQD/f1RNbbMa0RtrruHJ7LQNWlT1Hl3Vu7s39MUO417UgWFcv3wdphoxrjMzxEVL++7krjIkF4nnLOP5ENtg==",
+  "content_sha512": "npvJkVKl5rKXrtl1Kkm6OhOUaYGEiF9wFbppFRWSMoApKzt2PiPHT2Bb8a5sAWxprvdOAtvaARS9QYMznEUtug==",
+  "parts": [
+    "part-0000"
+  ]
+}

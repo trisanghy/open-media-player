@@ -1,0 +1,9 @@
+{
+  "id": "libvlcsharp",
+  "version": "3.9.3",
+  "sha512": "0eWuNqrkklJGuTr8DdZGUpnymJIhDo9G32pO0egHykoYUWKEa70dY0/sl+sDUFfpUVCux5pF3dvGga8NyhqOig==",
+  "content_sha512": "af6EBu2bQksw3u6WQ6f18aJN7GenOMmGY8WAAVr2p2RCESg5Usau1/8yxWIJCjsasUY5wQjKAKdVpGpvGFtP+g==",
+  "parts": [
+    "part-0000"
+  ]
+}

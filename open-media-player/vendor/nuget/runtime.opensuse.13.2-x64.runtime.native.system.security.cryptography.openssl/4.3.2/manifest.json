@@ -1,0 +1,9 @@
+{
+  "id": "runtime.opensuse.13.2-x64.runtime.native.system.security.cryptography.openssl",
+  "version": "4.3.2",
+  "sha512": "zghz4HAA35jmQL0mXpadSpI2U1zuJpnFNj86spdVew11YmBVeZXy7hY8/wX8K6ki1mug5MsoUh+EHn1UarO2Pg==",
+  "content_sha512": "I+GNKGg2xCHueRd1m9PzeEW7WLbNNLznmTuEi8/vZX71HudUbx1UTwlGkiwMri7JLl8hGaIAWnA/GONhu+LOyQ==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "system.security.cryptography.csp",
+  "version": "4.3.0",
+  "sha512": "QzF1kXR6GPUvaDGH4Jrf4OA1c+baxDC/O6E/RAzbHHux+SBTadXzsqDz/flgTVuh5tlKiZol0sUz5FMzhXjzUQ==",
+  "content_sha512": "X4s/FCkEUnRGnwR3aSfVIkldBmtURMhmexALNTwpjklzxWU7yjMk7GHLKOZTNkgnWnE0q7+BCf9N2LVRWxewaA==",
+  "parts": [
+    "part-0000"
+  ]
+}

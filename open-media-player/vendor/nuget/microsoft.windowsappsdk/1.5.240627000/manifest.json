@@ -1,0 +1,11 @@
+{
+  "id": "microsoft.windowsappsdk",
+  "version": "1.5.240627000",
+  "sha512": "dGxfbPUSQdyFEjHmSQNAc9Px/T/AHZsOpEkwcnZtAllQ5GLabRM2Zs9JFoFXx7xVdgp966LKyhRNiFIhbVSvYw==",
+  "content_sha512": "qzzWG8rxZyzKzBuUdwr4ApezMINf+NT2b8EiEE5fchczNJJmDwlHImMWxX1pHK1W8Yby99alqLyC8DB0fIrhuA==",
+  "parts": [
+    "part-0000",
+    "part-0001",
+    "part-0002"
+  ]
+}

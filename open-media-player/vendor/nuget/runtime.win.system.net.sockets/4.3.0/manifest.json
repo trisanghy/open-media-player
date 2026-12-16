@@ -1,0 +1,9 @@
+{
+  "id": "runtime.win.system.net.sockets",
+  "version": "4.3.0",
+  "sha512": "1wtWTVO+EmZb1N20zmTmD+9C0XxoNopseHfgWfQfMhi7tyhnFit0C/O9NjMEOX6svajEjqT4PS0+yVjBHSNJPQ==",
+  "content_sha512": "FK/2gX6MmuLIKNCGsV59Fe4IYrLrI5n9pQ1jh477wiivEM/NCXDT2dRetH5FSfY0bQ+VgTLcS3zcmjQ8my3nxQ==",
+  "parts": [
+    "part-0000"
+  ]
+}

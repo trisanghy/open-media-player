@@ -1,0 +1,9 @@
+{
+  "id": "runtime.any.system.globalization.calendars",
+  "version": "4.3.0",
+  "sha512": "GQU7UCtxYK9vawvFszSo0ST3f2tEGJkylPtIXQuzGM1ul829qb+MmSc2YohBPK1yCcnYFWpUJaYyDEU6iAT7PQ==",
+  "content_sha512": "M1r+760j1CNA6M/ZaW6KX8gOS8nxPRqloqDcJYVidRG566Ykwcs29AweZs2JF+nMOCgWDiMfPSTMfvwOI9F77w==",
+  "parts": [
+    "part-0000"
+  ]
+}

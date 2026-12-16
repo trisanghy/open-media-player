@@ -1,0 +1,9 @@
+{
+  "id": "runtime.win.system.console",
+  "version": "4.3.1",
+  "sha512": "N0iv8NcfX/K/oBu87Der/jK+n/dPCEpmIF+/LBdom9TV1x9Coh5wBsBwsOzQctCiw7gru7rCNiogm9HmDwWxRw==",
+  "content_sha512": "vHPXC3B18dxhyipVce8xQT1MQv1o5srYZqBlCNu9p9MNjhgGOntdQh/Xh2X4o7M2F839YUcQiGwu8Q498FyDjg==",
+  "parts": [
+    "part-0000"
+  ]
+}
