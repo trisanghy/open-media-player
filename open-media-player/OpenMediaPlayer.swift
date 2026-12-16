@@ -8426,6 +8426,7 @@ private struct OMPSwipePreview:View{
     var initialImage:NSImage? = nil
     var musicSize:CGFloat? = nil
     var musicCompact=false
+    var musicActionScale:CGFloat=1
     var musicPanel:Color = .black
     var favorite=false
     @OMPState private var image:NSImage?
@@ -8435,13 +8436,16 @@ private struct OMPSwipePreview:View{
                 if item.kind == .photos{photoBackground}else if item.kind == .music{Color.clear}else{Color.black}
                 if item.kind == .music{
                     let side=musicSize ?? min(geo.size.width*0.62,geo.size.height*0.57)
-                    VStack(alignment:.ompAlbumSleeveCenter,spacing:musicCompact ? 6:12){
+                    OMPMusicFixedArtworkStack(coverSize:side,compact:musicCompact,actionScale:musicActionScale){
                         OMPAlbumArtwork(size:side,cover:initialImage ?? image ?? OMPMediaThumbnail.cached(item.id),accent:accent,panel:musicPanel,record:true,songID:item.id,artworkPending:initialImage == nil && image == nil,preview:true).equatable()
-                            .alignmentGuide(.ompAlbumSleeveCenter){dimensions in dimensions[HorizontalAlignment.leading]+side/2}
-                        Text(title).font(.system(size:musicCompact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
-                        Text(artist.isEmpty ? " ":artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    } title:{
+                        Text(title)
+                    } artist:{
+                        Text(artist.isEmpty ? " ":artist)
+                    } actions:{
                         HStack(spacing:7){ForEach([favorite ? "heart.fill":"heart","list.bullet","pencil"],id:\.self){glyph in Image(systemName:glyph).font(.system(size:17,weight:.medium)).frame(width:40,height:40)}}
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .scaleEffect(musicActionScale).frame(height:40*musicActionScale)
+                    }
                 }else if let image=initialImage ?? image{
                     Image(nsImage:image).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius:item.kind == .photos ? photoRadius:0))
@@ -12695,12 +12699,50 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
         }.frame(width:m.size.width,height:m.size.height)
     }
 }
+// Keep the sleeve, metadata and action row at identical coordinates for
+// every track, including the adjacent swipe page. The title fits its slot
+// instead of changing the stack's intrinsic height or horizontal alignment.
+private struct OMPMusicFixedArtworkStack<Artwork:View,Title:View,Artist:View,Actions:View>:View{
+    let coverSize:CGFloat
+    let compact:Bool
+    let actionScale:CGFloat
+    @ViewBuilder var artwork:()->Artwork
+    @ViewBuilder var title:()->Title
+    @ViewBuilder var artist:()->Artist
+    @ViewBuilder var actions:()->Actions
+    var body:some View{
+        GeometryReader{geo in
+            // Reserve the same right-hand record/spectrum extension even in a preview.
+            let width=max(1,min(geo.size.width, max(coverSize*1.35, 210*actionScale)))
+            VStack(alignment:.ompAlbumSleeveCenter,spacing:compact ? 6:12){
+                artwork()
+                    .frame(width:coverSize*1.24,height:coverSize,alignment:.leading)
+                    .alignmentGuide(.ompAlbumSleeveCenter){dimensions in dimensions[HorizontalAlignment.leading]+coverSize/2}
+                title()
+                    .font(.system(size:compact ? 17:27,weight:.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.45).allowsTightening(true)
+                    .multilineTextAlignment(.center)
+                    .frame(width:width,height:compact ? 22:34)
+                    .alignmentGuide(.ompAlbumSleeveCenter){$0[HorizontalAlignment.center]}
+                artist()
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .frame(width:width,height:18)
+                    .alignmentGuide(.ompAlbumSleeveCenter){$0[HorizontalAlignment.center]}
+                actions()
+                    .frame(width:width,height:40*actionScale)
+                    .alignmentGuide(.ompAlbumSleeveCenter){$0[HorizontalAlignment.center]}
+            }.frame(width:geo.size.width,height:geo.size.height)
+        }
+    }
+}
 private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
     let songID:String?
     let title:String
     let artist:String
     let compact:Bool
     let coverSize:CGFloat
+    let actionScale:CGFloat
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     @ViewBuilder var artwork:()->Artwork
@@ -12708,18 +12750,15 @@ private struct OMPMusicArtworkColumn<Artwork:View,Actions:View>:View{
     @OMPState private var metadataOpacity:Double=1
     var body:some View{
         let reduceMotion=systemReduceMotion || !effectsEnabled
-        VStack(alignment:.ompAlbumSleeveCenter,spacing:compact ? 6:12){
+        OMPMusicFixedArtworkStack(coverSize:coverSize,compact:compact,actionScale:actionScale){
             artwork()
-                // The square cover starts at the leading edge; the vinyl and
-                // radial spectrum extend to the right without moving its center.
-                .alignmentGuide(.ompAlbumSleeveCenter){dimensions in dimensions[HorizontalAlignment.leading]+coverSize/2}
-            // Stable text identity: never mount outgoing and incoming labels together.
-            Text(title).font(.system(size:compact ? 17:27,weight:.semibold)).lineLimit(2).multilineTextAlignment(.center)
-                .opacity(metadataOpacity).animation(nil,value:title)
-            Text(artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                .opacity(metadataOpacity).animation(nil,value:artist)
+        } title:{
+            Text(title).opacity(metadataOpacity).animation(nil,value:title)
+        } artist:{
+            Text(artist.isEmpty ? " ":artist).opacity(metadataOpacity).animation(nil,value:artist)
+        } actions:{
             actions()
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
             .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
                 withTransaction(tx){metadataOpacity=reduceMotion ? 1:0.76}
@@ -12892,7 +12931,7 @@ private struct OMPTVPresentation:View{
                 if state.current?.kind == .music{
                     OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:reduceMotion).equatable()
                     OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:60){
-                        OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
+                        OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize,actionScale:m.actionScale){
                             OMPAlbumCoverReader(model:state.coverState,size:m.artSize,accent:palette.accent,panel:palette.panel,
                                 spectrum:m.radial ? OMPSpectrumView(state:state,style:spectrumStyle,reduceMotion:reduceMotion,recordRim:true,refreshRate:60):nil,
                                 songID:state.current?.id,artworkPending:state.musicArtworkPending).equatable()
@@ -16260,7 +16299,7 @@ struct PlayerView: View {
         guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showEditMetadata,!showSpectrumPicker,!showLyricTypography,!musicControlsHover,state.current?.kind == .music else{return false}
         return handleHorizontalMediaSwipe(event,width:width)
     }
-    private func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,@ViewBuilder content:()->Content)->some View{
+    private func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,musicActionScale:CGFloat=1,@ViewBuilder content:()->Content)->some View{
         // Build the view value now, rather than capturing a non-escaping
         // builder in GeometryReader's stored closure.
         let page=content()
@@ -16280,14 +16319,14 @@ struct PlayerView: View {
                         .offset(x:swipeFraction*geo.size.width)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }else if let snapshot=swipeOutgoingMedia,!reduceMotion{
-                    OMPSwipePreview(item:snapshot.item,accent:accent,title:snapshot.title,artist:snapshot.artist,initialImage:snapshot.image,musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(snapshot.item.id))
+                    OMPSwipePreview(item:snapshot.item,accent:accent,title:snapshot.title,artist:snapshot.artist,initialImage:snapshot.image,musicSize:musicSize,musicCompact:musicCompact,musicActionScale:musicActionScale,musicPanel:panel,favorite:state.favorites.contains(snapshot.item.id))
                         .id(snapshot.item.id)
                         .frame(width:geo.size.width,height:geo.size.height)
                         .offset(x:swipeFraction*geo.size.width)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }else if let item=swipePreview,!reduceMotion{
                     OMPArtworkRevisionReader(id:item.id){
-                        OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,initialImage:state.musicPreviewArtwork(item),musicSize:musicSize,musicCompact:musicCompact,musicPanel:panel,favorite:state.favorites.contains(item.id))
+                        OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,initialImage:state.musicPreviewArtwork(item),musicSize:musicSize,musicCompact:musicCompact,musicActionScale:musicActionScale,musicPanel:panel,favorite:state.favorites.contains(item.id))
                     }.id(item.id)
                         .frame(width:geo.size.width,height:geo.size.height)
                         .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
@@ -19371,8 +19410,8 @@ struct PlayerView: View {
             let m=OMPMusicLayoutMetrics(size:geo.size,fullscreen:musicFullscreen,showCard:prefs.showLyrics,expandedLyrics:expandedLyrics,spectrumEnabled:prefs.spectrumEnabled && !prefs.benchmarkSpectrumSuppressed,spectrumStyle:prefs.spectrumStyle,controlsVisible:musicControlsVisible,controlScale:transportScale(geo.size,fullscreen:musicFullscreen),transportBase:transportBaseHeight(musicFullscreen),benchmarkRenderSuppressed:prefs.benchmarkSpectrumRenderSuppressed)
             OMPMusicPresentationLayout(state:state,songID:state.current?.id,playing:state.playing,metrics:m,reduceMotion:reduceMotion,refreshRate:spectrumRefreshRate){
                 ZStack{
-                    swipePage(musicSize:m.artSize,musicCompact:m.compact){
-                        OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize){
+                    swipePage(musicSize:m.artSize,musicCompact:m.compact,musicActionScale:m.actionScale){
+                        OMPMusicArtworkColumn(songID:state.current?.id,title:state.trackTitle.isEmpty ? (state.current?.name ?? I18n.text("Ready to play.")):state.trackTitle,artist:state.artist.isEmpty ? " ":state.artist,compact:m.compact,coverSize:m.artSize,actionScale:m.actionScale){
                             OMPInteractiveMusicArtwork(songID:state.current?.id,size:m.artSize,reduceMotion:reduceMotion,playback:toggleMusicCoverPlayback){cat in
                                 musicArtwork(m.artSize,djCat:cat)
                             }
