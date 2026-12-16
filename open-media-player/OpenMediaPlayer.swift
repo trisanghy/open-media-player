@@ -9278,6 +9278,16 @@ private final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
     override func touchesCancelled(with event:NSEvent){state = .failed}
     override func reset(){super.reset();origin=nil;latest = .zero}
 }
+// Accept only events already delivered by AppKit to this OMP window.
+// For non-key windows additionally require the actual topmost window at
+// the pointer. Never activate/order the host or monitor other apps globally.
+private func ompAcceptsHoveredGesture(_ event:NSEvent,window:NSWindow)->Bool{
+    guard event.window === window,window.isVisible,!window.isMiniaturized,
+          window.ompModalChild==nil,NSApp.modalWindow==nil else{return false}
+    if NSApp.isActive && window.isKeyWindow{return true}
+    return window.occlusionState.contains(.visible) &&
+        NSWindow.windowNumber(at:NSEvent.mouseLocation,belowWindowWithWindowNumber:0)==window.windowNumber
+}
 // Mouse input stays independent from the trackpad preference and recognizer.
 // Own a complete left-button sequence so releasing a drag never toggles play.
 private struct OMPMediaMouseProbe:NSViewRepresentable{
@@ -9321,7 +9331,8 @@ private struct OMPMediaMouseProbe:NSViewRepresentable{
                 return nil
             }
             if event.type == .leftMouseDown{pressedID=nil;dragged=false}
-            guard active,view.bounds.contains(p),policy.eligible(),let id=policy.mediaID() else{return event}
+            let hoverWheel=event.type == .scrollWheel && !view.isHiddenOrHasHiddenAncestor && ompAcceptsHoveredGesture(event,window:window)
+            guard (active || hoverWheel),view.bounds.contains(p),policy.eligible(),let id=policy.mediaID() else{return event}
             switch event.type{
             case .scrollWheel:
                 // Precise trackpad scrolling, pinching and momentum keep their
@@ -9482,9 +9493,9 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             guard let c,c.enabled,let view=c.view,let window=view.window,
                   window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.width>0,view.bounds.height>0 else{return event}
-            let normal=event.window === window && window.isKeyWindow
+            let normal=ompAcceptsHoveredGesture(event,window:window)
             let fallback=c.fullscreenFallback && NSApp.isActive && (event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))))
-            guard normal || fallback else{return event}
+            guard normal || fallback else{if event.phase.contains(.ended) || event.phase.contains(.cancelled){c.trackingGesture=false};return event}
             // Pinch events can carry the location from gesture recognition.
             // Use the actual mouse position for the untransformed canvas.
             let location=window.convertPoint(fromScreen:NSEvent.mouseLocation)
@@ -9493,7 +9504,10 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             let continuing=c.trackingGesture && !event.phase.contains(.began)
             guard view.bounds.contains(p) || continuing else{if ending{c.trackingGesture=false};return event}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
-            let handled=c.verticalScroll(event,p:p,size:view.bounds.size,anchor:anchor) || c.handle?(event,view.bounds.size,anchor)==true
+            // Fullscreen transitions still require an active key host; ordinary
+            // swipe/pan/zoom does not. Background input must not raise the app.
+            let activeHost=NSApp.isActive && (window.isKeyWindow || fallback)
+            let handled=(activeHost && c.verticalScroll(event,p:p,size:view.bounds.size,anchor:anchor)) || c.handle?(event,view.bounds.size,anchor)==true
             if ending{c.trackingGesture=false}
             else if handled && !event.phase.isEmpty{c.trackingGesture=true}
             return handled ? nil:event
@@ -16880,7 +16894,16 @@ struct PlayerView: View {
         }
     }
     private func handleViewportGesture(_ event:NSEvent,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
-        handleViewportGesture(OMPGestureInput(event),size:size,anchor:anchor,photo:photo)
+        // AppKit may route native pinch only to a key window. Option +
+        // trackpad scroll provides hover zoom without activating the window.
+        if event.type == .scrollWheel,event.hasPreciseScrollingDeltas,event.modifierFlags.contains(.option),
+           event.momentumPhase.isEmpty,mouseCanvasEligible(photo:photo),
+           abs(event.scrollingDeltaY)>0,abs(event.scrollingDeltaY)>=abs(event.scrollingDeltaX){
+            let delta=Double(event.scrollingDeltaY)*(event.isDirectionInvertedFromDevice ? -1:1)
+            updateMouseViewport(photo:photo,size:size,anchor:anchor,wheel:delta/10)
+            return true
+        }
+        return handleViewportGesture(OMPGestureInput(event),size:size,anchor:anchor,photo:photo)
     }
     private func handleViewportGesture(_ event:OMPGestureInput,size:CGSize,anchor:CGPoint,photo:Bool)->Bool{
         guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,(!state.casting || photo) else{return false}
