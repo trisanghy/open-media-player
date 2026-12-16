@@ -129,10 +129,8 @@ PY
 fi
 # Actual playback must be independently verified, never inferred from a clock.
 rm -f dist/playback.json dist/playback-real.png dist/playback-failed.png dist/playback-failure.txt dist/playback.json.surface-request dist/playback.json.surface-result dist/playback-return-real.png
-ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=640x360:rate=25' -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 30 -c:v libx264 -pix_fmt yuv420p -preset ultrafast -g 25 -c:a aac dist/fixture.mkv
+python3 ci/prepare-fixtures.py mac dist
 cp dist/fixture.mkv dist/fixture-next.mkv
-printf '%s\n' '[00:00.00] Synthetic test opening' '[00:05.00] First checkpoint' '[00:12.00] Selected lyric checkpoint' '[00:18.00] Final checkpoint' >dist/fixture.lrc
-printf '%s\n' '1' '00:00:00,000 --> 00:00:08,000' 'Synthetic subtitle' '' '2' '00:00:12,000 --> 00:00:16,000' 'Seek checkpoint' >dist/fixture.srt
 CI=true MEDIA_SMOKE_FILE="$PWD/dist/fixture.mkv" MEDIA_SMOKE_REPORT="$PWD/dist/playback.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/playback.log 2>&1 &
 PID=$!
 for n in $(seq 1 60); do
