@@ -24,9 +24,16 @@ PY
 # Optimistic contents API write; never force-push or overwrite a newer release.
 gh api "repos/$repo/contents/$path?ref=$branch" > "$work/current.json"
 python3 - "$work/current.json" "$work/manifest.json" <<'PY'
-import base64,json,sys
+import base64,json,re,sys
 old=json.loads(base64.b64decode(json.load(open(sys.argv[1]))["content"]))
 new=json.load(open(sys.argv[2]))
+def version(m):
+    names=[a["name"] for a in m["assets"] if a["name"].endswith(".dmg")]
+    assert len(names)==1
+    match=re.fullmatch(r"OpenMediaPlayer-([0-9.]+)-mac-arm64-[0-9a-f]{8}\.dmg",names[0])
+    assert match
+    return tuple(map(int,match[1].split(".")))
+assert version(old)<=version(new),"Refusing version downgrade"
 assert old["published_at"]<=new["published_at"],"Refusing stale publication"
 PY
 blob="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha"])' "$work/current.json")"
