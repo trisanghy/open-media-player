@@ -321,7 +321,9 @@ jobs:
         continue-on-error: true
         run: bash open-media-player/ci/archive-build-reuse.sh
   windows-preview:
-    name: Windows x64 build and playback smoke
+    name: Windows x64 build and playback smoke (after Mac)
+    needs: [preview]
+    if: ${{ success() && needs.preview.outputs.dmg == 'success' }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
