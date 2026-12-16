@@ -2584,7 +2584,7 @@ private final class OMPPhotoWindowSnapshot{
             if window.level != .normal{window.level = .normal}
             let options:NSApplication.PresentationOptions=hideSystemChrome ? [.hideDock,.hideMenuBar]:[.autoHideDock,.autoHideMenuBar]
             markPhase("windowAppearance", &phaseStart)
-            if NSApp.presentationOptions != options{NSApp.presentationOptions=options}
+            if NSApp.isActive && NSApp.presentationOptions != options{NSApp.presentationOptions=options}
             markPhase("presentationOptions", &phaseStart)
         }else{
             window.styleMask.insert(.fullSizeContentView)
@@ -2604,7 +2604,7 @@ private final class OMPPhotoWindowSnapshot{
         // The geometry and fullscreen state still change in this transaction.
         transitionFrame(target,in:window,animated:animated)
         markPhase("frame", &phaseStart)
-        if !window.isKeyWindow || !window.isVisible{window.makeKeyAndOrderFront(nil)}
+        if NSApp.isActive && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
         if !frameChanged{window.contentView?.needsLayout=true}
         markPhase("layoutAndFocus", &phaseStart)
     }
@@ -2618,7 +2618,7 @@ private final class OMPPhotoWindowSnapshot{
             CATransaction.commit()
             NSAnimationContext.endGrouping()
         }
-        if NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
+        if NSApp.isActive && NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         markPhase("presentationOptions", &phaseStart)
         guard let window else{return}
         let frameChanged=window.frame != frame
@@ -2640,7 +2640,7 @@ private final class OMPPhotoWindowSnapshot{
         transitionFrame(frame,in:window,animated:animated)
         markPhase("frame", &phaseStart)
         if !frameChanged{window.contentView?.needsLayout=true}
-        if window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
+        if NSApp.isActive && window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
         markPhase("layoutAndFocus", &phaseStart)
     }
 }
@@ -9397,7 +9397,11 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             // borderless host is temporarily between key-window notifications.
             let activeHost=window.isKeyWindow || (fullscreenFallback && NSApp.isActive &&
                 (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window)))
-            guard activeHost else{return false}
+            // For a visible non-key host, AppKit still owns the event.
+            let screenPoint=window.convertPoint(toScreen:view.convert(p,to:nil))
+            let hovered=window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible) &&
+                NSWindow.windowNumber(at:screenPoint,belowWindowWithWindowNumber:0)==window.windowNumber
+            guard activeHost || hovered else{return false}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
             return fullscreenRegion?(view.bounds.size,anchor)==true
         }
@@ -9504,10 +9508,9 @@ private struct OMPViewportGestureProbe:NSViewRepresentable{
             let continuing=c.trackingGesture && !event.phase.contains(.began)
             guard view.bounds.contains(p) || continuing else{if ending{c.trackingGesture=false};return event}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
-            // Fullscreen transitions still require an active key host; ordinary
-            // swipe/pan/zoom does not. Background input must not raise the app.
-            let activeHost=NSApp.isActive && (window.isKeyWindow || fallback)
-            let handled=(activeHost && c.verticalScroll(event,p:p,size:view.bounds.size,anchor:anchor)) || c.handle?(event,view.bounds.size,anchor)==true
+            // Use the same window-local hover eligibility for both axes.
+            // No global event monitor or activation of another window.
+            let handled=c.verticalScroll(event,p:p,size:view.bounds.size,anchor:anchor) || c.handle?(event,view.bounds.size,anchor)==true
             if ending{c.trackingGesture=false}
             else if handled && !event.phase.isEmpty{c.trackingGesture=true}
             return handled ? nil:event
