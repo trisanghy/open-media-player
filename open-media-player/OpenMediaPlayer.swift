@@ -21041,7 +21041,7 @@ struct PlayerView: View {
                 HStack{
                     Button{copyCoverPromptTXT()}label:{Label(coverLabel("Prompt TXT","Prompt TXT"),systemImage:"doc.text")}
                     Button{copyCoverRestorationCommand()}label:{Label(coverLabel("Lệnh ngắn","Short command"),systemImage:"text.badge.plus")}
-                    Button{showCoverComparison=true}label:{Label(coverLabel("So sánh","Compare"),systemImage:"square.split.2x1")}
+                    Button{showCoverComparison=true}label:{Label(coverLabel("Bảng xếp hạng","Benchmarks"),systemImage:"chart.bar.xaxis")}
                     Spacer(minLength:0)
                 }
             }.buttonStyle(.bordered).disabled(coverExchangeBusy)
@@ -21072,7 +21072,18 @@ struct PlayerView: View {
             }
             Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        .sheet(isPresented:$showCoverComparison){OMPCoverComparisonView(vietnamese:uiLanguage=="vi").ompDismissibleSheet($showCoverComparison)}
+        .sheet(isPresented:$showCoverComparison){
+            VStack(alignment:.leading,spacing:16){
+                HStack{
+                    Text(coverLabel("So sánh AI và thuật toán","AI and algorithm benchmarks")).font(.title2.bold())
+                    Spacer()
+                    Button(coverLabel("Xong","Done")){showCoverComparison=false}
+                }
+                Text(coverLabel("Kết quả thử nghiệm lịch sử · 155 ảnh","Historical test results · 155 covers")).foregroundStyle(.secondary)
+                coverBenchmarkTable
+                Spacer(minLength:0)
+            }.padding(24).frame(minWidth:660,minHeight:380).ompDismissibleSheet($showCoverComparison)
+        }
     }
     private var coverBenchmarkTable:some View{
         let rows:[(String,String,String,String)]=[
