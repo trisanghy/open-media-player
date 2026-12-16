@@ -767,7 +767,10 @@
       "Copy prompt TXT only": "Copy prompt TXT only",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.",
       "Show standalone prompt TXT": "Show standalone prompt TXT",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits."
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.",
+      "Latest published DMG installed": "Latest published DMG installed",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.",
+      "Could not verify the source branch HEAD.": "Could not verify the source branch HEAD."
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1511,7 +1514,10 @@
       "Copy prompt TXT only": "Sao chép riêng prompt TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Đã sao chép riêng tệp prompt TXT. Dán riêng tệp này; đính kèm ZIP ảnh bìa và manifest riêng nếu cần.",
       "Show standalone prompt TXT": "Hiện tệp prompt TXT riêng",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Để có kết quả tốt nhất, ưu tiên ChatGPT Work, ChatGPT Go (Think), Plus (mức suy luận cao khi khả dụng) hoặc Antigravity. Chọn phiên có quyền đọc và công cụ xử lý ảnh; kết quả phụ thuộc công cụ và giới hạn thực tế."
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Để có kết quả tốt nhất, ưu tiên ChatGPT Work, ChatGPT Go (Think), Plus (mức suy luận cao khi khả dụng) hoặc Antigravity. Chọn phiên có quyền đọc và công cụ xử lý ảnh; kết quả phụ thuộc công cụ và giới hạn thực tế.",
+      "Latest published DMG installed": "Đang dùng DMG mới nhất đã phát hành",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "Mã nguồn trên nhánh khác bản DMG đã phát hành. Bản mới có thể đang chờ CI hoặc công bố.",
+      "Could not verify the source branch HEAD.": "Không xác minh được mã nguồn mới nhất của nhánh."
     },
     "es": {
       "Ready": "Listo",
@@ -1737,7 +1743,10 @@
       "Copy prompt TXT only": "Copiar solo el prompt TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Se copió el prompt TXT como archivo individual. Pégalo por separado; adjunta el ZIP y el manifiesto por separado si es necesario.",
       "Show standalone prompt TXT": "Mostrar el prompt TXT individual",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Para mejores resultados, usa preferentemente ChatGPT Work, ChatGPT Go (Think), Plus (razonamiento alto si está disponible) o Antigravity. Elige una sesión con acceso a imágenes y herramientas de procesamiento; los resultados dependen de las herramientas y límites."
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Para mejores resultados, usa preferentemente ChatGPT Work, ChatGPT Go (Think), Plus (razonamiento alto si está disponible) o Antigravity. Elige una sesión con acceso a imágenes y herramientas de procesamiento; los resultados dependen de las herramientas y límites.",
+      "Latest published DMG installed": "Último DMG publicado instalado",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "La rama difiere del DMG publicado. El código más reciente puede estar pendiente de CI o publicación.",
+      "Could not verify the source branch HEAD.": "No se pudo verificar HEAD de la rama."
     },
     "pt-BR": {
       "Ready": "Pronto",
@@ -2011,7 +2020,10 @@
       "Copy prompt TXT only": "仅复制提示词 TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "已将提示词 TXT 作为单个文件复制。请单独粘贴，必要时分别添加封面 ZIP 和清单。",
       "Show standalone prompt TXT": "显示独立提示词 TXT",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "为获得更好的效果，优先使用 ChatGPT Work、ChatGPT Go（Think）、Plus（如可用，选择高推理）或 Antigravity。请选择支持读取和处理图像的会话；结果取决于可用工具和限制。"
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "为获得更好的效果，优先使用 ChatGPT Work、ChatGPT Go（Think）、Plus（如可用，选择高推理）或 Antigravity。请选择支持读取和处理图像的会话；结果取决于可用工具和限制。",
+      "Latest published DMG installed": "已安装最新发布的 DMG",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "分支 HEAD 与已发布 DMG 不同。较新的源代码可能正在等待 CI 或发布。",
+      "Could not verify the source branch HEAD.": "无法验证分支 HEAD。"
     },
     "th": {
       "Ready": "พร้อม",
@@ -2368,7 +2380,10 @@
       "Copy prompt TXT only": "プロンプト TXT のみコピー",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "プロンプト TXT を単一ファイルとしてコピーしました。個別に貼り付け、必要に応じて ZIP とマニフェストも個別に添付してください。",
       "Show standalone prompt TXT": "単独のプロンプト TXT を表示",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "より良い結果には ChatGPT Work、ChatGPT Go（Think）、Plus（利用可能なら高い推論レベル）、または Antigravity を推奨します。画像アクセスと処理ツールが使えるセッションを選んでください。結果はツールと制限に依存します。"
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "より良い結果には ChatGPT Work、ChatGPT Go（Think）、Plus（利用可能なら高い推論レベル）、または Antigravity を推奨します。画像アクセスと処理ツールが使えるセッションを選んでください。結果はツールと制限に依存します。",
+      "Latest published DMG installed": "公開済みの最新 DMG を使用中",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "ブランチ HEAD は公開済み DMG と異なります。新しいソースは CI または公開待ちの可能性があります。",
+      "Could not verify the source branch HEAD.": "ブランチ HEAD を確認できませんでした。"
     },
     "ko": {
       "Ready to play": "재생 준비 완료",
@@ -2581,7 +2596,10 @@
       "Copy prompt TXT only": "프롬프트 TXT만 복사",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "프롬프트 TXT를 단일 파일로 복사했습니다. 별도로 붙여넣고 필요하면 ZIP과 매니페스트도 개별 첨부하세요.",
       "Show standalone prompt TXT": "개별 프롬프트 TXT 표시",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "더 좋은 결과를 위해 ChatGPT Work, ChatGPT Go(Think), Plus(가능한 경우 높은 추론 수준) 또는 Antigravity를 권장합니다. 이미지 접근 및 처리 도구가 있는 세션을 선택하세요. 결과는 도구와 제한에 따라 달라집니다."
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "더 좋은 결과를 위해 ChatGPT Work, ChatGPT Go(Think), Plus(가능한 경우 높은 추론 수준) 또는 Antigravity를 권장합니다. 이미지 접근 및 처리 도구가 있는 세션을 선택하세요. 결과는 도구와 제한에 따라 달라집니다.",
+      "Latest published DMG installed": "최신 공개 DMG 설치됨",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "브랜치 HEAD가 공개 DMG와 다릅니다. 최신 소스가 CI 또는 공개를 기다리는 중일 수 있습니다.",
+      "Could not verify the source branch HEAD.": "브랜치 HEAD를 확인하지 못했습니다."
     },
     "ru": {
       "Ready to play": "Готово к воспроизведению",
@@ -2794,7 +2812,10 @@
       "Copy prompt TXT only": "Копировать только TXT с промптом",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "TXT с промптом скопирован отдельным файлом. Вставьте его отдельно; при необходимости прикрепите ZIP и манифест отдельно.",
       "Show standalone prompt TXT": "Показать отдельный TXT с промптом",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Для лучших результатов предпочтительны ChatGPT Work, ChatGPT Go (Think), Plus (высокий уровень рассуждения, если доступен) или Antigravity. Выбирайте сеанс с доступом к изображениям и инструментам обработки; результат зависит от инструментов и ограничений."
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Для лучших результатов предпочтительны ChatGPT Work, ChatGPT Go (Think), Plus (высокий уровень рассуждения, если доступен) или Antigravity. Выбирайте сеанс с доступом к изображениям и инструментам обработки; результат зависит от инструментов и ограничений.",
+      "Latest published DMG installed": "Установлен последний опубликованный DMG",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "HEAD ветки отличается от опубликованного DMG. Новый код может ожидать CI или публикации.",
+      "Could not verify the source branch HEAD.": "Не удалось проверить HEAD ветки."
     },
     "fr": {
       "Ready to play": "Prêt à lire",
@@ -3007,7 +3028,10 @@
       "Copy prompt TXT only": "Copier uniquement le prompt TXT",
       "Prompt TXT copied as a single file. Paste it separately; attach the cover ZIP and manifest separately if needed.": "Le prompt TXT a été copié comme fichier unique. Collez-le séparément ; joignez le ZIP et le manifeste séparément si nécessaire.",
       "Show standalone prompt TXT": "Afficher le prompt TXT individuel",
-      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Pour de meilleurs résultats, privilégiez ChatGPT Work, ChatGPT Go (Think), Plus (raisonnement élevé si disponible) ou Antigravity. Choisissez une session avec accès aux images et outils de traitement ; les résultats dépendent des outils et limites."
+      "For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.": "Pour de meilleurs résultats, privilégiez ChatGPT Work, ChatGPT Go (Think), Plus (raisonnement élevé si disponible) ou Antigravity. Choisissez une session avec accès aux images et outils de traitement ; les résultats dépendent des outils et limites.",
+      "Latest published DMG installed": "Dernier DMG publié installé",
+      "Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.": "Le HEAD de la branche diffère du DMG publié. Une source plus récente peut attendre la CI ou la publication.",
+      "Could not verify the source branch HEAD.": "Impossible de vérifier le HEAD de la branche."
     }
   },
   "preview": [

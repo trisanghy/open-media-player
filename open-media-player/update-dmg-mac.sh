@@ -25,7 +25,7 @@ cleanup(){
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-download(){ /usr/bin/curl -fsSL --retry 3 --connect-timeout 15 --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
+download(){ /usr/bin/curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -H 'Cache-Control: no-cache' --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
 api="https://api.github.com/repos/$repo/releases"
 if [[ "$channel" == stable ]]; then download "$api/latest" "$work/releases.json"; else download "$api?per_page=100" "$work/releases.json"; fi
 cat > "$work/parse.js" <<'JXA'
@@ -56,7 +56,22 @@ JXA
 record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/releases.json" "$channel" "$prefix")"
 IFS=$'\t' read -r version sha date dmg_url checksum_url dmg_name tag <<< "$record"
 [[ -n "$version" && "$sha" =~ ^[0-9a-f]{40}$ && -n "$tag" && -n "$dmg_url" && -n "$checksum_url" ]] || exit 1
-if [[ "$mode" == list ]]; then printf 'OMP_VERSION\t%s\t%s\t%s\t%s DMG\n' "$version" "$sha" "$date" "$channel"; exit 0; fi
+if [[ "$mode" == list ]]; then
+  printf 'OMP_VERSION\t%s\t%s\t%s\t%s DMG\n' "$version" "$sha" "$date" "$channel"
+  if [[ "$channel" == nightly ]]; then
+    case "$prefix" in
+      nightly-lab-) source_branch=experiment/open-media-player-lab ;;
+      nightly-self-optimize-) source_branch=experiment/open-media-player-self-optimize ;;
+      nightly-main-) source_branch=main ;;
+      *) source_branch="" ;;
+    esac
+    if [[ -n "$source_branch" ]] && /usr/bin/curl -fsSL --connect-timeout 8 --max-time 15 -H 'Cache-Control: no-cache' "https://api.github.com/repos/$repo/commits/$source_branch" -o "$work/head.json"; then
+      head_sha="$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.import("Foundation");return JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],4,null))).sha;}' "$work/head.json" 2>/dev/null || true)"
+      if [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then printf 'OMP_SOURCE_HEAD\t%s\n' "$head_sha"; fi
+    fi
+  fi
+  exit 0
+fi
 [[ "$requested" == latest || "$requested" == "$sha" ]] || { echo "Release changed; scan again before installing." >&2; exit 1; }
 # With no explicit destination, locate the single installed copy.
 if [[ $# -lt 4 ]]; then

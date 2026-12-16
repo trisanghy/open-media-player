@@ -1192,37 +1192,54 @@ private struct OMPCoverComparisonView:View{
             Text(image.map{String($0.width)+" × "+String($0.height)+" px"} ?? "—").font(.caption).monospacedDigit().foregroundStyle(.secondary)
         }
     }
+    private var heading:some View{
+        HStack{
+            Text(tr("So sánh ảnh bìa","Compare covers")).font(.title2.bold())
+            Spacer()
+            Button(tr("Xong","Done")){dismiss()}.keyboardShortcut(.cancelAction)
+        }
+    }
+    private var fileControls:some View{
+        HStack{
+            Button{choose(true)}label:{Label(tr("ZIP gốc","Original ZIP"),systemImage:"folder")}
+            Text(original?.lastPathComponent ?? "—").lineLimit(1).foregroundStyle(.secondary)
+            Spacer()
+            Button{choose(false)}label:{Label(tr("ZIP mới","Restored ZIP"),systemImage:"folder")}
+            Text(restored?.lastPathComponent ?? "—").lineLimit(1).foregroundStyle(.secondary)
+        }.disabled(busy)
+    }
+    private var positionText:String{
+        guard pairs.indices.contains(index) else{return tr("Chọn hai ZIP để đối chiếu","Choose two ZIPs to compare")}
+        let position=String(index+1)+" / "+String(pairs.count)
+        return position+" · "+String(pairs[index].key.prefix(12))
+    }
+    private var navigationControls:some View{
+        HStack{
+            Button{index-=1}label:{Label(tr("Trước","Previous"),systemImage:"chevron.left")}.disabled(index<=0 || busy)
+            Spacer()
+            Text(positionText).font(.caption).monospacedDigit()
+            Spacer()
+            Button{index+=1}label:{Label(tr("Sau","Next"),systemImage:"chevron.right")}.disabled(index+1>=pairs.count || busy)
+        }
+    }
+    private var previewID:String{
+        let paths=[original?.path ?? "",restored?.path ?? ""]
+        return (paths+[String(index),String(pairs.count)]).joined(separator:"|")
+    }
     var body:some View{
         VStack(alignment:.leading,spacing:14){
-            HStack{
-                Text(tr("So sánh ảnh bìa","Compare covers")).font(.title2.bold())
-                Spacer()
-                Button(tr("Xong","Done")){dismiss()}.keyboardShortcut(.cancelAction)
-            }
-            HStack{
-                Button{choose(true)}label:{Label(tr("ZIP gốc","Original ZIP"),systemImage:"folder")}
-                Text(original?.lastPathComponent ?? "—").lineLimit(1).foregroundStyle(.secondary)
-                Spacer()
-                Button{choose(false)}label:{Label(tr("ZIP mới","Restored ZIP"),systemImage:"folder")}
-                Text(restored?.lastPathComponent ?? "—").lineLimit(1).foregroundStyle(.secondary)
-            }.disabled(busy)
+            heading
+            fileControls
             if busy{ProgressView().controlSize(.small)}
             if !message.isEmpty{Text(message).font(.caption).foregroundStyle(.secondary)}
             HStack(spacing:16){
                 artwork(before,title:tr("Gốc","Original"))
                 artwork(after,title:tr("Sau xử lý","Restored"))
             }
-            HStack{
-                Button{index-=1}label:{Label(tr("Trước","Previous"),systemImage:"chevron.left")}.disabled(index<=0 || busy)
-                Spacer()
-                if pairs.indices.contains(index){Text(String(index+1)+" / "+String(pairs.count)+" · "+String(pairs[index].key.prefix(12))).font(.caption).monospacedDigit()}
-                else{Text(tr("Chọn hai ZIP để đối chiếu","Choose two ZIPs to compare")).font(.caption).foregroundStyle(.secondary)}
-                Spacer()
-                Button{index+=1}label:{Label(tr("Sau","Next"),systemImage:"chevron.right")}.disabled(index+1>=pairs.count || busy)
-            }
+            navigationControls
             Text(tr("Chỉ xem trước; không thay đổi ảnh trong thư viện. Các mã thiếu hoặc trùng không được ghép.","Read-only preview; library artwork is not modified. Missing or duplicate IDs are excluded.")).font(.caption).foregroundStyle(.secondary)
         }.padding(20).frame(width:740)
-        .task(id:(original?.path ?? "")+"|"+(restored?.path ?? "")+"|"+String(index)+"|"+String(pairs.count)){await preview()}
+        .task(id:previewID){await preview()}
     }
 }
 
@@ -11420,6 +11437,7 @@ private final class OMPVersionUpdater:ObservableObject{
         })
     }
     @Published private(set) var results:[String:OMPSourceVersion]=[:]
+    @Published private(set) var nightlySourceHead:String?
     private var worker:Process?
     private var quitTimer:Timer?
     var currentSHA:String{Bundle.main.object(forInfoDictionaryKey:"OMPSourceSHA") as? String ?? ""}
@@ -11432,7 +11450,7 @@ private final class OMPVersionUpdater:ObservableObject{
     private func start(arguments:[String],listing:Bool,channel:String,beforeQuit:(()->Void)?=nil,canQuit:(()->Bool)?=nil,afterList:(()->Void)?=nil){
         guard worker==nil else{return}
         error=""
-        if listing{results.removeValue(forKey:channel)}
+        if listing{results.removeValue(forKey:channel);if channel=="nightly"{nightlySourceHead=nil}}
         let fm=FileManager.default
         guard let resource=Bundle.main.url(forResource:"omp-updater",withExtension:"sh") else{
             error="Updater is unavailable in this build";return
@@ -11472,6 +11490,13 @@ private final class OMPVersionUpdater:ObservableObject{
                         self.error=String(result.split(separator:"\n").suffix(5).joined(separator:"\n"))
                         if self.error.isEmpty{self.error="Update failed"}
                     }else if listing{
+                        if channel=="nightly"{
+                            self.nightlySourceHead=result.split(separator:"\n").compactMap{line -> String? in
+                                let parts=line.split(separator:"\t")
+                                guard parts.count==2,parts[0]=="OMP_SOURCE_HEAD",parts[1].count==40 else{return nil}
+                                return String(parts[1])
+                            }.first
+                        }
                         var seen=Set<String>()
                         self.versions=result.split(separator:"\n").compactMap{line in
                             let fields=line.split(separator:"\t",maxSplits:4,omittingEmptySubsequences:false).map(String.init)
@@ -11531,8 +11556,13 @@ private struct OMPUpdateSettings:View{
                 HStack{
                     Text(v.version+" · "+String(v.sha.prefix(8))+" · "+v.date).font(.caption.monospaced())
                     Spacer()
-                    if v.sha==updater.currentSHA{Text(I18n.text("You are up to date")).font(.caption)}
+                    if v.sha==updater.currentSHA{Text(I18n.text("Latest published DMG installed")).font(.caption)}
                     else{Button(I18n.text("Install DMG")){channel=key;confirm=true}.buttonStyle(.borderedProminent).tint(accent).disabled(busy || !installed)}
+                }
+                if key=="nightly"{
+                    if let head=updater.nightlySourceHead{
+                        if head != v.sha{Text(I18n.text("Branch HEAD differs from the published DMG. A newer source may be waiting for CI or publication.")+" ("+String(head.prefix(8))+")").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+                    }else{Text(I18n.text("Could not verify the source branch HEAD.")).font(.caption).foregroundStyle(.secondary)}
                 }
             }
         }
