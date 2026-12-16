@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-command ASO2 install/update; verified download branch, published releases or the pinned CI artifact, never OMP/ASO.
+# One-command ASO2 install/update; verify the dedicated download branch or public release, never OMP/ASO or stale artifacts.
 set -euo pipefail
 umask 077
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
@@ -29,7 +29,7 @@ fi
 arch="$(uname -m)"
 if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then arch=arm64; fi
 [[ "$arch" == arm64 || "$arch" == x86_64 ]] || fail 'Kiến trúc không hỗ trợ.'
-repo=trisanghy/open-media-player
+repo=trisanghy/trisanghy.github.io
 id=com.trisanghy.aso2
 userapp="$HOME/Applications/ASO2.app"
 systemapp="/Applications/ASO2.app"
@@ -322,37 +322,7 @@ elif [[ "$source" == release ]]; then
     curl_get "$base/SHA256SUMS" "$work/SHA256SUMS"
     curl_download "$base/$name" "$work/$name"
 else
-    if [[ "$arch" == arm64 ]]; then
-        artifact=16840926551
-        zipsha=68da57783d17be06b0f57187ff224bf4c421c214fa5103fbd0f5585fb63b14d0
-    else
-        artifact=16841250947
-        zipsha=f8ef44e2706ffdee175805821376b47c32a5fe0c3a4f28480fde2fffde03e18f
-    fi
-    if command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then
-        echo 'Đang tải artifact CI (tiến trình theo dung lượng đã nhận)...'
-        gh api "repos/$repo/actions/artifacts/$artifact/zip" > "$work/artifact.zip" &
-        download_pid=$!
-        while kill -0 "$download_pid" 2>/dev/null; do
-            bytes="$(wc -c < "$work/artifact.zip" | tr -d ' ')"
-            printf '\rĐã tải %s MiB...' "$((bytes / 1048576))" >&2
-            sleep 1
-        done
-        printf '\n' >&2
-        wait "$download_pid"
-    else
-        # A release may have appeared during discovery. Try the public exact tag.
-        if curl_get "$base/SHA256SUMS" "$work/SHA256SUMS" && curl_download "$base/$name" "$work/$name"; then
-            source=release
-        else
-            fail 'Release công khai chưa có; GitHub yêu cầu đăng nhập để tải artifact CI. Không tải từ nguồn không xác minh.'
-        fi
-    fi
-    if [[ "$source" == artifact ]]; then
-        [[ "$(shasum -a 256 "$work/artifact.zip" | awk '{print $1}')" == "$zipsha" ]] || fail 'Checksum artifact CI không khớp.'
-        unzip -p "$work/artifact.zip" SHA256SUMS > "$work/SHA256SUMS"
-        unzip -p "$work/artifact.zip" "$name" > "$work/$name"
-    fi
+    fail 'Nguồn cập nhật không hợp lệ; giữ nguyên ứng dụng hiện tại.'
 fi
 progress 65 'Tải hoàn tất. Đang kiểm tra SHA-256...'
 expected="$(awk -v n="$name" '$2==n {print $1}' "$work/SHA256SUMS")"
