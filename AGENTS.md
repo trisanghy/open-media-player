@@ -15,3 +15,5 @@ Only edit Open Media Player source in `trisanghy/open-media-player`, branch `exp
 - Mac and Windows have separate job-level concurrency so previous Windows work cannot hold the next Mac update in the workflow-level queue. Preserve exact compiler cache keys; a workflow-only change must not invalidate a verified executable. Record measured cold and warm build timings separately.
 
 - App update discovery must read the channel-specific verified manifest first, with a cache-busting request, and fall back to the Releases API only for unavailable/invalid metadata. Never treat a successful HTTP response containing an older generic release list as authoritative. Keep all DMG identity, signing and checksum checks.
+
+- Explicit user-requested Mac CI restart: use a preview commit marked `[restart mac]` to cancel the previous Mac preview job via the same concurrency group. Ordinary commits never cancel an active Mac build; never apply this marker to Stable or release-verification runs.
