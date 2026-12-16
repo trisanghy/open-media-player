@@ -2,7 +2,7 @@ name: Open Media Player — build, test and release
 on:
   workflow_dispatch:
   push:
-    branches: [experiment/open-media-player-lab]
+    branches: [main, experiment/open-media-player-lab]
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
 permissions:
   contents: write
