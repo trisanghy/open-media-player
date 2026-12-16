@@ -145,11 +145,8 @@ jobs:
             *) exit 1 ;;
           esac
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git fetch --no-tags origin "$GITHUB_REF_NAME"
-          if ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'; then
-            echo "Source superseded; retain CI artifacts without publishing stale Nightly."
-            exit 0
-          fi
+          # A verified Nightly remains publishable while a newer source is still building.
+          # Reject an older version at manifest publication, not a newer unbuilt commit.
           # Preserve the existing macOS package provenance and notice gate.
           python3 - <<'PY'
           import json, os, pathlib
@@ -180,6 +177,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]]; then
               echo "Nightly already published; immutable assets unchanged."
+              bash open-media-player/publish-update-manifest.sh "$channel" "$tag"
               exit 0
             fi
             test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
