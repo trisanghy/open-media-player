@@ -14789,10 +14789,18 @@ private struct OMPGestureGuide:View{
             Text(I18n.text("Gesture guide")).font(.title2.bold())
             Text(I18n.text("Gesture guide introduction")).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             VStack(alignment:.leading,spacing:10){
-                Toggle(I18n.text("Trackpad gestures"),isOn:$trackpadEnabled)
-                Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalEnabled).disabled(!trackpadEnabled)
+                HStack(alignment:.center,spacing:12){
+                    Text(I18n.text("Trackpad gestures")).fixedSize(horizontal:false,vertical:true)
+                    Spacer(minLength:8)
+                    Toggle(I18n.text("Trackpad gestures"),isOn:$trackpadEnabled).labelsHidden().fixedSize()
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                HStack(alignment:.center,spacing:12){
+                    Text(I18n.text("Two-finger swipe to change media")).fixedSize(horizontal:false,vertical:true)
+                    Spacer(minLength:8)
+                    Toggle(I18n.text("Two-finger swipe to change media"),isOn:$horizontalEnabled).labelsHidden().fixedSize()
+                }.frame(maxWidth:.infinity,alignment:.leading).disabled(!trackpadEnabled)
                 Text(I18n.text("Gesture guide density independence")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            }.toggleStyle(.switch).padding(12).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
+            }.toggleStyle(.switch).padding(12).frame(maxWidth:.infinity,alignment:.leading).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:12))
             Picker(I18n.text("Gesture guide category"),selection:$category){
                 ForEach(Self.categories.map{$0.0},id:\.self){key in Text(scopeName(key)).tag(key)}
             }.pickerStyle(.menu)
