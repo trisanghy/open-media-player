@@ -9945,6 +9945,8 @@ private struct OMPMouseSearchField:NSViewRepresentable{
     func makeNSView(context:Context)->OMPMouseSearchTextField{
         let field=OMPMouseSearchTextField()
         field.isBordered=false;field.isBezeled=false;field.drawsBackground=false
+        // The enclosing search pill provides the chrome; suppress AppKit's native blue focus ring.
+        field.focusRingType = .none
         field.isEditable=true;field.isSelectable=true
         field.font=NSFont.systemFont(ofSize:NSFont.systemFontSize)
         field.placeholderString=placeholder;field.stringValue=text
