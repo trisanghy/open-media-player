@@ -1,0 +1,11 @@
+{
+  "files": {
+    "Sample image.png": "cdd5305162d50a27fa38bf6314e221207fac460f7004a358b122aaae651f0a0d",
+    "Sample music.wav": "5b744c85fd1ffab7c63714819f1a4fe49fd4945e2506314f2c51fbbdc0f303e2",
+    "fixture.lrc": "a3194580e21ef42848d357515fa20f192784f5ff749811aeec4e1043a9140ca2",
+    "fixture.mkv": "1f63f1e071622bb61b4bf167e23faeaba1aa5011d8e9ba41f919b1b29ab35372",
+    "fixture.srt": "a17eef79e0a95d9c55ba37188953ac331e779a9b1e19444074a9bf0900275cd1"
+  },
+  "generator_sha256": "81c0255aae99c19c9ff2a2b580991381ba7e932b316a8673dfbe34a8af7de04f",
+  "platform": "windows"
+}
