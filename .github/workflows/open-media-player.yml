@@ -22,6 +22,7 @@ jobs:
       playback: ${{ steps.capture.outcome }}
       home: ${{ steps.home.outcome }}
       dmg: ${{ steps.dmg.outcome }}
+      nightly: ${{ steps.nightly_publish.outcome }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -35,6 +36,12 @@ jobs:
           version=$(bash open-media-player/version.sh "$GITHUB_SHA")
           echo "OMP_VERSION=$version" >> "$GITHUB_ENV"
           echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
+      - name: Preflight Nightly publication authorization (before native build)
+        if: ${{ github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash open-media-player/ci/nightly-release-preflight.sh
       - name: Confirm native Apple Silicon runner
         run: |
           uname -a
@@ -132,6 +139,7 @@ jobs:
         continue-on-error: true
         run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
       - name: Publish verified macOS Nightly DMG immediately
+        id: nightly_publish
         if: ${{ success() && steps.native_build.outcome == 'success' && steps.dmg.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize') }}
         shell: bash
         env:
@@ -145,15 +153,8 @@ jobs:
             *) exit 1 ;;
           esac
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # A queued application-source change is not a reason to discard a verified DMG.
-          # GitHub's default token cannot create tags for historical workflow trees.
-          # Keep the artifact when workflow files changed; the current workflow will publish.
-          default_branch="$(gh api "repos/$GH_REPO" --jq .default_branch)"
-          git fetch --no-tags --depth=1 origin "$default_branch"
-          if ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github/workflows; then
-            echo "::notice::Workflow tree changed since this build; GitHub token cannot publish its historical tag. Verified DMG remains downloadable."
-            exit 0
-          fi
+          # Recheck authorization; no silent green run if publication is blocked.
+          bash open-media-player/ci/nightly-release-preflight.sh
           # Preserve the existing macOS package provenance and notice gate.
           python3 - <<'PY'
           import json, os, pathlib
@@ -580,7 +581,7 @@ jobs:
       - run: python3 open-media-player/localization/check.py
       - name: Validate build and updater shell scripts
         run: |
-          for script in open-media-player/{version,build,package-dmg,capture,update-dmg-mac,publish-update-manifest}.sh open-media-player/ci/archive-build-reuse.sh; do
+          for script in open-media-player/{version,build,package-dmg,capture,update-dmg-mac,publish-update-manifest}.sh open-media-player/ci/archive-build-reuse.sh open-media-player/ci/nightly-release-preflight.sh; do
             bash -n "$script" || exit 1
           done
   parity-gate:
@@ -594,6 +595,7 @@ jobs:
           MAC_VIDEO: ${{ needs.preview.outputs.playback }}
           MAC_HOME: ${{ needs.preview.outputs.home }}
           MAC_DMG: ${{ needs.preview.outputs.dmg }}
+          MAC_NIGHTLY: ${{ needs.preview.outputs.nightly }}
           WIN_RESULT: ${{ needs.windows-preview.result }}
           LOCALE_RESULT: ${{ needs.localization-gate.result }}
         run: |
@@ -601,6 +603,9 @@ jobs:
           test "$MAC_RESULT" = success
           test "$MAC_HOME" = success
           test "$MAC_DMG" = success
+          case "$GITHUB_REF_NAME" in
+            experiment/open-media-player-lab|experiment/open-media-player-self-optimize) test "$MAC_NIGHTLY" = success ;;
+          esac
           test "$MAC_VIDEO" = success
           test "$WIN_RESULT" = success
           test "$LOCALE_RESULT" = success

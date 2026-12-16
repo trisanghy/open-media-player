@@ -21,9 +21,17 @@ m={k:r[k] for k in ("tag_name","target_commitish","published_at","draft","prerel
 m["assets"]=[{k:a[k] for k in ("name","state","size","browser_download_url")} for a in assets]
 with open(dst,"w") as f: json.dump(m,f,indent=2)
 PY
-# Optimistic contents API write; never force-push or overwrite a newer release.
-gh api "repos/$repo/contents/$path?ref=$branch" > "$work/current.json"
-python3 - "$work/current.json" "$work/manifest.json" <<'PY'
+# Confirm the public release assets are downloadable before changing discovery.
+python3 - "$work/manifest.json" <<'PY'
+import json, subprocess, sys
+for asset in json.load(open(sys.argv[1]))["assets"]:
+    subprocess.run(["curl","--fail","--silent","--show-error","--location","--head","--retry","2","--max-time","30",asset["browser_download_url"]],check=True,stdout=subprocess.DEVNULL)
+PY
+# Optimistic compare-and-swap; retry if another authorized publisher advances the pointer.
+payload="$(base64 < "$work/manifest.json" | tr -d '\\r\\n')"
+for attempt in 1 2 3; do
+  gh api "repos/$repo/contents/$path?ref=$branch" > "$work/current.json"
+  decision="$(python3 - "$work/current.json" "$work/manifest.json" <<'PY'
 import base64,json,re,sys
 old=json.loads(base64.b64decode(json.load(open(sys.argv[1]))["content"]))
 new=json.load(open(sys.argv[2]))
@@ -32,10 +40,38 @@ def version(m):
     assert len(names)==1
     match=re.fullmatch(r"OpenMediaPlayer-([0-9.]+)-mac-arm64-[0-9a-f]{8}\.dmg",names[0])
     assert match
-    return tuple(map(int,match[1].split(".")))
-assert version(old)<=version(new),"Refusing version downgrade"
-assert old["published_at"]<=new["published_at"],"Refusing stale publication"
+    parts=tuple(map(int,match[1].split(".")))
+    return parts+(0,)*max(0,4-len(parts))
+if old==new:
+    print("unchanged")
+elif version(old)>version(new) or (version(old)==version(new) and old["published_at"]>=new["published_at"]):
+    print("newer")
+else:
+    print("write")
 PY
-blob="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha"])' "$work/current.json")"
-payload="$(base64 < "$work/manifest.json" | tr -d '\r\n')"
-gh api --method PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" -f message="Publish verified $channel update $tag" -f content="$payload" >/dev/null
+)"
+  if [[ "$decision" == newer ]]; then
+    echo "Manifest already advertises an equal/newer verified release; retaining it."
+    exit 0
+  fi
+  if [[ "$decision" == unchanged ]]; then
+    echo "Manifest already matches the verified release."
+    exit 0
+  fi
+  blob="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha"])' "$work/current.json")"
+  if gh api --method PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" -f message="Publish verified $channel update $tag" -f content="$payload" >/dev/null; then
+    gh api "repos/$repo/contents/$path?ref=$branch" > "$work/readback.json"
+    python3 - "$work/readback.json" "$work/manifest.json" <<'PY'
+import base64,json,sys
+actual=json.loads(base64.b64decode(json.load(open(sys.argv[1]))["content"]))
+expected=json.load(open(sys.argv[2]))
+assert actual==expected,"Manifest readback mismatch"
+PY
+    echo "VERIFIED_UPDATE_MANIFEST: $channel $tag $source"
+    exit 0
+  fi
+  echo "::warning::Manifest write failed (attempt $attempt); re-read before retry."
+  sleep "$attempt"
+done
+echo "::error::Release exists but update manifest publication failed."
+exit 1
