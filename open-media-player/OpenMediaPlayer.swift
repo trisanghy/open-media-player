@@ -22532,7 +22532,7 @@ private struct TrisanghyEcosystemCredits: View {
                 }.font(.caption)
                 ForEach(apps.indices,id:\.self) { i in
                     let app=apps[i]
-                    Divider()
+
                     Button {
                         selectedApp = selectedApp == i ? -1 : i
                     } label: {
@@ -22573,7 +22573,12 @@ private struct TrisanghyEcosystemCredits: View {
                     }.controlSize(.small)
                 }
             }
-            if command == nil {
+            if command != nil {
+                Text(platform.hasPrefix("macOS")
+                    ? t("1. Mở Terminal (⌘ + Space, tìm Terminal). 2. Sao chép lệnh ở trên, dán bằng ⌘ + V và nhấn Return. 3. Chờ cài đặt hoàn tất, làm theo thông báo nếu có.","1. Open Terminal (⌘ + Space, search Terminal). 2. Copy the command above, paste with ⌘ + V and press Return. 3. Wait for installation and follow any prompts.")
+                    : t("1. Mở Start, tìm Windows PowerShell rồi mở. 2. Sao chép lệnh ở trên, dán bằng Ctrl + V và nhấn Enter. 3. Chờ cài đặt hoàn tất, làm theo thông báo nếu có.","1. Open Start, search for Windows PowerShell and open it. 2. Copy the command above, paste with Ctrl + V and press Enter. 3. Wait for installation and follow any prompts."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            } else {
                 Text(t("Chưa phát hành trên nền tảng này","Not released on this platform")).font(.caption).foregroundStyle(.secondary)
             }
         }
