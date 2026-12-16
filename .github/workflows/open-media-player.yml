@@ -145,8 +145,15 @@ jobs:
             *) exit 1 ;;
           esac
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          # A verified Nightly remains publishable while a newer source is still building.
-          # Reject an older version at manifest publication, not a newer unbuilt commit.
+          # A queued application-source change is not a reason to discard a verified DMG.
+          # GitHub's default token cannot create tags for historical workflow trees.
+          # Keep the artifact when workflow files changed; the current workflow will publish.
+          default_branch="$(gh api "repos/$GH_REPO" --jq .default_branch)"
+          git fetch --no-tags --depth=1 origin "$default_branch"
+          if ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github/workflows; then
+            echo "::notice::Workflow tree changed since this build; GitHub token cannot publish its historical tag. Verified DMG remains downloadable."
+            exit 0
+          fi
           # Preserve the existing macOS package provenance and notice gate.
           python3 - <<'PY'
           import json, os, pathlib
