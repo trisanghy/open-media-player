@@ -74,7 +74,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 if [[ "${CI:-false}" == true ]]; then
-  cache_dir="$WORK"
+  cache_dir="${OMP_CI_VLC_CACHE:-$WORK}"
 else
   cache_dir="$HOME/Downloads"
 fi
@@ -263,6 +263,35 @@ OMP_RUST_REPORT
   echo "BUILD_TIMING rust_search_cache=$cache_hit rust_compile_seconds=$rust_s swift_parity_compile_seconds=$swift_s parity_ab_seconds=$ab_s rust_prepare_total_seconds=$total_s"
   echo "OMP_RUST_SEARCH: Native Rust modules A/B evaluated (cache=$cache_hit, link=$rust_engine)"
 }
+# Reuse a first-party object only for an exact source/toolchain/architecture key.
+compile_frame_output(){
+  local arch="$1" target="$2" out="$3" key dir obj expected actual reusable
+  key="$({ printf '%s\n' 'omp-frame-output-v1' "$target" "$SDK" '-fobjc-arc -O2'; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version; shasum -a 256 FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
+  reusable="dist/build-reuse/frame-output/$arch"
+  if [[ "${OMP_REUSE_COMPONENTS:-1}" == 1 ]]; then
+    for dir in "previews-local/build-reuse/frame-output/$arch" "${OMP_CI_COMPONENT_CACHE:-$WORK}/frame-output/$arch"; do
+      obj="$dir/FrameOutput.o"
+      [[ -s "$obj" && "$(cat "$dir/component.key" 2>/dev/null || true)" == "$key" && -s "$dir/component.sha256" ]] || continue
+      expected="$(cat "$dir/component.sha256")"
+      actual="$(shasum -a 256 "$obj" | awk '{print $1}')"
+      if [[ "$expected" == "$actual" ]] && lipo "$obj" -verify_arch "$arch" >/dev/null 2>&1; then
+        cp "$obj" "$out"
+        echo "CACHE HIT: exact first-party FrameOutput.o ($dir)"
+        break
+      fi
+    done
+  fi
+  if [[ ! -s "$out" ]]; then xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "$out"; fi
+  mkdir -p "$reusable"
+  cp "$out" "$reusable/FrameOutput.o"
+  printf '%s\n' "$key" > "$reusable/component.key"
+  shasum -a 256 "$out" | awk '{print $1}' > "$reusable/component.sha256"
+  if [[ -n "${OMP_CI_COMPONENT_CACHE:-}" ]]; then
+    dir="$OMP_CI_COMPONENT_CACHE/frame-output/$arch"
+    mkdir -p "$dir"
+    cp "$reusable/FrameOutput.o" "$reusable/component.key" "$reusable/component.sha256" "$dir/"
+  fi
+}
 # Keep separate objects and Swift executables for each architecture.
 if [[ -n "$fast" ]]; then
   # Stable source paths and mtimes are required by Swift's incremental driver.
@@ -339,7 +368,8 @@ for arch in "${TARGET_ARCHS[@]}"; do
   echo "LOCAL COMPILE: $target"
   prepare_rust_search "$arch"
   echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
-  xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o "dist/FrameOutput-$arch.o"
+  rm -f "dist/FrameOutput-$arch.o"
+  compile_frame_output "$arch" "$target" "dist/FrameOutput-$arch.o"
   xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
 done
 fi
