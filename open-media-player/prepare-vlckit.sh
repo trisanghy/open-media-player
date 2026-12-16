@@ -13,6 +13,14 @@ valid() {
     [[ "$(shasum -a 256 "$1" | awk '{print $1}')" == "$sha" ]]
 }
 echo "OMP_VLC_STAGE Kiểm tra cache archive VLC" >&2
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for vendor in "${OMP_VLCKIT_VENDOR_DIR:-$script_dir/vendor}" "$script_dir/vendor"; do
+  if valid "$vendor/$name"; then
+    echo "VENDOR HIT: verified VLCKit: $vendor/$name" >&2
+    printf '%s\n' "$vendor/$name"
+    exit 0
+  fi
+done
 if valid "$file"; then
   echo "CACHE HIT: Reusing verified VLCKit: $file" >&2
   printf '%s\n' "$file"

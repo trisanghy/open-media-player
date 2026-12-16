@@ -77,10 +77,14 @@ jobs:
           codesign --verify --deep --strict --all-architectures "$app"
       - name: Test real Universal player on ARM64
         run: |
-          command -v ffmpeg || brew install ffmpeg
           mkdir -p source/open-media-player/ci
           cp tools/open-media-player/capture.sh source/open-media-player/capture.sh
-          cp tools/open-media-player/ci/WindowProbe.swift tools/open-media-player/ci/VideoPixels.swift source/open-media-player/ci/
+          cp tools/open-media-player/ci/WindowProbe.swift tools/open-media-player/ci/VideoPixels.swift tools/open-media-player/ci/prepare-fixtures.py source/open-media-player/ci/
+          if test -d tools/open-media-player/previews-local/build-reuse/fixtures-v2; then
+            mkdir -p source/open-media-player/previews-local/build-reuse
+            cp -R tools/open-media-player/previews-local/build-reuse/fixtures-v2 source/open-media-player/previews-local/build-reuse/
+          fi
+          if ! python3 source/open-media-player/ci/prepare-fixtures.py mac --check; then command -v ffmpeg || brew install ffmpeg; fi
           OMP_SCREENSHOTS=0 bash source/open-media-player/capture.sh home
           OMP_SCREENSHOTS=0 bash source/open-media-player/capture.sh playback
       - name: Package and validate Universal DMG
@@ -131,8 +135,12 @@ jobs:
         run: |
           mkdir -p open-media-player/ci
           cp tools/open-media-player/capture.sh open-media-player/capture.sh
-          cp tools/open-media-player/ci/WindowProbe.swift tools/open-media-player/ci/VideoPixels.swift open-media-player/ci/
-          command -v ffmpeg || brew install ffmpeg
+          cp tools/open-media-player/ci/WindowProbe.swift tools/open-media-player/ci/VideoPixels.swift tools/open-media-player/ci/prepare-fixtures.py open-media-player/ci/
+          if test -d tools/open-media-player/previews-local/build-reuse/fixtures-v2; then
+            mkdir -p open-media-player/previews-local/build-reuse
+            cp -R tools/open-media-player/previews-local/build-reuse/fixtures-v2 open-media-player/previews-local/build-reuse/
+          fi
+          if ! python3 open-media-player/ci/prepare-fixtures.py mac --check; then command -v ffmpeg || brew install ffmpeg; fi
           OMP_SCREENSHOTS=0 bash open-media-player/capture.sh home
           OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
           mkdir -p "$RUNNER_TEMP/omp-intel"

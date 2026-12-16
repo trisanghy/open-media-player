@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "vlckit": {
+    "version": "3.7.3",
+    "filename": "VLCKit-3.7.3-319ed2c0-79128878.tar.xz",
+    "bytes": 88186488,
+    "sha256": "019afdae4e2e2d0f3ac325fac8f7ba0af25dca70b9d157df7d60db88e0be8e5d",
+    "url": "https://download.videolan.org/pub/cocoapods/prod/VLCKit-3.7.3-319ed2c0-79128878.tar.xz",
+    "source": "https://github.com/videolan/vlckit/tree/319ed2c0724e3d4c4d34889a62fef1ae269491bc",
+    "redistributionReview": "pending; use verified cache or locally supplied vendor archive"
+  },
+  "windows": {
+    "directDependencies": {
+      "LibVLCSharp.WPF": "3.9.3",
+      "VideoLAN.LibVLC.Windows": "3.0.24",
+      "Microsoft.WindowsAppSDK": "1.5.240627000",
+      "TagLibSharp": "2.3.0",
+      "NAudio": "2.2.1"
+    },
+    "sdk": "8.0.x",
+    "restore": "NuGet cache; exact runtime notice verification",
+    "redistributionReview": "pending"
+  }
+}
