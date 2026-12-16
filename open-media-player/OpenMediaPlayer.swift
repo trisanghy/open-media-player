@@ -22855,7 +22855,10 @@ private struct TrisanghyEcosystemCredits: View {
                     Text(t("Credits & Khám phá ứng dụng","Credits & Discover apps")).fontWeight(.medium)
                     Spacer(minLength:4)
                     Image(systemName:expanded ? "chevron.down" : "chevron.right").font(.caption)
-                }.padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                }.padding(.horizontal,12).padding(.vertical,11).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius:10))
+                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.primary.opacity(0.09),lineWidth:1))
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain).frame(maxWidth:.infinity)
             if expanded {
                 Text("Developed by Trisanghy").font(.caption).foregroundStyle(.secondary)
@@ -22874,7 +22877,10 @@ private struct TrisanghyEcosystemCredits: View {
                             Text(app.name).fontWeight(.semibold)
                             Spacer(minLength:4)
                             Image(systemName:selectedApp == i ? "chevron.down" : "chevron.right").font(.caption)
-                        }.padding(.vertical,10).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                        }.padding(.horizontal,12).padding(.vertical,11).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius:10))
+                    .overlay(RoundedRectangle(cornerRadius:10).strokeBorder(Color.primary.opacity(0.09),lineWidth:1))
+                    .contentShape(Rectangle())
                     }.buttonStyle(.plain).frame(maxWidth:.infinity)
                     if selectedApp == i {
                         VStack(alignment:.leading,spacing:8) {
