@@ -64,6 +64,7 @@ jobs:
           key: omp-fast-v2-${{ steps.compiler_cache.outputs.key }}-${{ hashFiles('open-media-player/build.sh', 'open-media-player/prepare-vlckit.sh') }}-${{ hashFiles('open-media-player/*.swift', 'open-media-player/*.rs', 'open-media-player/FrameOutput.*') }}
           restore-keys: |
             omp-fast-v2-${{ steps.compiler_cache.outputs.key }}-${{ hashFiles('open-media-player/build.sh', 'open-media-player/prepare-vlckit.sh') }}-
+            omp-fast-v2-${{ steps.compiler_cache.outputs.key }}-
       - name: Build native ARM64 preview (no release)
         id: native_build
         env:
