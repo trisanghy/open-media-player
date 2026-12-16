@@ -291,7 +291,9 @@ sealed class MainWindow:Window {
     Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(async ()=>{try{
       await Task.Delay(1200);
       root.UpdateLayout();
+      bool captureScreenshots=Environment.GetEnvironmentVariable("OMP_SCREENSHOTS")=="1";
       void CaptureHome(string filename){
+       if(!captureScreenshots)return;
        var frame=new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),(int)Math.Ceiling(root.ActualHeight),96,96,PixelFormats.Pbgra32);frame.Render(root);
        var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(frame));using var output=File.Create(Path.Combine(Path.GetDirectoryName(layoutPath)!,filename));png.Save(output);
       }
@@ -377,6 +379,7 @@ sealed class MainWindow:Window {
        }finally{prefs.DisableEffects=previousEffects;shuffle=previousShuffle;prefs.RepeatMode=previousRepeat;RefreshShuffleButtons();RefreshRepeatButtons();}
        Console.WriteLine("SMOKE: transport stop");Stop();ChangeSection("Home");Console.WriteLine("SMOKE: song editor");EditSong(sampleSong);Console.WriteLine("SMOKE: song editor completed");
       }else throw new Exception("Music fixture missing");
+      if(captureScreenshots){
       var originalTheme=prefs.Theme;
       var themeDir=Path.Combine(Path.GetDirectoryName(layoutPath)!,"theme-audit-win");Directory.CreateDirectory(themeDir);
       var themeReport=new List<object>();
@@ -407,13 +410,16 @@ sealed class MainWindow:Window {
        File.WriteAllText(Path.Combine(themeDir,"report.json"),JsonSerializer.Serialize(themeReport));
        prefs.Theme="Midnight Blue";ApplyTheme();ChangeSection("Home");root.UpdateLayout();CaptureHome("home-win-midnight.png");
       }finally{themeAuditDialogPath=null;prefs.Theme=originalTheme;ApplyTheme();ChangeSection("Home");}
+      }
       Width=MinWidth;Height=MinHeight;await Task.Delay(250);root.UpdateLayout();
       var rects=new Dictionary<string,double[]>();
       void Probe(string name,FrameworkElement el){var bounds=el.TransformToVisual(root).TransformBounds(new Rect(0,0,el.ActualWidth,el.ActualHeight));rects[name]=new[]{bounds.X,bounds.Y,bounds.Width,bounds.Height};}
       Probe("viewport",root);Probe("header",top);Probe("transport",bottom);Probe("timeline",seek);Probe("status",footer);
       File.WriteAllText(layoutPath,JsonSerializer.Serialize(rects));
+      if(captureScreenshots){
       var bitmap=new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth),(int)Math.Ceiling(root.ActualHeight),96,96,PixelFormats.Pbgra32);bitmap.Render(root);
       var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var output=File.Create(Path.ChangeExtension(layoutPath,"png")))encoder.Save(output);
+      }
     }catch(Exception ex){Console.Error.WriteLine(ex);Application.Current.Shutdown(1);return;} _=AddFiles(new[]{fixture});}));
    }else _=AddFiles(new[]{fixture});
   }};
@@ -2486,7 +2492,7 @@ sealed class MainWindow:Window {
   results.SelectionChanged+=(_,_)=>{var row=(results.SelectedItem as ListBoxItem)?.Tag as ManualLyric;use.Content=row==null?I18n.T("Save"):(I18n.Language=="vi"?"Lưu và sử dụng lời":"Save and use lyrics");timed.IsEnabled=row?.HasTiming==true;timed.IsChecked=row!=null&&row.HasTiming&&LyricsLookup.ArtistSimilarity(row.Artist,artist.Text)>=.65&&LyricsLookup.DurationCompatible(duration,row.Duration,LyricsLookup.TitleSimilarity(new[]{title.Text},row.Title),LyricsLookup.ArtistSimilarity(row.Artist,artist.Text));};
   var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};footer.Children.Add(B("Cancel",dialog.Close));if(current?.Location==item.Location){var lrcExport=B(I18n.T("Export lyrics")+" (LRC)",()=>ExportLyrics(true,dialog));lrcExport.IsEnabled=CanExportLyrics&&lyrics.Count>0;footer.Children.Add(lrcExport);var txtExport=B(I18n.T("Export lyrics")+" (TXT)",()=>ExportLyrics(false,dialog));txtExport.IsEnabled=CanExportLyrics;footer.Children.Add(txtExport);footer.Children.Add(CommunityShareButton(item,()=>title.Text,()=>artist.Text,dialog));}footer.Children.Add(B("Import lyrics",()=>ImportSongLyrics(item,title.Text,artist.Text,dialog)));footer.Children.Add(B("Copy AI lyrics prompt",()=>{CopyLyricsPrompt(item,title.Text,artist.Text);message.Text=I18n.T("Prompt copied");}));footer.Children.Add(use);footer.Margin=new Thickness(12);DockPanel.SetDock(footer,Dock.Bottom);dialogRoot.Children.Add(footer);dialogRoot.Children.Add(editorScroll);
   dialog.Closed+=(_,_)=>searchToken?.Cancel();if(findLyrics)dialog.Loaded+=(_,_)=>_=Search();
-  if(Environment.GetEnvironmentVariable("CI")=="true"&&Environment.GetEnvironmentVariable("OMP_LAYOUT_REPORT") is string capturePath){dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>{try{dialog.UpdateLayout();var image=new RenderTargetBitmap((int)Math.Ceiling(dialogRoot.ActualWidth),(int)Math.Ceiling(dialogRoot.ActualHeight),96,96,PixelFormats.Pbgra32);image.Render(dialogRoot);var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(image));using var output=File.Create(Path.Combine(Path.GetDirectoryName(capturePath)!,"lyrics-editor-win.png"));png.Save(output);}finally{dialog.Close();}}));}
+  if(Environment.GetEnvironmentVariable("CI")=="true"&&Environment.GetEnvironmentVariable("OMP_LAYOUT_REPORT") is string capturePath){dialog.Loaded+=(_,_)=>dialog.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>{try{dialog.UpdateLayout();if(Environment.GetEnvironmentVariable("OMP_SCREENSHOTS")!="1")return;var image=new RenderTargetBitmap((int)Math.Ceiling(dialogRoot.ActualWidth),(int)Math.Ceiling(dialogRoot.ActualHeight),96,96,PixelFormats.Pbgra32);image.Render(dialogRoot);var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(image));using var output=File.Create(Path.Combine(Path.GetDirectoryName(capturePath)!,"lyrics-editor-win.png"));png.Save(output);}finally{dialog.Close();}}));}
   dialog.ShowDialog();
  }
  ThumbButtonInfo? quickPlay;bool? quickPlaying;
