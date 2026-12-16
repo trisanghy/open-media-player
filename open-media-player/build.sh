@@ -37,7 +37,7 @@ if [[ ( "${CI:-false}" == true && "${OMP_CI_FAST_BUILD:-0}" != 1 ) || "$BUILD_AR
 if [[ -n "$fast" ]]; then
   mkdir -p "$fast"
   # Exactly one compiler generation; SDK/compiler/arch/build flags invalidate it.
-  key="$({ xcrun swiftc --version; xcrun clang --version; printf '%s\n' "$SDK" "$BUILD_ARCH" "${DEVELOPER_DIR:-}"; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh prepare-vlckit.sh FrameOutput.h FrameOutput.m RustSearchCore.rs RustSearchBenchmark.swift; } | shasum -a 256 | awk '{print $1}')"
+  key="$({ xcrun swiftc --version; xcrun clang --version; printf '%s\n' "$SDK" "$BUILD_ARCH" "${DEVELOPER_DIR:-}"; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; printf '%s\n' 'omp-swift-incremental-schema-v3'; shasum -a 256 FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
   compiler="$fast/compiler"
   if [[ ! -f "$compiler/key" || "$(cat "$compiler/key")" != "$key" ]]; then
     rm -rf "$compiler"
@@ -207,9 +207,20 @@ prepare_rust_search(){
     rust_version="$("$rustc_path" -vV)" || rust_version=""
     rust_libdir="$("$rustc_path" --print target-libdir --target "$target")" || rust_libdir=""
     if [[ -n "$rust_version" && -d "$rust_libdir" ]]; then
-      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v4' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
+      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v4' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; sed -n '/^prepare_rust_search(){/,/^}$/p' build.sh; shasum -a 256 RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
       if [[ "$rust_key" =~ ^[a-f0-9]{64}$ ]]; then
         rust_cache="$fast/rust-hybrid-$arch"
+        # Rehydrate a verified exact-input result from the source branch if Actions cache missed.
+        local source_rust="previews-local/build-reuse/rust-hybrid-$arch"
+        if [[ "$(cat "$rust_cache/key" 2>/dev/null || true)" != "$rust_key" &&
+              -f "$source_rust/key" && "$(cat "$source_rust/key")" == "$rust_key" &&
+              -s "$source_rust/SHA256SUMS" ]] &&
+           (cd "$source_rust" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
+          rm -rf "$rust_cache"
+          mkdir -p "$rust_cache"
+          cp "$source_rust"/{key,libomp_rust_search.a,report.json,native-libs.txt,SHA256SUMS} "$rust_cache/"
+          echo "SOURCE CACHE HIT: exact Rust parity inputs"
+        fi
         if [[ -f "$rust_cache/key" && "$(cat "$rust_cache/key")" == "$rust_key" &&
               -s "$rust_cache/libomp_rust_search.a" && -s "$rust_cache/report.json" &&
               -s "$rust_cache/native-libs.txt" && -s "$rust_cache/SHA256SUMS" ]] &&
@@ -294,6 +305,14 @@ prepare_rust_search(){
   else
     echo "OMP_RUST_CORE: no module met A/B policy; Swift-only executable"
   fi
+  # Save exact verified reusable artifacts; avoid oversized Git blobs.
+  if [[ "${CI:-false}" == true && -n "$rust_cache" && -s "$rust_cache/SHA256SUMS" &&
+        -s "$rust_cache/libomp_rust_search.a" &&
+        "$(wc -c < "$rust_cache/libomp_rust_search.a" | tr -d ' ')" -lt 50000000 ]] &&
+     (cd "$rust_cache" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1); then
+    mkdir -p "dist/build-reuse/rust-hybrid-$arch"
+    cp "$rust_cache"/{key,libomp_rust_search.a,report.json,native-libs.txt,SHA256SUMS} "dist/build-reuse/rust-hybrid-$arch/"
+  fi
   # Keep the cached parity data immutable. Add current-build provenance and
   # timing only to the installed report. Never present cached timing as new.
   local total_s=$((SECONDS-rust_started))
@@ -367,7 +386,12 @@ if [[ -n "$fast" ]]; then
       printf ',\n  "%s":{"object":"%s.o","swift-dependencies":"%s.swiftdeps"}' "$file" "$stem" "$stem"
     done
     printf '\n}\n'
-  } > "$compile_dir/output-map.json"
+  } > "$compile_dir/output-map.json.new"
+  if cmp -s "$compile_dir/output-map.json.new" "$compile_dir/output-map.json"; then
+    rm "$compile_dir/output-map.json.new"
+  else
+    mv "$compile_dir/output-map.json.new" "$compile_dir/output-map.json"
+  fi
   # Only reuse an exact, locally compiled executable with a verified digest.
   # Preserve -O, ABI, target, compiler/SDK, and all link/source inputs.
   swift_jobs="${OMP_SWIFT_BUILD_JOBS:-2}"
@@ -395,7 +419,7 @@ if [[ -n "$fast" ]]; then
     rm -f "$compile_dir/executable.key" "$compile_dir/executable.sha256"
     echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
     echo "FAST BUILD: Swift -O incremental, $swift_jobs jobs, $target"
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks "${swift_sources[@]}" -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -driver-show-job-lifecycle -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks "${swift_sources[@]}" -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
     echo "===== SWIFT COMPILER ERRORS (before cache invalidation) =====" >&2
     grep -n -m 12 -A 3 -E "(^|[[:space:]])(fatal )?error:" "$compile_dir/swift-build.log" >&2 || true
     rm -rf "$compile_dir"
