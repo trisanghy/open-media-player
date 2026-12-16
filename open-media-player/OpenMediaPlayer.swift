@@ -18841,6 +18841,11 @@ struct PlayerView: View {
                     }
                 }
             }
+            DisclosureGroup(coverLabel("Phục hồi ảnh bìa · AI / HD","Cover restoration · AI / HD"),isExpanded:$showCoverToolsInEditor){
+                coverRestorationTools
+                if coverExchangeBusy{ProgressView().controlSize(.small)}
+                if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            }.padding(8).background(Color.secondary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
             if !coverMessage.isEmpty{Text(coverMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
             OMPScrollView{
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:132),spacing:12)],spacing:12){
@@ -20886,8 +20891,9 @@ struct PlayerView: View {
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @AppStorage("media.coverExchange.promptMode") private var coverPromptMode="algorithm"
-    @OMPState private var showCoverComparison=false
     @OMPState private var showCoverRanking=false
+    @OMPState private var showCoverToolsInSettings=false
+    @OMPState private var showCoverToolsInEditor=false
     private func coverLabel(_ vi:String,_ en:String)->String{uiLanguage=="vi" ? vi : en}
     @OMPState private var coverExchangeBusy=false
     @OMPState private var coverExchangeMessage=""
@@ -21026,29 +21032,9 @@ struct PlayerView: View {
             Divider()
             settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
             Divider()
-            Text(coverLabel("Phục hồi ảnh bìa","Cover restoration")).font(.headline)
-            Picker(coverLabel("Chế độ prompt","Prompt mode"),selection:$coverPromptMode){
-                Text(coverLabel("Thuật toán / HD","Algorithm / HD")).tag("algorithm")
-                Text("AI 100%").tag("ai")
-            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel(coverLabel("Chế độ prompt","Prompt mode")).disabled(coverExchangeBusy)
-            Text(coverPromptMode=="ai" ? coverLabel("Chỉnh sửa ảnh tạo sinh trực tiếp; cần công cụ AI đọc được ảnh.","Direct generative image editing; requires actual image access.") : coverLabel("Tìm đúng ảnh HD trước, phục hồi thích ứng khi cần.","Find matching HD artwork first, then adaptive restoration.")).font(.caption).foregroundStyle(.secondary)
-            VStack(alignment:.leading,spacing:8){
-                HStack{
-                    Button{exportAllCovers(copyPrompt:true)}label:{Label(coverLabel("Sao chép gói AI","Copy AI package"),systemImage:"doc.on.doc")}.buttonStyle(.borderedProminent)
-                    Button{exportAllCovers(copyPrompt:false)}label:{Label(coverLabel("Xuất ZIP","Export ZIP"),systemImage:"square.and.arrow.up")}
-                    Button{importAllCovers()}label:{Label(coverLabel("Nhập cover","Import covers"),systemImage:"square.and.arrow.down")}
-                }
-                HStack{
-                    Button{copyCoverPromptTXT()}label:{Label(coverLabel("Prompt TXT","Prompt TXT"),systemImage:"doc.text")}
-                    Button{copyCoverRestorationCommand()}label:{Label(coverLabel("Lệnh ngắn","Short command"),systemImage:"text.badge.plus")}
-                    Button{showCoverComparison=true}label:{Label(coverLabel("Bảng xếp hạng","Benchmarks"),systemImage:"chart.bar.xaxis")}
-                    Spacer(minLength:0)
-                }
-            }.buttonStyle(.bordered).disabled(coverExchangeBusy)
-            Text(coverLabel("Gói AI gồm ZIP, manifest, prompt đã chọn và lệnh ngắn. Giữ nguyên tên cover khi nhập.","AI package includes ZIP, manifest, selected prompt and short command. Keep filenames when importing.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            DisclosureGroup(coverLabel("Bảng xếp hạng đã thử nghiệm · 155 ảnh","Historical benchmark · 155 covers"),isExpanded:$showCoverRanking){
-                coverBenchmarkTable
-            }.padding(.vertical,4)
+            DisclosureGroup(coverLabel("Phục hồi ảnh bìa","Cover restoration"),isExpanded:$showCoverToolsInSettings){
+                coverRestorationTools
+            }
             Divider()
             HStack{
                 Text(coverLabel("Lời nhạc","Lyrics")).font(.headline)
@@ -21072,18 +21058,41 @@ struct PlayerView: View {
             }
             Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
-        .sheet(isPresented:$showCoverComparison){
-            VStack(alignment:.leading,spacing:16){
-                HStack{
-                    Text(coverLabel("So sánh AI và thuật toán","AI and algorithm benchmarks")).font(.title2.bold())
-                    Spacer()
-                    Button(coverLabel("Xong","Done")){showCoverComparison=false}
-                }
-                Text(coverLabel("Kết quả thử nghiệm lịch sử · 155 ảnh","Historical test results · 155 covers")).foregroundStyle(.secondary)
-                coverBenchmarkTable
+
+    }
+    private var coverRestorationTools:some View{
+        VStack(alignment:.leading,spacing:8){
+            Picker(coverLabel("Chế độ prompt","Prompt mode"),selection:$coverPromptMode){
+                Text(coverLabel("Thuật toán / HD","Algorithm / HD")).tag("algorithm")
+                Text("AI 100%").tag("ai")
+            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel(coverLabel("Chế độ prompt","Prompt mode"))
+            HStack(spacing:8){
+                Button{exportAllCovers(copyPrompt:true)}label:{Label(coverLabel("Sao chép gói AI","Copy AI package"),systemImage:"doc.on.doc")}.buttonStyle(.borderedProminent)
+                Menu{
+                    Button(coverLabel("Xuất ZIP","Export ZIP")){exportAllCovers(copyPrompt:false)}
+                    Button(coverLabel("Nhập cover","Import covers")){importAllCovers()}
+                    Divider()
+                    Button("Prompt TXT"){copyCoverPromptTXT()}
+                    Button(coverLabel("Lệnh ngắn","Short command")){copyCoverRestorationCommand()}
+                    if let standaloneCoverPromptTXT{
+                        Button(coverLabel("Mở tệp prompt","Show prompt file")){NSWorkspace.shared.activateFileViewerSelecting([standaloneCoverPromptTXT])}
+                    }
+                    if let lastCoverZIP{
+                        Button(coverLabel("Mở thư mục gói","Show package files")){
+                            var files=[lastCoverZIP]
+                            if let lastCoverPromptTXT{files.append(lastCoverPromptTXT)}
+                            if let lastCoverManifest{files.append(lastCoverManifest)}
+                            NSWorkspace.shared.activateFileViewerSelecting(files)
+                        }
+                    }
+                }label:{Label(coverLabel("Công cụ","Tools"),systemImage:"ellipsis.circle")}
                 Spacer(minLength:0)
-            }.padding(24).frame(minWidth:660,minHeight:380).ompDismissibleSheet($showCoverComparison)
-        }
+            }.buttonStyle(.bordered)
+            Text(coverLabel("Áp dụng cho toàn bộ thư viện; giữ nguyên tên cover khi nhập.","Applies to the entire library; keep cover filenames when importing.")).font(.caption2).foregroundStyle(.secondary)
+            DisclosureGroup(coverLabel("Bảng xếp hạng · 155 ảnh","Benchmarks · 155 covers"),isExpanded:$showCoverRanking){
+                coverBenchmarkTable
+            }
+        }.padding(.top,6).disabled(coverExchangeBusy)
     }
     private var coverBenchmarkTable:some View{
         let rows:[(String,String,String,String)]=[
