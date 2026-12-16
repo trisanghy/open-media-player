@@ -983,6 +983,28 @@ private enum OMPCoverExchange {
         guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
         return decoded(source)
     }
+
+    static func selectedPrompt(vietnamese:Bool,generativeOnly:Bool)->String{
+        if !generativeOnly{return prompt(vietnamese:vietnamese)}
+        if vietnamese{return """
+        OMP — 100% GENERATIVE AI COVER RESTORATION — EXECUTION MODE
+        Thực thi trực tiếp toàn bộ ảnh trong ZIP. Giải nén, đọc manifest, lập danh sách mã ID và chuyển từng ảnh thực tế (hoặc lô nhỏ nếu công cụ hỗ trợ) vào mô hình chỉnh sửa hình ảnh tạo sinh image-to-image. Chỉ dùng ảnh gốc làm tham chiếu chính. Không tìm ảnh HD thay thế, không dùng nội suy, sharpen, bộ lọc, Real-ESRGAN hoặc super-resolution thuần làm kết quả phục hồi thay thế cho generative editing.
+        Phục hồi mắt, tóc, da, chữ, logo, quần áo, texture và hậu cảnh bằng AI tạo sinh; giữ đúng danh tính, biểu cảm, tư thế, bố cục, tỷ lệ, màu và phong cách. Không thêm hoặc bỏ vật thể, không đổi chữ hay đoán chữ không đọc được. Chi tiết tạo mới là ước lượng. Ưu tiên ảnh rõ đẹp khi xem toàn màn hình, không chỉ tăng pixel. So sánh với bản gốc và thử lại vùng bị lỗi khi có thể.
+        Giữ nguyên mã 64 ký tự và tên tệp, thư mục covers/ và manifest.json tương thích OMP-cover-exchange-v1. Mỗi ID đúng một ảnh; ưu tiên JPEG chất lượng cao, giữ tỷ lệ. Kiểm tra đủ ID, không trùng, ảnh giải mã được, ZIP an toàn và manifest khớp. Tạo ZIP OMP-Covers-Sharpened.zip thực tế để import.
+        Nếu không thể đưa ảnh vào mô hình tạo sinh hoặc lấy được ảnh đầu ra thực tế, ghi NOT_PROCESSED hoặc FAILED; giữ gốc nếu truy cập được và ghi rõ UNCHANGED. Không gọi ảnh giữ nguyên hoặc ảnh xử lý thường là AI. Bàn giao phần đã xử lý, báo cáo số ảnh tạo sinh thực tế, giữ nguyên, lỗi, chưa xử lý và giới hạn; không bịa kết quả hoặc hứa chạy nền.
+        """}
+        return """
+        OMP — 100% GENERATIVE AI COVER RESTORATION — EXECUTION MODE
+        Execute restoration on every image in the ZIP. Extract it, read the manifest, inventory IDs and submit each actual image (or supported small batches) to a generative image-to-image editing model. Use the original as the primary reference. Do not search for HD replacements or substitute interpolation, sharpening, filters, Real-ESRGAN or pure super-resolution for generative image editing.
+        Restore eyes, hair, skin, text, logos, clothing, textures and backgrounds with generative editing while preserving identity, expression, pose, layout, aspect ratio, colors and style. Do not add or remove objects or invent unreadable lettering. Generated details are estimates. Prefer visibly clear fullscreen results, not merely more pixels. Compare against the original and retry flawed regions if possible.
+        Preserve each exact 64-character ID and filename, covers/ and manifest.json compatible with OMP-cover-exchange-v1. One output per ID, high-quality JPEG preferred, original aspect ratio. Check completeness, duplicate IDs, image decoding, archive safety and manifest consistency. Return a real OMP-Covers-Sharpened.zip for import.
+        If actual images cannot reach a generative editor or actual outputs cannot be recovered, mark NOT_PROCESSED or FAILED; retain accessible originals as UNCHANGED. Never label unchanged or conventionally processed images as generative. Deliver completed work and report actual generative outputs, unchanged, failed and unprocessed counts and limitations. Do not fabricate results or promise background work.
+        """
+    }
+    static func selectedCommand(vietnamese:Bool,generativeOnly:Bool)->String{
+        if generativeOnly{return vietnamese ? "Đọc manifest và prompt TXT; dùng chỉnh sửa ảnh AI tạo sinh thực tế cho từng cover, giữ nguyên ID, không thay bằng ảnh HD hay upscale thường. Trả ZIP tương thích OMP và báo cáo ảnh chưa xử lý." : "Read the manifest and TXT prompt; use actual generative image editing for each cover, preserve IDs, no HD substitution or conventional upscale. Return an OMP-compatible ZIP and report unprocessed images."}
+        return vietnamese ? "Đọc manifest và prompt TXT. Tìm ảnh HD đúng thiết kế trước; phục hồi ảnh hiện có nếu không tìm được bản phù hợp. Giữ nguyên ID và tên tệp. Trả OMP-Covers-Sharpened.zip hoặc ảnh thật / JSON nguồn đã xác minh." : "Read the manifest and TXT prompt. Find exact-design HD artwork first; restore existing images if no suitable HD original exists. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or actual images / verified source JSON."
+    }
     static func prompt(vietnamese:Bool)->String{
         if vietnamese{return """
         OPEN MEDIA PLAYER — COVER RESTORATION V4 UNIVERSAL · HD FIRST · ADAPTIVE GENERATIVE AI
@@ -1098,6 +1120,109 @@ private enum OMPCoverExchange {
         12. PACKAGE AND DELIVER
         Create the actual OMP-Covers-Sharpened.zip file. Verify that the ZIP extracts, all images decode, counts and IDs match, no duplicates or omissions, no unsafe archive paths or extraneous files, and manifest matches outputs. Report only checks actually performed. Deliver a real downloadable file link. Briefly report total images, original HD replacements, AI restorations, generative restorations, conventional processing, unchanged images, unverified HD candidates, failures, unprocessed images and actual limitations; list tools genuinely used. If an image cannot be improved, keep it unchanged in the ZIP and explain why. Do not fake processing, checks or download links. Execute the complete workflow, prioritizing actual restoration quality and fidelity to the original.
         """
+    }
+}
+
+
+private struct OMPCoverComparisonView:View{
+    let vietnamese:Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var original:URL?
+    @State private var restored:URL?
+    @State private var pairs:[Pair]=[]
+    @State private var index=0
+    @State private var busy=false
+    @State private var previewBusy=false
+    @State private var message=""
+    @State private var before:CGImage?
+    @State private var after:CGImage?
+    private struct Pair{
+        let key:String
+        let original:OMPCoverExchange.Candidate
+        let restored:OMPCoverExchange.Candidate
+    }
+    private func tr(_ vi:String,_ en:String)->String{vietnamese ? vi : en}
+    @MainActor private func choose(_ first:Bool){
+        let panel=NSOpenPanel()
+        panel.canChooseFiles=true;panel.canChooseDirectories=false;panel.allowsMultipleSelection=false;panel.allowedContentTypes=[.zip]
+        panel.message=first ? tr("Chọn ZIP ảnh gốc","Choose original cover ZIP") : tr("Chọn ZIP đã phục hồi","Choose restored cover ZIP")
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        if first{original=url}else{restored=url}
+        pairs=[];index=0;before=nil;after=nil;message=""
+        guard let a=original,let b=restored else{return}
+        busy=true
+        Task { @MainActor in
+            defer{busy=false}
+            do{
+                let result=try await Task.detached(priority:.utility){
+                    let left=Dictionary(grouping:try OMPCoverExchange.candidates([a]),by:{$0.key})
+                    let right=Dictionary(grouping:try OMPCoverExchange.candidates([b]),by:{$0.key})
+                    let matches=left.keys.sorted().compactMap{key -> Pair? in
+                        guard let l=left[key],l.count==1,let r=right[key],r.count==1 else{return nil}
+                        return Pair(key:key,original:l[0],restored:r[0])
+                    }
+                    return (matches,left.count,right.count)
+                }.value
+                pairs=result.0
+                message=tr("Khớp mã duy nhất","Unique IDs matched")+": "+String(pairs.count)+" / "+String(result.1)+" · "+tr("ZIP mới","New ZIP")+": "+String(result.2)
+            }catch{message=error.localizedDescription}
+        }
+    }
+    @MainActor private func preview() async{
+        before=nil;after=nil
+        guard pairs.indices.contains(index) else{previewBusy=false;return}
+        let pair=pairs[index]
+        previewBusy=true
+        defer{if !Task.isCancelled{previewBusy=false}}
+        do{
+            let images=try await Task.detached(priority:.utility){(try OMPCoverExchange.image(pair.original),try OMPCoverExchange.image(pair.restored))}.value
+            guard !Task.isCancelled else{return}
+            before=images.0;after=images.1
+        }catch{if !Task.isCancelled{message=error.localizedDescription}}
+    }
+    private func artwork(_ image:CGImage?,title:String)->some View{
+        VStack(spacing:8){
+            Text(title).font(.headline)
+            ZStack{
+                RoundedRectangle(cornerRadius:10).fill(Color.secondary.opacity(0.10))
+                if let image{Image(nsImage:NSImage(cgImage:image,size:.zero)).resizable().scaledToFit().padding(6)}
+                else if previewBusy{ProgressView()}
+                else{Image(systemName:"photo").font(.largeTitle).foregroundStyle(.secondary)}
+            }.frame(width:320,height:320)
+            Text(image.map{String($0.width)+" × "+String($0.height)+" px"} ?? "—").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:14){
+            HStack{
+                Text(tr("So sánh ảnh bìa","Compare covers")).font(.title2.bold())
+                Spacer()
+                Button(tr("Xong","Done")){dismiss()}.keyboardShortcut(.cancelAction)
+            }
+            HStack{
+                Button{choose(true)}label:{Label(tr("ZIP gốc","Original ZIP"),systemImage:"folder")}
+                Text(original?.lastPathComponent ?? "—").lineLimit(1).foregroundStyle(.secondary)
+                Spacer()
+                Button{choose(false)}label:{Label(tr("ZIP mới","Restored ZIP"),systemImage:"folder")}
+                Text(restored?.lastPathComponent ?? "—").lineLimit(1).foregroundStyle(.secondary)
+            }.disabled(busy)
+            if busy{ProgressView().controlSize(.small)}
+            if !message.isEmpty{Text(message).font(.caption).foregroundStyle(.secondary)}
+            HStack(spacing:16){
+                artwork(before,title:tr("Gốc","Original"))
+                artwork(after,title:tr("Sau xử lý","Restored"))
+            }
+            HStack{
+                Button{index-=1}label:{Label(tr("Trước","Previous"),systemImage:"chevron.left")}.disabled(index<=0 || busy)
+                Spacer()
+                if pairs.indices.contains(index){Text(String(index+1)+" / "+String(pairs.count)+" · "+String(pairs[index].key.prefix(12))).font(.caption).monospacedDigit()}
+                else{Text(tr("Chọn hai ZIP để đối chiếu","Choose two ZIPs to compare")).font(.caption).foregroundStyle(.secondary)}
+                Spacer()
+                Button{index+=1}label:{Label(tr("Sau","Next"),systemImage:"chevron.right")}.disabled(index+1>=pairs.count || busy)
+            }
+            Text(tr("Chỉ xem trước; không thay đổi ảnh trong thư viện. Các mã thiếu hoặc trùng không được ghép.","Read-only preview; library artwork is not modified. Missing or duplicate IDs are excluded.")).font(.caption).foregroundStyle(.secondary)
+        }.padding(20).frame(width:740)
+        .task(id:(original?.path ?? "")+"|"+(restored?.path ?? "")+"|"+String(index)+"|"+String(pairs.count)){await preview()}
     }
 }
 
@@ -20616,6 +20741,10 @@ struct PlayerView: View {
             }.textFieldStyle(.roundedBorder).padding(.top,8)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
+    @AppStorage("media.coverExchange.promptMode") private var coverPromptMode="algorithm"
+    @OMPState private var showCoverComparison=false
+    @OMPState private var showCoverRanking=false
+    private func coverLabel(_ vi:String,_ en:String)->String{uiLanguage=="vi" ? vi : en}
     @OMPState private var coverExchangeBusy=false
     @OMPState private var coverExchangeMessage=""
     @OMPState private var lastCoverZIP:URL?
@@ -20628,7 +20757,7 @@ struct PlayerView: View {
         do{
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
             let url=folder.appendingPathComponent("OMP-Cover-Prompt.txt")
-            try OMPCoverExchange.prompt(vietnamese:uiLanguage=="vi").write(to:url,atomically:true,encoding:.utf8)
+            try OMPCoverExchange.selectedPrompt(vietnamese:uiLanguage=="vi",generativeOnly:coverPromptMode=="ai").write(to:url,atomically:true,encoding:.utf8)
             standaloneCoverPromptTXT=url
             let clipboard=NSPasteboard.general
             clipboard.clearContents()
@@ -20638,7 +20767,7 @@ struct PlayerView: View {
         }catch{coverExchangeMessage=error.localizedDescription}
     }
     @MainActor private func copyCoverRestorationCommand(){
-        let command=I18n.viewTranslations(uiLanguage).text("Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.")
+        let command=OMPCoverExchange.selectedCommand(vietnamese:uiLanguage=="vi",generativeOnly:coverPromptMode=="ai")
         NSPasteboard.general.clearContents()
         if NSPasteboard.general.setString(command,forType:.string){
             coverExchangeMessage=I18n.text("Short command copied. Paste it after attaching the package files.")
@@ -20660,8 +20789,8 @@ struct PlayerView: View {
             url=selected
         }
         coverExchangeBusy=true;coverExchangeMessage=I18n.text("Exporting cover artwork…")
-        let prompt=OMPCoverExchange.prompt(vietnamese:uiLanguage=="vi")
-        let command=I18n.viewTranslations(uiLanguage).text("Read OMP-Cover-Manifest.json and OMP-Cover-Prompt.txt. Find original HD covers first; restore existing images only if no suitable HD original is found. Preserve IDs and filenames. Return OMP-Covers-Sharpened.zip or, if ZIP output is unavailable, actual images or a JSON mapping of IDs to verified HD URLs and unverified candidates.")
+        let prompt=OMPCoverExchange.selectedPrompt(vietnamese:uiLanguage=="vi",generativeOnly:coverPromptMode=="ai")
+        let command=OMPCoverExchange.selectedCommand(vietnamese:uiLanguage=="vi",generativeOnly:coverPromptMode=="ai")
         Task { @MainActor in
             defer{coverExchangeBusy=false}
             do{
@@ -20753,16 +20882,35 @@ struct PlayerView: View {
             Divider()
             settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
             Divider()
-            VStack(alignment:.leading,spacing:10){
-                Button{exportAllCovers(copyPrompt:false)}label:{Label(strings.text("Export all covers (ZIP)"),systemImage:"square.and.arrow.up")}
-                Button{exportAllCovers(copyPrompt:true)}label:{Label(strings.text("Copy cover ZIP + manifest + prompt + AI command"),systemImage:"doc.on.doc")}
-                Button{copyCoverPromptTXT()}label:{Label(strings.text("Copy prompt TXT only"),systemImage:"doc.on.doc")}
-                Button{copyCoverRestorationCommand()}label:{Label(strings.text("Copy short AI command"),systemImage:"text.badge.plus")}
-                Button{importAllCovers()}label:{Label(strings.text("Import sharpened covers"),systemImage:"square.and.arrow.down")}
-                Button{exportAllLyrics()}label:{Label(strings.text("Export all lyrics (ZIP)"),systemImage:"music.note.list")}
+            Text(coverLabel("Phục hồi ảnh bìa","Cover restoration")).font(.headline)
+            Picker(coverLabel("Chế độ prompt","Prompt mode"),selection:$coverPromptMode){
+                Text(coverLabel("Thuật toán / HD","Algorithm / HD")).tag("algorithm")
+                Text("AI 100%").tag("ai")
+            }.pickerStyle(.segmented).labelsHidden().accessibilityLabel(coverLabel("Chế độ prompt","Prompt mode")).disabled(coverExchangeBusy)
+            Text(coverPromptMode=="ai" ? coverLabel("Chỉnh sửa ảnh tạo sinh trực tiếp; cần công cụ AI đọc được ảnh.","Direct generative image editing; requires actual image access.") : coverLabel("Tìm đúng ảnh HD trước, phục hồi thích ứng khi cần.","Find matching HD artwork first, then adaptive restoration.")).font(.caption).foregroundStyle(.secondary)
+            VStack(alignment:.leading,spacing:8){
+                HStack{
+                    Button{exportAllCovers(copyPrompt:true)}label:{Label(coverLabel("Sao chép gói AI","Copy AI package"),systemImage:"doc.on.doc")}.buttonStyle(.borderedProminent)
+                    Button{exportAllCovers(copyPrompt:false)}label:{Label(coverLabel("Xuất ZIP","Export ZIP"),systemImage:"square.and.arrow.up")}
+                    Button{importAllCovers()}label:{Label(coverLabel("Nhập cover","Import covers"),systemImage:"square.and.arrow.down")}
+                }
+                HStack{
+                    Button{copyCoverPromptTXT()}label:{Label(coverLabel("Prompt TXT","Prompt TXT"),systemImage:"doc.text")}
+                    Button{copyCoverRestorationCommand()}label:{Label(coverLabel("Lệnh ngắn","Short command"),systemImage:"text.badge.plus")}
+                    Button{showCoverComparison=true}label:{Label(coverLabel("So sánh","Compare"),systemImage:"square.split.2x1")}
+                    Spacer(minLength:0)
+                }
             }.buttonStyle(.bordered).disabled(coverExchangeBusy)
-            Text(strings.text("For best results, prefer ChatGPT Work, ChatGPT Go (Think), Plus (High reasoning when available), or Antigravity. Choose a session with image access and processing tools; results depend on available tools and limits.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-            Text(strings.text("Keep cover filenames unchanged to import them into the correct songs.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(coverLabel("Gói AI gồm ZIP, manifest, prompt đã chọn và lệnh ngắn. Giữ nguyên tên cover khi nhập.","AI package includes ZIP, manifest, selected prompt and short command. Keep filenames when importing.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            DisclosureGroup(coverLabel("Bảng xếp hạng đã thử nghiệm · 155 ảnh","Historical benchmark · 155 covers"),isExpanded:$showCoverRanking){
+                coverBenchmarkTable
+            }.padding(.vertical,4)
+            Divider()
+            HStack{
+                Text(coverLabel("Lời nhạc","Lyrics")).font(.headline)
+                Spacer()
+                Button{exportAllLyrics()}label:{Label(coverLabel("Xuất lời nhạc (ZIP)","Export lyrics (ZIP)"),systemImage:"music.note.list")}.buttonStyle(.bordered).disabled(coverExchangeBusy)
+            }
             if coverExchangeBusy{ProgressView().controlSize(.small)}
             if !coverExchangeMessage.isEmpty{Text(coverExchangeMessage).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
             if let standaloneCoverPromptTXT{
@@ -20780,6 +20928,38 @@ struct PlayerView: View {
             }
             Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        .sheet(isPresented:$showCoverComparison){OMPCoverComparisonView(vietnamese:uiLanguage=="vi").ompDismissibleSheet($showCoverComparison)}
+    }
+    private var coverBenchmarkTable:some View{
+        let rows:[(String,String,String,String)]=[
+            ("GPT 6.3 · AI 100%","12.27×","88.64%","121.94"),
+            ("GPT · AI 100%","9.90×","90.47%","74.03"),
+            ("AG · "+coverLabel("prompt cũ","old prompt"),"6.15×","96.79%","48.29"),
+            ("AG · "+coverLabel("prompt mới","new prompt"),"5.35×","96.24%","61.10"),
+            ("GPT · "+coverLabel("prompt mới","new prompt"),"1.41×","99.02%","107.87"),
+            ("GPT · "+coverLabel("prompt cũ","old prompt"),"1.09×","99.27%","96.60"),
+            (coverLabel("Ảnh gốc","Original"),"1.00×","100%","7.24")
+        ]
+        return VStack(alignment:.leading,spacing:6){
+            HStack{
+                Text("#").frame(width:24,alignment:.leading)
+                Text(coverLabel("Phiên bản","Version")).frame(maxWidth:.infinity,alignment:.leading)
+                Text(coverLabel("Sắc cạnh","Edges")).frame(width:68,alignment:.trailing)
+                Text("SSIM").frame(width:64,alignment:.trailing)
+                Text("MiB").frame(width:54,alignment:.trailing)
+            }.font(.caption.bold()).foregroundStyle(.secondary)
+            ForEach(rows.indices,id:\.self){i in
+                HStack{
+                    Text(String(i+1)).frame(width:24,alignment:.leading)
+                    Text(rows[i].0).frame(maxWidth:.infinity,alignment:.leading)
+                    Text(rows[i].1).frame(width:68,alignment:.trailing)
+                    Text(rows[i].2).frame(width:64,alignment:.trailing)
+                    Text(rows[i].3).frame(width:54,alignment:.trailing)
+                }.font(.caption).monospacedDigit()
+                if i<rows.count-1{Divider()}
+            }
+            Text(coverLabel("Benchmark lịch sử: Laplacian tại 768 px, không phải điểm chất lượng tuyệt đối. SSIM là độ tương đồng cấu trúc; danh tính bản GPT Work chưa được xác minh.","Historical benchmark: Laplacian at 768 px, not an absolute quality score. SSIM measures structure; the GPT Work identity is unverified.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(.top,8)
     }
     @ViewBuilder private var settingsGeneralPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
