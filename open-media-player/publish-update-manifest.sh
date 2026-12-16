@@ -66,8 +66,17 @@ PY
     exit 0
   fi
   blob="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha"])' "$work/current.json")"
-  if gh api --method PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" -f message="Publish verified $channel update $tag" -f content="$payload" >/dev/null; then
-    gh api "repos/$repo/contents/$path?ref=$branch" > "$work/readback.json"
+  if gh api --method PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" -f message="Publish verified $channel update $tag" -f content="$payload" > "$work/write.json"; then
+    # Read the exact commit returned by the successful write: a branch-name
+    # read can be stale, or another valid publisher can advance it meanwhile.
+    written_commit="$(python3 - "$work/write.json" <<'PY'
+import json,re,sys
+sha=json.load(open(sys.argv[1]))['commit']['sha']
+assert re.fullmatch(r'[0-9a-f]{40}',sha)
+print(sha)
+PY
+)"
+    gh api "repos/$repo/contents/$path?ref=$written_commit" > "$work/readback.json"
     python3 - "$work/readback.json" "$work/manifest.json" <<'PY'
 import base64,json,sys
 actual=json.loads(base64.b64decode(json.load(open(sys.argv[1]))["content"]))
@@ -82,3 +91,4 @@ PY
 done
 echo "::error::Release exists but update manifest publication failed."
 exit 1
+
