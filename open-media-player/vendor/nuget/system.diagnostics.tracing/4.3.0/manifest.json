@@ -1,0 +1,9 @@
+{
+  "id": "system.diagnostics.tracing",
+  "version": "4.3.0",
+  "sha512": "0KXTDiYc1Ft9+rArf/vXa2TgybiS7YJuphSByYPAIIsFtpmBzXnpHNTlgR4c1MPOoGoa/OBYEezli+XkwgFp6g==",
+  "content_sha512": "rswfv0f/Cqkh78rA5S8eN8Neocz234+emGCtTF3lxPY96F+mmmUen6tbn0glN6PMvlKQb9bPAY5e9u7fgPTkKw==",
+  "parts": [
+    "part-0000"
+  ]
+}

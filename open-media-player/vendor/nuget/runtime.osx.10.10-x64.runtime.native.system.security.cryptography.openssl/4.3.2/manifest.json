@@ -1,0 +1,9 @@
+{
+  "id": "runtime.osx.10.10-x64.runtime.native.system.security.cryptography.openssl",
+  "version": "4.3.2",
+  "sha512": "CjjyXodztYFVtdP5T4SbkzU9CAnaViKLjrq1yXbmRYylDrWjisykyJQGeObpUh+1euSHM398vy6niTrp4/Q5NQ==",
+  "content_sha512": "6mU/cVmmHtQiDXhnzUImxIcDL48GbTk+TsptXyJA+MIOG9LRjPoAQC/qBFB7X+UNyK86bmvGwC8t+M66wsYC8w==",
+  "parts": [
+    "part-0000"
+  ]
+}

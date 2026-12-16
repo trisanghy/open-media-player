@@ -1,0 +1,9 @@
+{
+  "id": "runtime.osx.10.10-x64.runtime.native.system.security.cryptography.apple",
+  "version": "4.3.0",
+  "sha512": "mSmUKRQHHg6glEqVL/mtPClr455xmi9Ls+rCmNQYKbRGizMvuogOviQocaAhReHCbcdmACE3XRLH78rk0gAnig==",
+  "content_sha512": "kVXCuMTrTlxq4XOOMAysuNwsXWpYeboGddNGpIgNSZmv1b6r/s/DPk0fYMB7Q5Qo4bY68o48jt4T4y5BVecbCQ==",
+  "parts": [
+    "part-0000"
+  ]
+}

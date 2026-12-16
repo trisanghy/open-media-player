@@ -1,0 +1,9 @@
+{
+  "id": "system.net.sockets",
+  "version": "4.3.0",
+  "sha512": "4y7ZUY6WMOme3PGWPD0OcEfqglKFPJJg61QDpCBhcK4o/SfrI5852k0tt2b4MLPr3J5NouaXviAkHZKAgiAJVQ==",
+  "content_sha512": "m6icV6TqQOAdgt5N/9I5KNpjom/5NFtkmGseEH+AK/hny8XrytLH3+b5M8zL/Ycg3fhIocFpUMyl/wpFnVRvdw==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "system.security.cryptography.algorithms",
+  "version": "4.3.0",
+  "sha512": "dkHXDCum83v0KdXZSb2kJ/B4CYwty4kk/XmyO7IsS5Vu8UI1Qi2LHMVyDLvMbP7olD1f+Hznq/DVTF6Lziql4g==",
+  "content_sha512": "W1kd2Y8mYSCgc3ULTAZ0hOP2dSdG5YauTb1089T0/kRcN2MpSAW1izOFROrJgxSlMn3ArsgHXagigyi+ibhevg==",
+  "parts": [
+    "part-0000"
+  ]
+}

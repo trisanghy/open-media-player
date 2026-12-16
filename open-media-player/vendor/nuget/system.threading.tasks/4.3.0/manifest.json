@@ -1,0 +1,9 @@
+{
+  "id": "system.threading.tasks",
+  "version": "4.3.0",
+  "sha512": "fUiP+CyyCjs872OA8trl6p97qma/da1xGq3h4zAbJZk8zyaU4zyEfqW5vbkP80xG/Nimun1vlWBboMEk7XxdEw==",
+  "content_sha512": "LbSxKEdOUhVe8BezB/9uOGGppt+nZf6e1VFyw6v3DN6lqitm0OSn2uXMOdtP0M3W4iMcqcivm2J6UgqiwwnXiA==",
+  "parts": [
+    "part-0000"
+  ]
+}

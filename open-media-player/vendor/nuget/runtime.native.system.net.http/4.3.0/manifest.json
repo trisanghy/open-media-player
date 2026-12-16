@@ -1,0 +1,9 @@
+{
+  "id": "runtime.native.system.net.http",
+  "version": "4.3.0",
+  "sha512": "3dHltnVFR398crWINmbeQOie+wg22R56NJ4vPUrAXOESXmrdPLCcOcvf56t8Xcj9rq9qwlrNkvbePYzi1tt5GA==",
+  "content_sha512": "ZVuZJqnnegJhd2k/PtAbbIcZ3aZeITq3sj06oKfMBSfphW3HDmk/t4ObvbOk/JA/swGR0LNqMksAh/f7gpTROg==",
+  "parts": [
+    "part-0000"
+  ]
+}

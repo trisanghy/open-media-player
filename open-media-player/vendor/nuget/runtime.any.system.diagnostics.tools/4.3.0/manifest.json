@@ -1,0 +1,9 @@
+{
+  "id": "runtime.any.system.diagnostics.tools",
+  "version": "4.3.0",
+  "sha512": "vSV0AeF51Lg2pKL3I2oOMDrpl9JFPJRr8nIDZiCgsU6F5fQsIpMykwqVRlWrTK41nRkaPj2XRt8JU1plE2d2TA==",
+  "content_sha512": "S/GPBmfPBB48ZghLxdDR7kDAJVAqgAuThyDJho3OLP5OS4tWD2ydyL8LKm8lhiBxce10OKe9X2zZ6DUjAqEbPg==",
+  "parts": [
+    "part-0000"
+  ]
+}

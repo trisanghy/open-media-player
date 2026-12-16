@@ -1,0 +1,9 @@
+{
+  "id": "runtime.win.system.diagnostics.debug",
+  "version": "4.3.0",
+  "sha512": "oRvuRphRmNDPlxe5nfsekqIoda1VVcF1Vi5TuBeXzktw+6itBiC2S2vp75qVhNF7/+ZZd4UBC93d6H4eonzn9A==",
+  "content_sha512": "hHHP0WCStene2jjeYcuDkETozUYF/3sHVRHAEOgS3L15hlip24ssqCTnJC28Z03Wpo078oMcJd0H4egD2aJI8g==",
+  "parts": [
+    "part-0000"
+  ]
+}
