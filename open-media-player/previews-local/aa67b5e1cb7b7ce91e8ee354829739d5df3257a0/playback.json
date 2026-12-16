@@ -1,0 +1,18 @@
+{
+  "videoSeekTarget" : 12,
+  "seekFadeOutMs" : 240,
+  "videoSeekActual" : 12.513999999999999,
+  "duration" : 30.021000000000001,
+  "playing" : true,
+  "seekFadeInMs" : 360,
+  "framesBeforeSeek" : 6,
+  "engine" : "VLCKit",
+  "elapsed" : 12.513999999999999,
+  "renderer" : "cpu-frame-output",
+  "seekFadeCompleted" : true,
+  "presentedFrames" : 26,
+  "videoOutput" : true,
+  "videoLyricsEmpty" : true,
+  "videoSeekBefore" : 0.249,
+  "localSubtitleLoaded" : true
+}
