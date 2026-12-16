@@ -1,0 +1,9 @@
+{
+  "id": "system.diagnostics.diagnosticsource",
+  "version": "4.3.0",
+  "sha512": "j1TfX/OCtmUOLhDRBDhjokv0n/BxTneeg3zXBz5G+yY1vPzc+Z18Sp2V816//YarDKBoMF9LJFBy4IMDuRezTQ==",
+  "content_sha512": "tD6kosZnTAGdrEa0tZSuFyunMbt/5KYDnHdndJYGqZoNy00XVXyACd5d6KnE1YgYv3ne2CjtAfNXo/fwEhnKUA==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "runtime.rhel.7-x64.runtime.native.system.security.cryptography.openssl",
+  "version": "4.3.2",
+  "sha512": "KunbS3GbMfp+QMYPUscAOPyGaOApz04dEg/ejClWMdawggfXAYoik3t5VGAWxWDIlOJ91uvAHV4PZ3Vn5rLE8g==",
+  "content_sha512": "vjwG0GGcTW/PPg6KVud8F9GLWYuAV1rrw1BKAqY0oh4jcUqg15oYF1+qkGR2x2ZHM4DQnWKQ7cJgYbfncz/lYg==",
+  "parts": [
+    "part-0000"
+  ]
+}

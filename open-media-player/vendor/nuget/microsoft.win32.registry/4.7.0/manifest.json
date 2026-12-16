@@ -1,0 +1,9 @@
+{
+  "id": "microsoft.win32.registry",
+  "version": "4.7.0",
+  "sha512": "/aPf+0hr1mVVfmA9uE0jFyKUOqMzpECKT8D9K8sW6CmINTS2nQ1o+8NbVZvp+bkZcl6dvF/I7iqqFjVGr9RuAw==",
+  "content_sha512": "KSrRMb5vNi0CWSGG1++id2ZOs/1QhRqROt+qgbEAdQuGjGrFcl4AOl4/exGPUYz2wUnU42nvJqon1T3U0kPXLA==",
+  "parts": [
+    "part-0000"
+  ]
+}

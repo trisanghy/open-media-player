@@ -1,0 +1,9 @@
+{
+  "id": "system.io.filesystem.primitives",
+  "version": "4.3.0",
+  "sha512": "WIWVPQlYLP/Zc9I6IakpBk1y8ryVGK83MtZx//zGKKi2hvHQWKAB7moRQCOz5Is/wNDksiYpocf3FeA3le6e5Q==",
+  "content_sha512": "6QOb2XFLch7bEc4lIcJH49nJN2HV+OC3fHDgsLVsBVBk3Y4hFAnOBGzJ2lUu7CyDDFo9IBWkSsnbkT6IBwwiMw==",
+  "parts": [
+    "part-0000"
+  ]
+}

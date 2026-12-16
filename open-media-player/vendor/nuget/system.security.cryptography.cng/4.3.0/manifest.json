@@ -1,0 +1,9 @@
+{
+  "id": "system.security.cryptography.cng",
+  "version": "4.3.0",
+  "sha512": "YnInNBTqp3fnjcobXsu99l6WWZCAgq6pJN8JdecfTBtH+FYX7fkOrVcHjClROhYMpi8SO+n58znfuck4aET16g==",
+  "content_sha512": "03idZOqFlsKRL4W+LuCpJ6dBYDUWReug6lZjBa3uJWnk5sPCUXckocevTaUA8iT/MFSrY/2HXkOt753xQ/cf8g==",
+  "parts": [
+    "part-0000"
+  ]
+}

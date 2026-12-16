@@ -1,0 +1,9 @@
+{
+  "id": "runtime.native.system.io.compression",
+  "version": "4.3.0",
+  "sha512": "v/HwyslDJwFLsHwevuBsIW5uSVGx3aoMinU6SgM4vmIf0V7GIVA0kNvKVKdYCavE9CBmmzMFKyjSTXJqx5yYkQ==",
+  "content_sha512": "INBPonS5QPEgn7naufQFXJEp3zX6L4bwHgJ/ZH78aBTpeNfQMtf7C6VrAFhlq2xxWBveIOWyFzQjJ8XzHMhdOQ==",
+  "parts": [
+    "part-0000"
+  ]
+}

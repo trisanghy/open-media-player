@@ -1,0 +1,9 @@
+{
+  "id": "runtime.win.microsoft.win32.primitives",
+  "version": "4.3.0",
+  "sha512": "Nldqyq+oDc3z2tCC43zPu9MXXNYimSsN0caQ0ctXWh9670SJTczS6J00xgJ6Jt5QKEMSiYKty3FQZE9R8UgJNQ==",
+  "content_sha512": "NU51SEt/ZaD2MF48sJ17BIqx7rjeNNLXUevfMOjqQIetdndXwYjZfZsT6jD+rSWp/FYxjesdK4xUSl4OTEI0jw==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "naudio.wasapi",
+  "version": "2.2.1",
+  "sha512": "AMvEdIEjdxknxt9rrzBkBSvoAYBBHUnMUHWF2B/q15k9h2q4wgPztluSBVoj3XIPrYys5OCNhND/14J7hyNqiQ==",
+  "content_sha512": "lFfXoqacZZe0WqNChJgGYI+XV/n/61LzPHT3C1CJp4khoxeo2sziyX5wzNYWeCMNbsWxFvT3b3iXeY1UYjBhZw==",
+  "parts": [
+    "part-0000"
+  ]
+}

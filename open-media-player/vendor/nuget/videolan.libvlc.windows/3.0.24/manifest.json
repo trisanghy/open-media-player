@@ -1,0 +1,12 @@
+{
+  "id": "videolan.libvlc.windows",
+  "version": "3.0.24",
+  "sha512": "Gt4Kk5nSNVVZ7z7dFnHDfwpLQMQIqWTJ6fshFnP/0A3erUdBkj7L5PLmWrVxkEVSh0WFk5CXiwEu8Me/c3Db7g==",
+  "content_sha512": "U8SHuJr8eAC3x4+gEtOJD2heReo0tTWP3v21NunYNTzjmHpVp7qELs8phohqazxHMkaSIN8LufdIpAhldiLL/A==",
+  "parts": [
+    "part-0000",
+    "part-0001",
+    "part-0002",
+    "part-0003"
+  ]
+}

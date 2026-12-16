@@ -1,0 +1,9 @@
+{
+  "id": "microsoft.netcore.targets",
+  "version": "1.1.3",
+  "sha512": "pxwq8g2PYRiEF5KXVjmZFMNTqsg2Gr1puv/pR1sqAduAKHAGbaCuJ6+yc3pAJseClQUD29S2Ubrm7n/ZD78dUg==",
+  "content_sha512": "3Wrmi0kJDzClwAC+iBdUBpEKmEle8FQNsCs77fkiOIw/9oYA07bL1EZNX0kQ2OMN3xpwvl0vAtOCYY3ndDNlhQ==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "runtime.any.system.collections",
+  "version": "4.3.0",
+  "sha512": "n4gzF2wTm3GlhpSuQBxa7CCaYyJ74Hx6tVm+93IIK9H2zDi6KUnLHI5cVRStn0/1GFmDjcLygZH4u3rmEaUCOQ==",
+  "content_sha512": "23g6rqftKmovn2cLeGsuHUYm0FD7pdutb0uQMJpZ3qTvq+zHkgmt6J65VtRry4WDGYlmkMa4xDACtaQ94alNag==",
+  "parts": [
+    "part-0000"
+  ]
+}

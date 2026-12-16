@@ -1,0 +1,9 @@
+{
+  "id": "system.security.accesscontrol",
+  "version": "4.7.0",
+  "sha512": "RkJViBzBrZoN8J6qHqkmx130GWU3ocWtsYBmXsIfjaYn0Ax3hgHuBYlO50VmQ3SjjwNpd4yYspy+I2qnDeq1rg==",
+  "content_sha512": "JECvTt5aFF3WT3gHpfofL2MNNP6v84sxtXxpqhLBCcDRzqsPBmHhQ6shv4DwwN2tRlzsUxtb3G9M3763rbXKDg==",
+  "parts": [
+    "part-0000"
+  ]
+}

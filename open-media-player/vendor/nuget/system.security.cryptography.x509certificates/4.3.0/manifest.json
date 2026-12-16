@@ -1,0 +1,9 @@
+{
+  "id": "system.security.cryptography.x509certificates",
+  "version": "4.3.0",
+  "sha512": "MY2Gq1Uo4rRE7D5LmCTBvoK7k9tRPqs0sjjkhviGxNdDEO2CwhEEAf5c15Dk2X9KAjoLLVwuKZUtP9AuQnNNAA==",
+  "content_sha512": "t2Tmu6Y2NtJ2um0RtcuhP7ZdNNxXEgUm2JeoA/0NvlMjAhKCnM1NX07TDl3244mVp3QU6LPEhT3HTtH1uF7IYw==",
+  "parts": [
+    "part-0000"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "system.runtime.numerics",
+  "version": "4.3.0",
+  "sha512": "PjR/qo5+xITUgeU7HCGf4c40augniiFLRQjPDiM8Fie9nGxsfGVOjB9BQycYON3ZWT9joQQ1d62HxA45Kvf9NA==",
+  "content_sha512": "yMH+MfdzHjy17l2KESnPiF2dwq7T+xLnSJar7slyimAkUh/gTrS9/UQOtv7xarskJ2/XDSNvfLGOBQPjL7PaHQ==",
+  "parts": [
+    "part-0000"
+  ]
+}
