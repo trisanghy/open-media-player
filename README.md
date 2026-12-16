@@ -90,3 +90,5 @@ License: GPL-3.0-or-later, see LICENSE. Cấu hình mới bằng UI, không chia
 1.0.48: borderless-style native full-size content window, transparent title bar and hidden title; preserve native traffic lights, resizing, normal close/reopen behavior and screen-sharing indicators. Reserve header space and remove decorative card outlines. No permission changes.
 
 1.0.52: Launcher 1.2.8 adds /running, /close and /system. Running apps use paginated native listings; graceful close requires existing local app-sharing permission, paired owner and a short-lived single-use confirmation. ASO2 and critical desktop apps are protected. System summary reports OS, logical cores, physical RAM, disk free space, uptime and thermal state.
+
+1.0.53: flexible data-only Launcher 1.3.0; up to 100 visible slash commands, 256 aliases, 32 menu groups and 98 buttons per group. Manifest can reorder or remove visible commands and route aliases to existing capabilities; no arbitrary execution. New native capabilities still require an ASO2 update. Owner checks and update gates remain in place.

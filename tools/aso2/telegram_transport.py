@@ -10,7 +10,7 @@ TOKEN = re.compile(r'^[0-9]{5,20}:[A-Za-z0-9_-]{20,100}$')
 # Telegram's native slash-command menu. All actions remain owner-gated in Swift.
 DEFAULT_LAUNCHER = {
     "abi": 2,
-    "version": "1.2.8",
+    "version": "1.3.0",
     "commands": [
         {
             "command": "menu",
@@ -440,41 +440,63 @@ DEFAULT_LAUNCHER = {
         ]
     }
 }
-ALLOWED_COMMANDS = frozenset(c['command'] for c in DEFAULT_LAUNCHER['commands'])
-GROUP_ACTIONS = {g:frozenset(a for row in rows for _,a in row) for g,rows in DEFAULT_LAUNCHER['groups'].items()}
+# The manifest is data only. New UI commands can alias installed capabilities;
+# never execute code, shell commands, arbitrary paths or internal callback tokens.
 TITLES = {'main':'ASO2 · Bảng điều khiển','capture':'Chụp và quay màn hình','photo':'Live ảnh Telegram','rtmpmenu':'RTMP Telegram','settingsmenu':'Cài đặt ASO2','awakemenu':'Giữ màn hình sáng'}
+SWIFT_ACTIONS=frozenset(('status','h','help','version','settings','loginon','loginoff','hiddenon','hiddenoff','update','updateaso','updateaso2','install','stoplive','log','quiet','unquiet','apps','running','close','system','autocapturestatus','autocaptureoff','hide','menu','start'))
+DIRECT_ACTIONS=frozenset(('launcher','reload','files','put','c','chat','newchat'))
+RESERVED_ACTIONS=frozenset(('pair','get','mkdir','delete','rm','mv','cp','rename','appopen','appcloseask','appcloseconfirm','asoconfig','autocapturedelay','rtmpcontrol'))
+def capability(action):
+    if not isinstance(action,str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,31}',action):return False
+    if action in SWIFT_ACTIONS|DIRECT_ACTIONS|MEDIA_COMMANDS:return True
+    if live_minutes(action) is not None:return True
+    r=rtmp_command497('/'+action)
+    if r is not None and r!='minutes:invalid':return True
+    if re.fullmatch(r'awake[0-9]{1,4}',action):return 1<=int(action[5:])<=1440
+    return action in ('awake','awakeoff','awakestatus')
 def launcher_version(v):
     if not isinstance(v,str) or not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}',v):raise ValueError('launcher version')
     return tuple(map(int,v.split('.')))
 def validate_launcher(d):
     if not isinstance(d,dict) or type(d.get('abi')) is not int or d['abi']!=2:raise ValueError('launcher ABI')
     launcher_version(d.get('version'))
-    commands=d.get('commands');groups=d.get('groups')
-    if not isinstance(commands,list) or not 1<=len(commands)<=100 or not isinstance(groups,dict) or set(groups)!=set(GROUP_ACTIONS):raise ValueError('launcher layout')
+    commands=d.get('commands');groups=d.get('groups');aliases=d.get('aliases',{});titles=d.get('titles',{})
+    if not isinstance(commands,list) or not 1<=len(commands)<=100 or not isinstance(groups,dict) or 'main' not in groups or not 1<=len(groups)<=32:raise ValueError('launcher layout')
+    if not isinstance(aliases,dict) or len(aliases)>256 or not isinstance(titles,dict):raise ValueError('launcher extensions')
+    for name,target in aliases.items():
+        if not isinstance(name,str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,31}',name) or capability(name) or name in RESERVED_ACTIONS or name in TITLES or not capability(target):
+            raise ValueError('alias')
+    for group in groups:
+        if not isinstance(group,str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,23}',group) or capability(group) or group in aliases or group in RESERVED_ACTIONS:raise ValueError('group')
+    for group,title in titles.items():
+        if group not in groups or not isinstance(title,str) or not 1<=len(title)<=64:raise ValueError('title')
     clean=[];seen=set()
     for c in commands:
         if not isinstance(c,dict):raise ValueError('command')
         name=c.get('command');desc=c.get('description')
-        if not isinstance(name,str) or name not in ALLOWED_COMMANDS or name in seen or not isinstance(desc,str) or not 1<=len(desc)<=256:raise ValueError('command')
+        if not isinstance(name,str) or not (capability(name) or name in aliases) or name in seen or not isinstance(desc,str) or not 1<=len(desc)<=256:raise ValueError('command')
         clean.append({'command':name,'description':desc});seen.add(name)
-    if seen != ALLOWED_COMMANDS:raise ValueError('required commands')
     result={}
     for group,rows in groups.items():
-        if not isinstance(rows,list) or not 1<=len(rows)<=16:raise ValueError('rows')
-        result[group]=[]
+        if not isinstance(rows,list) or not 1<=len(rows)<=98:raise ValueError('rows')
+        result[group]=[];count=0
         for row in rows:
-            if not isinstance(row,list) or not 1<=len(row)<=4:raise ValueError('row')
+            if not isinstance(row,list) or not 1<=len(row)<=8:raise ValueError('row')
             clean_row=[]
             for item in row:
                 if not isinstance(item,list) or len(item)!=2:raise ValueError('button')
                 label,action=item
-                if not isinstance(label,str) or not 1<=len(label)<=64 or not isinstance(action,str) or action not in GROUP_ACTIONS[group]:raise ValueError('button')
-                clean_row.append([label,action])
+                if not isinstance(label,str) or not 1<=len(label)<=64 or not isinstance(action,str) or not (action in groups or action in aliases or capability(action)) or len(('a2:'+group+':'+action).encode())>64:raise ValueError('button')
+                clean_row.append([label,action]);count+=1
             result[group].append(clean_row)
-    return {'abi':2,'version':d['version'],'commands':clean,'groups':result}
+        if count>98:raise ValueError('too many buttons')
+    out={'abi':2,'version':d['version'],'commands':clean,'groups':result}
+    if aliases:out['aliases']=dict(aliases)
+    if titles:out['titles']=dict(titles)
+    if len(json.dumps(out,ensure_ascii=False).encode())>262144:raise ValueError('launcher size')
+    return out
 def command_payload(d=None):
-    selected={c['command']:c for c in (d or DEFAULT_LAUNCHER)['commands']}
-    return {'commands':[selected.get(c['command'],c) for c in DEFAULT_LAUNCHER['commands']]}
+    return {'commands':(d or DEFAULT_LAUNCHER)['commands']}
 def launcher_menu(d,uid,prefix='',group='main',settings=None):
     settings=settings or {}
     selected={'rtmpp'+str(settings.get('height',720)),'rtmpfps'+str(settings.get('fps',15)),'rtmp'+str(settings.get('encoder','sw'))}
@@ -483,7 +505,7 @@ def launcher_menu(d,uid,prefix='',group='main',settings=None):
     rows=[[button(label,action) for label,action in row] for row in d['groups'][group]]
     if group!='main':rows.append([button('← Menu','main')])
     rows.append([button('↻ Làm mới',group)])
-    title=TITLES[group]+'\nLauncher '+d['version']
+    title=d.get('titles',{}).get(group,TITLES.get(group,group))+'\nLauncher '+d['version']
     if group in ('capture','photo'):
         title+='\nCần bật quyền Chụp/quay và Live ảnh trên Mac.'
     if prefix:title=prefix+'\n'+title
@@ -503,13 +525,13 @@ def callback_action(u,owner,launcher):
     if action not in actions|{group,'main'} and not (group=='main' and action=='launcher'):return None
     return qid,mid,group,action
 # Single routing contract used by production callbacks and regression tests.
-SWIFT_ACTIONS=frozenset(('status','h','version','settings','loginon','loginoff','hiddenon','hiddenoff','updateaso','updateaso2','stoplive','log','quiet','unquiet','apps','running','close','system','autocapturestatus','autocaptureoff'))
 def menu_route(group,action,launcher):
     if action in launcher['groups']:return 'group',action
-    if action=='launcher':return 'launcher','/launcher'
-    if action=='files':return 'files','/files'
+    action=launcher.get('aliases',{}).get(action,action)
+    if action in ('launcher','reload'):return 'launcher','/launcher'
+    if action in ('files','put'):return 'files','/'+action
     if action in MEDIA_COMMANDS or live_minutes(action) is not None:return 'media','/'+action
-    if action in SWIFT_ACTIONS or rtmp_command497('/'+action) is not None or re.fullmatch(r'awake(?:off|status|15|30|60|120)?',action):return 'swift','/'+action
+    if capability(action):return 'swift','/'+action
     return 'unsupported',action
 UPDATE_ACTIONS=frozenset(('/update','/updateaso','/updateaso2','/install'))
 UPDATE_ALLOWED=UPDATE_ACTIONS|{'/status','/stoplive','/liveoff','/rtmpoff'}
@@ -564,7 +586,7 @@ def update_priority(u,owner,launcher,name):
     if 'callback_query' in u:
         cb=callback_action(u,owner,launcher)
         return 0 if cb and menu_route(cb[2],cb[3],launcher)[1] in UPDATE_ACTIONS else 1
-    event=normalize(u,name)
+    event=normalize(u,name,launcher,owner)
     if event and event['message']['from']['id']==owner and event['message']['text'] in UPDATE_ACTIONS:return 0
     return 1
 def update_worker_running(root):
@@ -585,8 +607,8 @@ def remote_launcher():
     def fetch(url):
         req=urllib.request.Request(url,headers={'User-Agent':'ASO2-Telegram-Launcher','Accept':'application/json','Cache-Control':'no-cache'})
         with OPENER.open(req,timeout=12) as response:
-            data=response.read(65537)
-        if len(data)>65536:raise ValueError('launcher size')
+            data=response.read(262145)
+        if len(data)>262144:raise ValueError('launcher size')
         return json.loads(data)
     ref=fetch('https://api.github.com/repos/'+repo+'/git/ref/heads/tools/aso2-launcher?ts='+str(int(time.time())))
     obj=ref.get('object',{});sha=obj.get('sha','')
@@ -676,7 +698,7 @@ def write(p,d):
         os.replace(tmp,p)
     finally:
         with contextlib.suppress(FileNotFoundError):os.unlink(tmp)
-def normalize(u,name):
+def normalize(u,name,launcher=None,owner=None):
     m=u.get('message')
     if not isinstance(m,dict):return None
     chat=m.get('chat',{});sender=m.get('from',{});uid=sender.get('id')
@@ -689,7 +711,10 @@ def normalize(u,name):
     if not match:return None
     command,target,args=match.groups()
     if target and target.lower()!=name.lower():return None
-    text='/'+command.lower()+(args or '')
+    command=command.lower()
+    if launcher is not None and type(owner) is int and uid==owner and not args:
+        command=launcher.get('aliases',{}).get(command,command)
+    text='/'+command+(args or '')
     m=dict(m,text=text)
     return {'update_id':u.get('update_id'),'message':m,'aso2_rtmp':rtmp_command497(text)}
 def lifecycle_payload(event,settings,token,launcher,now=None):
@@ -921,7 +946,7 @@ def run(root,folder):
                             api('sendMessage',{'chat_id':owner,'text':'Đang cập nhật ASO2; chưa gửi tin nhắn tới AI.'})
                         else:ai.submit(owner,normal)
                         continue
-                    event=normalize(u,name)
+                    event=normalize(u,name,launcher,owner)
                     if event is not None:
                         m=event['message']; uid=m['from']['id']
                         owner=read(root/'settings.json').get('owner')
@@ -1099,9 +1124,27 @@ def selftest():
     assert [c['command'] for c in commands]==['menu','live','s','rtmp','files','apps','running','close','system','awake','settings','status','version','update','launcher','start','help']
     assert not {'updateaso','updateaso2','liveoff','rtmpoff','hide','pair'} & {c['command'] for c in commands}
     reversed_launcher=dict(d,commands=list(reversed(d['commands'])))
-    assert command_payload(reversed_launcher)==command_payload(d)
+    assert command_payload(reversed_launcher)['commands']==list(reversed(commands))
     for alias in ('/updateaso','/updateaso2','/install'):
         assert update_priority(dict(u,message=dict(u['message'],text=alias)),8,d,'aso2bot')==0
+    extended=dict(d,version='1.3.1',aliases={'shortcut'+str(i):'system' for i in range(83)})
+    extended['commands']=d['commands']+[{'command':k,'description':'System'} for k in extended['aliases']]
+    extended['groups']=dict(d['groups'],extra=[[['System','shortcut0'],['Help','help']]])
+    extended['groups']['main']=d['groups']['main']+[[['Extra','extra']]]
+    extended['titles']={'extra':'More tools'}
+    extended=validate_launcher(extended)
+    assert len(command_payload(extended)['commands'])==100
+    assert menu_route('extra','shortcut0',extended)==('swift','/system')
+    assert menu_route('main','extra',extended)==('group','extra')
+    assert launcher_menu(extended,8,group='extra')['text'].startswith('More tools')
+    alias_event=dict(u,message=dict(u['message'],text='/shortcut0'))
+    assert normalize(alias_event,'aso2bot',extended,8)['message']['text']=='/system'
+    assert normalize(alias_event,'aso2bot',extended,9)['message']['text']=='/shortcut0'
+    for invalid in (dict(extended,aliases={'system':'close'}),dict(extended,aliases={'foo':'exec'}),dict(extended,aliases={'foo':'appcloseconfirm'}),dict(extended,commands=extended['commands']+[{'command':'awake1','description':'extra'}])):
+        try:validate_launcher(invalid)
+        except ValueError:pass
+        else:raise AssertionError('invalid extension accepted')
+    print('ASO2_DYNAMIC_LAUNCHER_100_COMMANDS_PASS',flush=True)
     print('ASO2_CLEAN_COMMAND_ORDER_PASS',flush=True)
     assert menu_route('main','files',d)==('files','/files')
     assert menu_route('main','apps',d)==('swift','/apps')
