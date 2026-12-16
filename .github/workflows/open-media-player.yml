@@ -13,7 +13,8 @@ permissions:
   contents: write
 concurrency:
   group: open-media-player-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
-  cancel-in-progress: ${{ !(contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) }}
+  # Finish the running build so a subsequent push can reuse the verified native cache.
+  cancel-in-progress: false
 jobs:
   preview:
     name: Mac ARM64 build, verified DMG and functional smoke
@@ -188,6 +189,27 @@ jobs:
           fi
           gh release edit "$tag" --draft=false --prerelease=true --latest=false
           bash open-media-player/publish-update-manifest.sh "$channel" "$tag"
+      - name: Save verified Swift and Rust compiler cache
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fast_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/omp-fast
+          key: ${{ steps.fast_cache.outputs.cache-primary-key }}
+      - name: Save verified VLC archive
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.vlc_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/omp-vlc-cache
+          key: ${{ steps.vlc_cache.outputs.cache-primary-key }}
+      - name: Save exact native bridge
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.bridge_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/omp-native-cache
+          key: ${{ steps.bridge_cache.outputs.cache-primary-key }}
       - name: Upload macOS license evidence
         if: ${{ always() && !cancelled() && steps.mac_license.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -210,27 +232,6 @@ jobs:
         run: python3 open-media-player/localization/check.py
       - name: Validate DMG updater shell syntax
         run: bash -n open-media-player/update-dmg-mac.sh
-      - name: Save verified Swift and Rust compiler cache
-        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fast_cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/omp-fast
-          key: ${{ steps.fast_cache.outputs.cache-primary-key }}
-      - name: Save verified VLC archive
-        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.vlc_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/omp-vlc-cache
-          key: ${{ steps.vlc_cache.outputs.cache-primary-key }}
-      - name: Save exact native bridge
-        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.bridge_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/omp-native-cache
-          key: ${{ steps.bridge_cache.outputs.cache-primary-key }}
       - name: Package first-party app for local assembly
         id: local_package
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
