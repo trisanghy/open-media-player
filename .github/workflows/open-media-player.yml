@@ -56,17 +56,6 @@ jobs:
           OMP_CI_VLC_CACHE: ${{ runner.temp }}/omp-vlc-cache
           OMP_CI_COMPONENT_CACHE: ${{ runner.temp }}/omp-native-cache
         run: OMP_SKIP_DMG=1 bash open-media-player/build.sh
-      - name: Collect macOS binary license evidence
-        run: |
-          test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/OpenMediaPlayer-GPL-3.0.txt"
-          test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/VLCKit-3.7.3-COPYING.txt"
-          python3 open-media-player/collect-license-evidence.py --publish "open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-license-mac"
-      - name: Upload macOS license evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: OMP-license-evidence-mac-${{ github.sha }}
-          path: ${{ runner.temp }}/omp-license-mac/
-          if-no-files-found: error
       - name: Create and verify full macOS DMG
         id: dmg
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
@@ -88,6 +77,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+      - name: Collect macOS binary license evidence
+        id: mac_license
+        run: |
+          test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/OpenMediaPlayer-GPL-3.0.txt"
+          test -s "open-media-player/dist/Open Media Player.app/Contents/Resources/licenses/VLCKit-3.7.3-COPYING.txt"
+          python3 open-media-player/collect-license-evidence.py --publish "open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-license-mac"
       - name: Test local scanner and M3U parser
         run: |
           cd open-media-player
@@ -95,9 +90,6 @@ jobs:
           /tmp/media-library-tests
           xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
           /tmp/media-enrichment-tests
-      - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
-        continue-on-error: true
-        run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
       - name: Validate interface translation coverage
         run: python3 open-media-player/localization/check.py
       - name: Validate DMG updater shell syntax
@@ -173,6 +165,16 @@ jobs:
           fi
           gh release edit "$tag" --draft=false --prerelease=true --latest=false
           bash open-media-player/publish-update-manifest.sh "$channel" "$tag"
+      - name: Upload macOS license evidence
+        if: ${{ always() && !cancelled() && steps.mac_license.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: OMP-license-evidence-mac-${{ github.sha }}
+          path: ${{ runner.temp }}/omp-license-mac/
+          if-no-files-found: error
+      - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
+        continue-on-error: true
+        run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
       - name: Save verified VLC archive
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.vlc_cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
