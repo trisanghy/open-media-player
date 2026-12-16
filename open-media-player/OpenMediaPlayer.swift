@@ -11404,6 +11404,21 @@ private final class OMPVersionUpdater:ObservableObject{
     @Published private(set) var updating=false
     @Published private(set) var error=""
     @Published var selection=""
+    @Published var automaticUpdates=UserDefaults.standard.bool(forKey:"media.automaticCIUpdates") {
+        didSet {UserDefaults.standard.set(automaticUpdates,forKey:"media.automaticCIUpdates")}
+    }
+    private var lastAutomaticCheck=Date.distantPast
+    static let automaticChannel="nightly"
+    func automaticCheck(canInstall:@escaping()->Bool,beforeQuit:@escaping()->Void) {
+        guard automaticUpdates,worker==nil,canInstall(),Date().timeIntervalSince(lastAutomaticCheck)>=900 else{return}
+        lastAutomaticCheck=Date()
+        let channel=Self.automaticChannel
+        start(arguments:["list",channel],listing:true,channel:channel,afterList:{[weak self] in
+            guard let self,self.automaticUpdates,canInstall(),let version=self.results[channel],
+                  version.version.compare(self.currentVersion,options:.numeric) == .orderedDescending else{return}
+            self.install(channel,beforeQuit:beforeQuit,canQuit:{[weak self] in self?.automaticUpdates==true && canInstall()})
+        })
+    }
     @Published private(set) var results:[String:OMPSourceVersion]=[:]
     private var worker:Process?
     private var quitTimer:Timer?
@@ -11414,7 +11429,7 @@ private final class OMPVersionUpdater:ObservableObject{
     var logURL:URL{
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/OpenMediaPlayer-Update.log")
     }
-    private func start(arguments:[String],listing:Bool,channel:String,beforeQuit:(()->Void)?=nil){
+    private func start(arguments:[String],listing:Bool,channel:String,beforeQuit:(()->Void)?=nil,canQuit:(()->Bool)?=nil,afterList:(()->Void)?=nil){
         guard worker==nil else{return}
         error=""
         if listing{results.removeValue(forKey:channel)}
@@ -11468,6 +11483,7 @@ private final class OMPVersionUpdater:ObservableObject{
                         if self.versions.isEmpty{self.error="No versions found"}
                     }
                     try? fm.removeItem(at:temp)
+                    if status==0 && listing {afterList?()}
                 }
             }
             checking=listing;updating = !listing
@@ -11478,6 +11494,9 @@ private final class OMPVersionUpdater:ObservableObject{
                     guard let self,self.updating else{timer.invalidate();return}
                     guard fm.fileExists(atPath:ready.path) else{return}
                     timer.invalidate()
+                    // A user may resume playback while the DMG downloads. Leave
+                    // the app running; the verified helper times out without replacing it.
+                    guard canQuit?() ?? true else{return}
                     beforeQuit?()
                     NSApp.terminate(nil)
                 }
@@ -11485,9 +11504,9 @@ private final class OMPVersionUpdater:ObservableObject{
         }catch{self.error=error.localizedDescription;try? fm.removeItem(at:temp)}
     }
     func check(_ channel:String){start(arguments:["list",channel],listing:true,channel:channel)}
-    func install(_ channel:String,beforeQuit:@escaping ()->Void){
+    func install(_ channel:String,beforeQuit:@escaping ()->Void,canQuit:(()->Bool)?=nil){
         guard let version=results[channel],version.sha != currentSHA else{return}
-        start(arguments:["install",channel,version.sha,Bundle.main.bundleURL.standardizedFileURL.path],listing:false,channel:channel,beforeQuit:beforeQuit)
+        start(arguments:["install",channel,version.sha,Bundle.main.bundleURL.standardizedFileURL.path],listing:false,channel:channel,beforeQuit:beforeQuit,canQuit:canQuit)
     }
 }
 private struct OMPUpdateSettings:View{
@@ -11496,7 +11515,7 @@ private struct OMPUpdateSettings:View{
     let installed:Bool
     let beforeUpdate:()->Void
     @OMPState private var confirm=false
-    @OMPState private var channel="nightly"
+    @OMPState private var channel=OMPVersionUpdater.automaticChannel
     private var busy:Bool{updater.checking || updater.updating}
     private func channelRow(_ key:String,_ title:String,_ detail:String)->some View{
         VStack(alignment:.leading,spacing:6){
@@ -11524,6 +11543,7 @@ private struct OMPUpdateSettings:View{
             Text(updater.currentVersion).font(.title2.bold())
             Text(String(updater.currentSHA.prefix(8))).font(.caption.monospaced()).foregroundStyle(.secondary)
             Divider()
+            Toggle(I18n.text("Automatic updates"),isOn:$updater.automaticUpdates).disabled(!installed)
             channelRow("stable","Stable","Latest official release. May be older than Nightly.")
             Divider()
             channelRow("nightly","Nightly","Latest published DMG that passed CI on this build's channel.")
@@ -11534,6 +11554,7 @@ private struct OMPUpdateSettings:View{
             if !updater.error.isEmpty{Text(updater.error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}
             Button(I18n.text("Open update log")){NSWorkspace.shared.open(updater.logURL)}.disabled(!FileManager.default.fileExists(atPath:updater.logURL.path))
         }.padding(14).background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+        .onAppear{if updater.results[OMPVersionUpdater.automaticChannel]==nil && !busy {updater.check(OMPVersionUpdater.automaticChannel)}}
         .alert(I18n.text("Install DMG"),isPresented:$confirm){
             Button(I18n.text("Cancel"),role:.cancel){}
             Button(I18n.text("Install DMG")){beforeUpdate();updater.install(channel,beforeQuit:beforeUpdate)}
@@ -23225,6 +23246,16 @@ struct PlayerView: View {
         }
         .task{await activateStartupTransport()}
         .task{await activateStartupHeader()}
+        .task{
+            guard installed,!OMPLaunchFlags.ci,OMPLaunchFlags.layoutReport==nil else{return}
+            while !Task.isCancelled {
+                do{try await Task.sleep(nanoseconds:60_000_000_000)}catch{return}
+                updater.automaticCheck(canInstall:{
+                    installed && !NSApp.isActive && !state.playing && !state.slideshowRunning &&
+                    !state.scanning && !state.importingStream && state.sleepDeadline==nil
+                },beforeQuit:{state.saveProgress()})
+            }
+        }
         .task{
             if #available(macOS 14.0,*),spectrumEnabled,(spectrumStyle==24 || (OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))){
                 OMPSpectrumMetalPrewarm.warmAsync(bars:OMPSpectrumView.barMetalCandidateEnabled && (0...2).contains(spectrumStyle))

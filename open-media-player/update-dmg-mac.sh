@@ -96,6 +96,8 @@ stage="$(mktemp -d "$parent/.omp-dmg-install.XXXXXXXX")"; backup="$stage/previou
 /usr/bin/ditto "$incoming" "$staged"
 /usr/bin/hdiutil detach "$mount" >/dev/null
 mounted=0
+rm -f -- "$work/$dmg_name"
+[[ ! -e "$work/$dmg_name" ]] || exit 1
 requirement="$(/usr/bin/codesign -d -r- "$dest" 2>&1 | sed -n 's/^designated => //p')"
 [[ -n "$requirement" ]] || { echo "Cannot read installed signing requirement." >&2; exit 1; }
 if ! /usr/bin/codesign --verify --strict -R="$requirement" "$staged" >/dev/null 2>&1; then
