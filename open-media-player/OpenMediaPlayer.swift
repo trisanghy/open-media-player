@@ -10114,7 +10114,9 @@ private final class OMPScrollThumbOverlay:NSView{
         NotificationCenter.default.removeObserver(self)
         ownerScroll=scroll;observedClip=clip;observedDocument=doc
         clip.postsBoundsChangedNotifications=true;clip.postsFrameChangedNotifications=true
+        scroll.postsFrameChangedNotifications=true
         let center=NotificationCenter.default
+        center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.frameDidChangeNotification,object:scroll)
         center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.boundsDidChangeNotification,object:clip)
         center.addObserver(self,selector:#selector(geometryChanged(_:)),name:NSView.frameDidChangeNotification,object:clip)
         if let doc{
@@ -10162,6 +10164,9 @@ private final class OMPScrollThumbOverlay:NSView{
     private func refresh(){
         guard let scroll=ownerScroll,let clip=observedClip,let doc=scroll.documentView else{return}
         if observedDocument !== doc{connect(scroll)}
+        // NSScrollView can retile during an animated SwiftUI width change.
+        // Re-anchor the overlay to the current viewport, not its old frame.
+        if frame != scroll.bounds{frame=scroll.bounds}
         let viewport=convert(clip.bounds,from:clip).intersection(bounds)
         let oldV=verticalThumb,oldH=horizontalThumb
         verticalTrack=NSRect(x:max(viewport.minX,viewport.maxX-3),y:viewport.minY+2,width:2,height:max(0,viewport.height-4))
@@ -11486,6 +11491,7 @@ private struct OMPTimedLyricsView: View, Equatable {
                         }
                     }.padding(.top,min(48,max(0,geo.size.height/2-24))).padding(.bottom,max(0,geo.size.height/2-24))
                 }
+                .frame(width:geo.size.width,height:geo.size.height)
                 .coordinateSpace(name:"ompTimedLyricsViewport")
                 .modifier(OMPLyricViewportFade(lineHeight:typography.edgeLineHeight,viewportHeight:geo.size.height))
                 .onAppear{
@@ -12635,11 +12641,20 @@ private struct OMPMusicLayoutMetrics {
     var lyricBottomClearance:CGFloat{fullscreen ? max(musicInset,(wide ? size.height*0.18:0)+spectrumBottom):0}
     var usableHeight:CGFloat{max(1,size.height-musicInset)}
     var compact:Bool{usableHeight<310}
-    var lyricWidth:CGFloat{max(220,size.width*(expandedLyrics ? 0.60:0.46))}
-    var artworkColumnWidth:CGFloat{max(1,size.width-(showCard ? lyricWidth+16:0)-36)}
+    var leadingInset:CGFloat{compact ? 8:18}
+    var trailingInset:CGFloat{showCard ? 6:leadingInset}
+    func lyricWidth(for viewport:CGSize)->CGFloat{
+        let available=max(1,viewport.width-leadingInset-trailingInset-16)
+        return min(max(1,available-100),max(220,viewport.width*(expandedLyrics ? 0.60:0.46)))
+    }
+    var lyricWidth:CGFloat{lyricWidth(for:size)}
+    func artworkColumnWidth(for viewport:CGSize)->CGFloat{
+        max(1,viewport.width-leadingInset-trailingInset-(showCard ? lyricWidth(for:viewport)+16:0))
+    }
+    var artworkColumnWidth:CGFloat{artworkColumnWidth(for:size)}
     var actionScale:CGFloat{max(0.3,min(controlScale,min(artworkColumnWidth/200,usableHeight/160)))}
-    var textAndActions:CGFloat{(compact ? 68:100)+40*actionScale+(compact ? 18:36)}
-    var artSize:CGFloat{max(24,min(fullscreen ? 620:320,min(max(24,usableHeight-textAndActions-(compact ? 16:36)),min(usableHeight*(compact ? 0.37:0.56),artworkColumnWidth*0.86))))}
+    var textAndActions:CGFloat{(compact ? 86:130)+40*actionScale+(compact ? 18:36)}
+    var artSize:CGFloat{max(24,min(fullscreen ? 620:320,min(max(24,usableHeight-textAndActions-(compact ? 16:36)),min(usableHeight*(compact ? 0.37:0.56),max(1,(artworkColumnWidth-8)/1.24)))))}
     static func transportBaseHeight(_ preference:Double)->CGFloat{
         max(98,106*CGFloat(min(2.0,max(0.9,preference.isFinite ? preference:1))))
     }
@@ -12693,7 +12708,8 @@ private struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
                         .animation(reduceMotion ? nil:.easeInOut(duration:0.23),value:m.controlsVisible)
                          .transition(reduceMotion ? .identity:.opacity)
                 }
-            }.padding(m.compact ? 8:18).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
+            }.padding(.leading,m.leadingInset).padding(.trailing,m.trailingInset)
+                .padding(.vertical,m.leadingInset).frame(maxWidth:.infinity,maxHeight:.infinity).zIndex(1)
                 .animation(reduceMotion ? nil:.easeInOut(duration:0.28),value:m.showCard)
                 .animation(reduceMotion ? nil:.easeInOut(duration:0.28),value:m.expandedLyrics)
         }.frame(width:m.size.width,height:m.size.height)
@@ -12712,27 +12728,28 @@ private struct OMPMusicFixedArtworkStack<Artwork:View,Title:View,Artist:View,Act
     @ViewBuilder var actions:()->Actions
     var body:some View{
         GeometryReader{geo in
-            // Reserve the same right-hand record/spectrum extension even in a preview.
-            let width=max(1,min(geo.size.width, max(coverSize*1.35, 210*actionScale)))
-            VStack(alignment:.ompAlbumSleeveCenter,spacing:compact ? 6:12){
+            // The record extends to the right of the sleeve. Center that full
+            // artwork in the viewport, then center metadata on the sleeve itself.
+            // Every title gets the same two-line slot, including swipe previews.
+            let extensionWidth=coverSize*0.24
+            let sleeveCenter=max(0.5,geo.size.width/2-extensionWidth/2)
+            let width=max(1,2*min(sleeveCenter,geo.size.width-sleeveCenter)-8)
+            VStack(spacing:compact ? 6:12){
                 artwork()
                     .frame(width:coverSize*1.24,height:coverSize,alignment:.leading)
-                    .alignmentGuide(.ompAlbumSleeveCenter){dimensions in dimensions[HorizontalAlignment.leading]+coverSize/2}
+                    .offset(x:extensionWidth/2)
                 title()
                     .font(.system(size:compact ? 17:27,weight:.semibold))
-                    .lineLimit(1).minimumScaleFactor(0.45).allowsTightening(true)
+                    .lineLimit(2).minimumScaleFactor(0.1).allowsTightening(true)
                     .multilineTextAlignment(.center)
-                    .frame(width:width,height:compact ? 22:34)
-                    .alignmentGuide(.ompAlbumSleeveCenter){$0[HorizontalAlignment.center]}
+                    .frame(width:width,height:compact ? 40:64)
                 artist()
                     .font(.subheadline).foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .lineLimit(1).minimumScaleFactor(0.3)
                     .frame(width:width,height:18)
-                    .alignmentGuide(.ompAlbumSleeveCenter){$0[HorizontalAlignment.center]}
                 actions()
                     .frame(width:width,height:40*actionScale)
-                    .alignmentGuide(.ompAlbumSleeveCenter){$0[HorizontalAlignment.center]}
-            }.frame(width:geo.size.width,height:geo.size.height)
+            }.frame(width:width).position(x:sleeveCenter,y:geo.size.height/2)
         }
     }
 }
@@ -12850,7 +12867,8 @@ private struct OMPMusicLyricsContent<EmptyContent:View>:View{
             }else if loadingSongInfo{
                 Spacer(minLength:0);ProgressView().controlSize(.small).frame(maxWidth:.infinity);Spacer(minLength:0)
             }else{empty()}
-        }.padding(16).frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.padding(.leading,16).padding(.vertical,16)
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.trailing)
     }
 }
 // The TV uses the existing VLC drawable. Never create a second decoder or
@@ -19437,14 +19455,14 @@ struct PlayerView: View {
                     .allowsHitTesting(abs(swipeFraction)<0.05)
             }
             .background(OMPViewportGestureProbe(enabled:trackpadGestures && !showingTrackList && !browsing,handle:{event,size,_ in
-                let artworkWidth=max(1,size.width-(m.compact ? 16:36)-(m.showCard ? max(220,size.width*(expandedLyrics ? 0.60:0.46))+16:0))
+                let artworkWidth=m.artworkColumnWidth(for:size)
                 return handleMusicSwipe(event,width:artworkWidth)
             },fullscreenFallback:musicFullscreen,fullscreenRegion:{size,anchor in
                 guard canSwipePlayerFullscreen else{return false}
                 // Use the current probe dimensions for the lyric split, not
                 // the previous window's layout during a fullscreen resize.
-                let lyricWidth=max(220,size.width*(expandedLyrics ? 0.60:0.46))
-                if prefs.showLyrics && anchor.x+size.width/2 >= size.width-(m.compact ? 8:18)-lyricWidth-16{return false}
+                let lyricWidth=m.lyricWidth(for:size)
+                if prefs.showLyrics && anchor.x+size.width/2 >= size.width-m.trailingInset-lyricWidth-16{return false}
                 // The overlay is anchored to the bottom of this same viewport.
                 // Exclude its actual band only while visible, instead of using
                 // a global mouse-hover flag for gestures at unrelated points.
