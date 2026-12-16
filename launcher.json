@@ -1,6 +1,6 @@
 {
   "abi": 2,
-  "version": "1.2.7",
+  "version": "1.2.8",
   "commands": [
     {
       "command": "menu",
@@ -25,6 +25,18 @@
     {
       "command": "apps",
       "description": "Mở ứng dụng Mac"
+    },
+    {
+      "command": "running",
+      "description": "Ứng dụng đang mở"
+    },
+    {
+      "command": "close",
+      "description": "Đóng ứng dụng"
+    },
+    {
+      "command": "system",
+      "description": "Thông tin hệ thống"
     },
     {
       "command": "awake",
@@ -101,6 +113,22 @@
         [
           "Ứng dụng Mac",
           "apps"
+        ]
+      ],
+      [
+        [
+          "Ứng dụng đang mở",
+          "running"
+        ],
+        [
+          "Đóng ứng dụng",
+          "close"
+        ]
+      ],
+      [
+        [
+          "Thông tin hệ thống",
+          "system"
         ]
       ],
       [
