@@ -1,6 +1,11 @@
 name: Open Media Player — build, test and release
 on:
   workflow_dispatch:
+    inputs:
+      photo_benchmark:
+        description: Run optional JPEG/HEIC performance benchmark
+        type: boolean
+        default: false
   push:
     branches: [main, experiment/open-media-player-lab, experiment/open-media-player-self-optimize]
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
@@ -21,7 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: false
       - name: Resolve shared source version
         shell: bash
         run: |
@@ -64,6 +70,7 @@ jobs:
           OMP_CI_VLC_CACHE: ${{ runner.temp }}/omp-vlc-cache
           OMP_CI_COMPONENT_CACHE: ${{ runner.temp }}/omp-native-cache
           OMP_CI_FAST_BUILD: "1"
+          OMP_SWIFT_BUILD_JOBS: "auto"
           OMP_FAST_BUILD_CACHE: ${{ runner.temp }}/omp-fast
         shell: bash
         run: |
@@ -195,7 +202,7 @@ jobs:
           xcrun swiftc -swift-version 5 MediaLibrary.swift MediaEnrichment.swift EnrichmentTests.swift -o /tmp/media-enrichment-tests
           /tmp/media-enrichment-tests
       - name: Benchmark native JPEG and HEIC decoding (synthetic fixture)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.photo_benchmark
         continue-on-error: true
         run: xcrun swift open-media-player/PhotoDecodeBenchmark.swift
       - name: Validate interface translation coverage
@@ -311,6 +318,9 @@ jobs:
               echo "Source superseded during archive; original test artifact remains available."
               exit 0
             fi
+            if [[ "$(git rev-parse --is-shallow-repository)" == true ]] && ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$GITHUB_REF_NAME"; then
+              git fetch --unshallow --no-tags origin "$GITHUB_REF_NAME"
+            fi
             git rebase "origin/$GITHUB_REF_NAME"
             if git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"; then exit 0; fi
           done
@@ -329,7 +339,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: false
       - name: Resolve shared source version
         shell: bash
         run: |
@@ -532,6 +543,9 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'build: retain verified original NuGet packages [skip ci]'
+          if [[ "$(git rev-parse --is-shallow-repository)" == true ]] && ! git merge-base --is-ancestor "$GITHUB_SHA" "$remote"; then
+            git fetch --unshallow --no-tags origin "$GITHUB_REF_NAME"
+          fi
           git rebase "$remote"
           git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
       - name: Collect native dump inventory on failure
