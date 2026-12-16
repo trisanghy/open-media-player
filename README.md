@@ -2,7 +2,7 @@
 <p align="center"><strong>Nghe theo cách của bạn. Xem mọi thứ trong một ứng dụng.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**0.10.2 (ứng viên phát hành)** — sửa giao diện sáng khi phát nhạc, tăng tương phản các nút, cập nhật trình cài đặt và kiểm thử ảnh thật trên 5 theme. Chưa công bố Stable; cần CI và hồ sơ quyền phân phối đạt yêu cầu.
+**Stable v0.10.2.259** đã có trên [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/tag/v0.10.2.259) cho macOS Apple Silicon và Windows x64. Các bản Lab tiếp theo vẫn là ứng viên phát hành; xem thông báo quyền phân phối đi kèm.
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
@@ -128,7 +128,7 @@ Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã m�
 
 ## Tải xuống, cài đặt và cập nhật
 
-- **Bản Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases), khi đã công bố; kiểm tra SHA256SUMS.txt. Mac ARM64 DMG và Windows x64 ZIP độc lập. App Mac ký ad-hoc, chưa notarize; không tắt Gatekeeper toàn hệ thống.
+- **Bản Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest); kiểm tra SHA256SUMS.txt. Mac ARM64 DMG và Windows x64 ZIP độc lập. App Mac ký ad-hoc, chưa notarize; không tắt Gatekeeper toàn hệ thống.
 - **Mac — cài bản mã nguồn Lab mới nhất** (Terminal, Apple Silicon):
 
 ```bash
@@ -163,3 +163,31 @@ Kiểm tra build Mac/Windows, playback, UI, bản dịch và checksum trước k
 ## Giấy phép mã nguồn mở
 
 Mã nguồn dự án: [GPL-3.0-or-later](LICENSE). Giấy phép và bản quyền thư viện bên thứ ba: [Thông báo chung](open-media-player/THIRD_PARTY.md).
+
+## Cài đặt Stable mới nhất — macOS / Windows
+
+Chỉ cài bản phát hành Stable công khai; không chọn Lab, Preview hoặc artifact CI. Các trình cài kiểm tra SHA-256 trước khi thay thế ứng dụng. Thoát ứng dụng trước khi cài.
+
+**macOS · Apple Silicon**
+
+```bash
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-mac-stable.sh -o "$p"; /bin/bash "$p"'
+```
+
+**Windows · x64 (CMD / PowerShell)**
+
+```powershell
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/main/open-media-player/install-windows-stable.ps1').Content))"
+```
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases)
+
+## Hệ sinh thái Trisanghy
+
+- [Open Media Player](https://github.com/trisanghy/open-media-player) — Trình phát nhạc và quản lý thư viện
+- [Open IPTV Pro](https://github.com/trisanghy/open-iptv-pro) — Xem truyền hình trực tuyến
+- [Keep Screen On](https://github.com/trisanghy/keep-screen-on-apps-schedule) — Quản lý màn hình và lịch trình
+- [UE BOOM Control](https://github.com/trisanghy/ue-boom-control) — Quản lý và điều khiển loa
+- [Open Clipboard Pro](https://github.com/trisanghy/open-clipboard-pro) — Lịch sử và đồng bộ clipboard
+
+[Danh mục lệnh cài Stable dùng chung](https://github.com/trisanghy/open-clipboard-pro/blob/main/docs/ecosystem-credits.json)
