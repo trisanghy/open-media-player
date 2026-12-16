@@ -797,7 +797,7 @@ struct OMPCoverNewPromptBenchmarks:View{
                 }.font(.caption).monospacedDigit().padding(.vertical,2)
                 if i==1 || i==3{Divider()}
             }
-            Text(tr("155 ảnh · Prompt HD mới và AI 100%. Laplacian 768 px; SSIM đo độ tương đồng, không phải điểm chất lượng.","155 covers · New HD prompt and 100% AI. Laplacian at 768 px; SSIM measures similarity, not quality.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(tr("Prompt HD mới và AI 100%. Laplacian 768 px; SSIM đo độ tương đồng, không phải điểm chất lượng.","New HD prompt and 100% AI. Laplacian at 768 px; SSIM measures similarity, not quality.")).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.padding(.top,4)
     }
 }
