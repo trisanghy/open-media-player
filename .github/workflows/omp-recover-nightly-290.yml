@@ -1,8 +1,6 @@
 name: OMP — recover verified Mac Nightly 290
 on:
-  push:
-    branches: [experiment/open-media-player-lab]
-    paths: ['.github/workflows/omp-recover-nightly-290.yml']
+  workflow_dispatch:
 permissions:
   actions: read
   contents: write
@@ -39,6 +37,8 @@ jobs:
           path: recovered/omp-license-mac
       - name: Verify original artifacts and publish immutable Nightly
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.OMP_RELEASE_TOKEN || github.token }}
         run: |
           set -euo pipefail
           export SOURCE
@@ -64,7 +64,10 @@ jobs:
           (cd recovered/release && sha256sum *.dmg *.zip LICENSE.txt THIRD_PARTY.md REDISTRIBUTION-STATUS.md > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
           tag="nightly-lab-$SOURCE"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" recovered/release/* --target "$SOURCE" --draft --prerelease --latest=false --title "Open Media Player $VERSION Mac Nightly (lab)" --notes "Recovered exact verified macOS ARM64 DMG from CI #442; native build, DMG verification, home, playback and license evidence gates passed. Not Stable. Ad-hoc signed, not notarized."
+            if ! gh release create "$tag" recovered/release/* --target "$SOURCE" --draft --prerelease --latest=false --title "Open Media Player $VERSION Mac Nightly (lab)" --notes "Recovered exact verified macOS ARM64 DMG from CI #442; native build, DMG verification, home, playback and license evidence gates passed. Not Stable. Ad-hoc signed, not notarized."; then
+              echo "::error::Release creation denied or failed. Confirm repository release permissions or configure the explicitly authorized OMP_RELEASE_TOKEN secret, then run this workflow again. Verified artifacts remain unchanged."
+              exit 1
+            fi
           fi
           if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
             test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$SOURCE"
