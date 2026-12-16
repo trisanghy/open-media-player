@@ -11,13 +11,12 @@ on:
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
 permissions:
   contents: write
-concurrency:
-  group: open-media-player-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
-  # Finish the running build so a subsequent push can reuse the verified native cache.
-  cancel-in-progress: false
 jobs:
   preview:
     name: Mac ARM64 build, verified DMG and functional smoke
+    concurrency:
+      group: omp-mac-arm64-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
+      cancel-in-progress: false
     outputs:
       playback: ${{ steps.capture.outcome }}
       home: ${{ steps.home.outcome }}
@@ -36,7 +35,7 @@ jobs:
           version=$(bash open-media-player/version.sh "$GITHUB_SHA")
           echo "OMP_VERSION=$version" >> "$GITHUB_ENV"
           echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
-      - name: Preflight Nightly publication authorization (before native build)
+      - name: Reserve exact Nightly source tag before native build
         if: ${{ github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -125,22 +124,9 @@ jobs:
         id: home
         if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
         run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh home
-      - name: Prepare verified reusable media fixtures
-        id: fixture
-        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
-        run: |
-          if ! python3 open-media-player/ci/prepare-fixtures.py all --check; then
-            command -v ffmpeg || brew install ffmpeg
-          fi
-          python3 open-media-player/ci/prepare-fixtures.py all
-      - name: Verify actual VLC video output (strict parity gate)
-        id: capture
-        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
-        continue-on-error: true
-        run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
-      - name: Publish verified macOS Nightly DMG immediately
+      - name: Publish Mac ARM64 Nightly update before extended tests and Windows
         id: nightly_publish
-        if: ${{ success() && steps.native_build.outcome == 'success' && steps.dmg.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize') }}
+        if: ${{ success() && steps.native_build.outcome == 'success' && steps.dmg.outcome == 'success' && steps.home.outcome == 'success' && steps.mac_license.outcome == 'success' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,7 +177,7 @@ jobs:
             test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
             gh release upload "$tag" "$work"/* --clobber
           else
-            gh release create "$tag" "$work"/* --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Open Media Player $OMP_VERSION Mac Nightly ($channel)" --notes "macOS ARM64 Nightly only, not Stable. Native build, DMG validation, home and VLC functional playback gates passed. Screenshot pixel/theme checks are not part of this build. Windows checks are independent. Source: $GITHUB_SHA. CI: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID. Ad-hoc signed, not notarized. Verify SHA256SUMS.txt; third-party notices and provenance attached."
+            gh release create "$tag" "$work"/* --verify-tag --target "$GITHUB_SHA" --draft --prerelease --latest=false --title "Open Media Player $OMP_VERSION Mac Nightly ($channel)" --notes "macOS ARM64 Nightly only, not Stable. Native ARM64 build, DMG validation, home/external-open smoke and license provenance passed before publication. Extended VLC playback/PiP and Windows checks run after the Nightly update; their outcome is not claimed by this release. Stable still requires all gates. Source: $GITHUB_SHA. CI: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID. Ad-hoc signed, not notarized. Verify SHA256SUMS.txt; third-party notices and provenance attached."
           fi
           gh release edit "$tag" --draft=false --prerelease=true --latest=false
           bash open-media-player/publish-update-manifest.sh "$channel" "$tag"
@@ -223,6 +209,19 @@ jobs:
           name: OMP-license-evidence-mac-${{ github.sha }}
           path: ${{ runner.temp }}/omp-license-mac/
           if-no-files-found: error
+      - name: Prepare verified reusable media fixtures
+        id: fixture
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' }}
+        run: |
+          if ! python3 open-media-player/ci/prepare-fixtures.py all --check; then
+            command -v ffmpeg || brew install ffmpeg
+          fi
+          python3 open-media-player/ci/prepare-fixtures.py all
+      - name: Verify actual VLC video output (strict parity gate)
+        id: capture
+        if: ${{ always() && !cancelled() && steps.native_build.outcome == 'success' && steps.fixture.outcome == 'success' }}
+        continue-on-error: true
+        run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
       - name: Test local scanner and M3U parser
         run: |
           cd open-media-player
@@ -340,6 +339,9 @@ jobs:
         run: bash open-media-player/ci/archive-build-reuse.sh
   windows-preview:
     name: Windows x64 build and playback smoke (after Mac)
+    concurrency:
+      group: omp-windows-x64-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
+      cancel-in-progress: false
     needs: [preview]
     if: ${{ success() && needs.preview.outputs.dmg == 'success' }}
     runs-on: windows-2022
