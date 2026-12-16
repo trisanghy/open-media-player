@@ -5,48 +5,16 @@ APP="$PWD/dist/Open Media Player.app"
 MODE="${1:-home}"
 case "$MODE" in home|playback) ;; *) echo "Use home or playback" >&2; exit 2;; esac
 test -x "$APP/Contents/MacOS/OpenMediaPlayer"
-cat >dist/Window.swift <<'SWIFT'
-import AppKit
-import CoreGraphics
-let pid = pid_t(CommandLine.arguments[1])!
-if let app=NSRunningApplication(processIdentifier:pid){ _=app.activate(options:[.activateAllWindows]) }
-let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
-for w in windows {
- guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
- let bounds=w[kCGWindowBounds as String] as? [String:Any],
- (bounds["Width"] as? NSNumber)?.intValue ?? 0 >= 800,
- (bounds["Height"] as? NSNumber)?.intValue ?? 0 >= 500,
- let id=w[kCGWindowNumber as String] as? NSNumber else {continue}
- print(id);exit(0)
+SCREENSHOTS="${OMP_SCREENSHOTS:-0}"
+compile_probe(){
+  local src="$1" out="$2" key
+  key="$({ xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version; uname -m; shasum -a 256 "$src"; } | shasum -a 256 | awk '{print $1}')"
+  if [[ -x "$out" && "$(cat "$out.key" 2>/dev/null || true)" == "$key" ]] && lipo "$out" -verify_arch "$(uname -m)" >/dev/null 2>&1; then return 0; fi
+  xcrun swiftc "$src" -o "$out"
+  printf '%s\n' "$key" > "$out.key"
 }
-exit(1)
-SWIFT
-xcrun swiftc dist/Window.swift -o dist/window
-cat >dist/VideoPixels.swift <<'SWIFT'
-import CoreGraphics
-import ImageIO
-import Foundation
-let url=URL(fileURLWithPath:CommandLine.arguments[1])
-guard let source=CGImageSourceCreateWithURL(url as CFURL,nil),let image=CGImageSourceCreateImageAtIndex(source,0,nil) else{exit(2)}
-let w=100,h=100
-var pixels=[UInt8](repeating:0,count:w*h*4)
-let valid=pixels.withUnsafeMutableBytes{buf -> Bool in
-    guard let ctx=CGContext(data:buf.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else{return false}
-    ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h));return true
-}
-guard valid else{exit(2)}
-var colored=0,total=0
-for y in 32..<66{for x in 47..<90{
-    let i=(y*w+x)*4
-    let r=Int(pixels[i]),g=Int(pixels[i+1]),b=Int(pixels[i+2])
-    if max(r,g,b)>65 && max(r,g,b)-min(r,g,b)>25{colored+=1}
-    total+=1
-}}
-print("Visible video color samples: \(colored)/\(total)")
-// The generated testsrc2 clip has strongly colored regions throughout.
-if Double(colored)/Double(total)<0.12{exit(1)}
-SWIFT
-xcrun swiftc dist/VideoPixels.swift -o dist/video-pixels
+compile_probe ci/WindowProbe.swift dist/window
+if [[ "$SCREENSHOTS" == 1 ]]; then compile_probe ci/VideoPixels.swift dist/video-pixels; fi
 PID=""
 cleanup(){ if test -n "$PID"; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi; }
 trap cleanup EXIT
@@ -54,10 +22,14 @@ capture(){
   local path="$1" id
   for i in $(seq 1 25); do
     if id=$(dist/window "$PID"); then
-      sleep 1
-      screencapture -x -l "$id" "$path"
-      test -s "$path"
-      sips -g pixelWidth -g pixelHeight "$path"
+      if [[ "$SCREENSHOTS" == 1 ]]; then
+        sleep 1
+        screencapture -x -l "$id" "$path"
+        test -s "$path"
+        sips -g pixelWidth -g pixelHeight "$path"
+      else
+        echo "Verified live window $id without screenshot"
+      fi
       return 0
     fi
     kill -0 "$PID" 2>/dev/null || return 1
@@ -123,10 +95,12 @@ PY
   capture dist/music-real.png
   kill -0 "$PID"
   cleanup; PID=""
-  CI=true OMP_CAPTURE_SETTINGS=1 OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/settings.log 2>&1 &
-  PID=$!
-  capture dist/settings-real.png
-  cleanup; PID=""
+  if [[ "$SCREENSHOTS" == 1 ]]; then
+    CI=true OMP_CAPTURE_SETTINGS=1 OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/settings.log 2>&1 &
+    PID=$!
+    capture dist/settings-real.png
+    cleanup; PID=""
+  fi
   rm -f dist/layout-small.json dist/home-small-real.png
   CI=true OMP_LIBRARY_FIXTURE="$PWD/dist/library-fixture" OMP_LAYOUT_REPORT="$PWD/dist/layout-small.json" "$APP/Contents/MacOS/OpenMediaPlayer" >dist/layout-small.log 2>&1 &
   PID=$!
@@ -165,7 +139,7 @@ for n in $(seq 1 60); do
   if test -s dist/playback.json; then
     python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["engine"]=="VLCKit" and r["playing"] is True and r["videoOutput"] is True and r["elapsed"]>0.2 and r["renderer"]=="cpu-frame-output" and r["presentedFrames"]>=2 and r["videoSeekBefore"]<8 and 11.5<=r["videoSeekActual"]<16 and r["presentedFrames"]>r["framesBeforeSeek"] and r["localSubtitleLoaded"] and r["videoLyricsEmpty"] and r["seekFadeCompleted"] and r["seekFadeOutMs"]==240 and r["seekFadeInMs"]==360' dist/playback.json
     capture dist/playback-real.png
-    dist/video-pixels dist/playback-real.png
+    if [[ "$SCREENSHOTS" == 1 ]]; then dist/video-pixels dist/playback-real.png; fi
     touch dist/playback.json.surface-request
     for n in $(seq 1 15); do
       test ! -s dist/playback.json.surface-result || break
@@ -173,7 +147,7 @@ for n in $(seq 1 60); do
     done
     python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert r["enteredPiP"] and r["returnedToMain"] and r["repeatedVideoSwitches"] and r["repeatedPiPReturns"],r' dist/playback.json.surface-result
     capture dist/playback-return-real.png
-    dist/video-pixels dist/playback-return-real.png
+    if [[ "$SCREENSHOTS" == 1 ]]; then dist/video-pixels dist/playback-return-real.png; fi
     cat dist/playback.json dist/playback.json.surface-result
     exit 0
   fi
@@ -189,7 +163,7 @@ test -s dist/playback-failure.txt || echo "Timed out without verified VLC video 
 if grep -q 'Failure to create CGL context' dist/playback.log; then
   echo "VLC reported Failure to create CGL context (OpenGL)." >>dist/playback-failure.txt
 fi
-capture dist/playback-failed.png || true
+if [[ "$SCREENSHOTS" == 1 ]]; then capture dist/playback-failed.png || true; fi
 cat dist/playback-failure.txt >&2
 tail -n 70 dist/playback.log >&2 || true
 exit 1

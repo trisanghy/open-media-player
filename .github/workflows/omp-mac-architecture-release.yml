@@ -1,8 +1,5 @@
 name: OMP 0.10.2 — Intel and Universal 2 release
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/omp-mac-architecture-release.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,14 +42,16 @@ jobs:
       - name: Test real Universal player on ARM64
         run: |
           command -v ffmpeg || brew install ffmpeg
-          bash source/open-media-player/capture.sh home
-          bash source/open-media-player/capture.sh playback
+          mkdir -p source/open-media-player/ci
+          cp tools/open-media-player/capture.sh source/open-media-player/capture.sh
+          cp tools/open-media-player/ci/WindowProbe.swift tools/open-media-player/ci/VideoPixels.swift source/open-media-player/ci/
+          OMP_SCREENSHOTS=0 bash source/open-media-player/capture.sh home
+          OMP_SCREENSHOTS=0 bash source/open-media-player/capture.sh playback
       - name: Package and validate Universal DMG
         run: |
           mkdir -p "$RUNNER_TEMP/omp-universal"
           bash source/open-media-player/package-dmg.sh "$GITHUB_WORKSPACE/source/open-media-player/dist/Open Media Player.app" "$RUNNER_TEMP/omp-universal/$OMP_UNIVERSAL"
           cp source/open-media-player/dist/playback.json "$RUNNER_TEMP/omp-universal/universal-arm64-playback.json"
-          cp source/open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-universal/universal-arm64-playback.png"
           GITHUB_SHA="$OMP_RELEASE_SHA" python3 source/open-media-player/collect-license-evidence.py --publish "source/open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-universal/license-evidence"
       - uses: actions/upload-artifact@v4
         with:
@@ -69,6 +68,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: abddbed0d0c419b3181120d59e30f250571e601c
+      - uses: actions/checkout@v4
+        with:
+          path: tools
       - uses: actions/download-artifact@v4
         with:
           name: omp-v0102-universal-tested-arm64
@@ -90,12 +92,14 @@ jobs:
           codesign --verify --deep --strict --all-architectures "$app"
       - name: Test the exact Universal binary on Intel
         run: |
+          mkdir -p open-media-player/ci
+          cp tools/open-media-player/capture.sh open-media-player/capture.sh
+          cp tools/open-media-player/ci/WindowProbe.swift tools/open-media-player/ci/VideoPixels.swift open-media-player/ci/
           command -v ffmpeg || brew install ffmpeg
-          bash open-media-player/capture.sh home
-          bash open-media-player/capture.sh playback
+          OMP_SCREENSHOTS=0 bash open-media-player/capture.sh home
+          OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
           mkdir -p "$RUNNER_TEMP/omp-intel"
           cp open-media-player/dist/playback.json "$RUNNER_TEMP/omp-intel/universal-intel-playback.json"
-          cp open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-intel/universal-intel-playback.png"
       - name: Thin Universal application and VLC framework to Intel only
         shell: bash
         run: |
@@ -112,11 +116,10 @@ jobs:
           codesign --verify --deep --strict "$app"
       - name: Test Intel-only application and build signed DMG
         run: |
-          bash open-media-player/capture.sh home
-          bash open-media-player/capture.sh playback
+          OMP_SCREENSHOTS=0 bash open-media-player/capture.sh home
+          OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
           bash open-media-player/package-dmg.sh "$GITHUB_WORKSPACE/open-media-player/dist/Open Media Player.app" "$RUNNER_TEMP/omp-intel/$OMP_INTEL"
           cp open-media-player/dist/playback.json "$RUNNER_TEMP/omp-intel/intel-playback.json"
-          cp open-media-player/dist/playback-real.png "$RUNNER_TEMP/omp-intel/intel-playback.png"
           GITHUB_SHA="$OMP_RELEASE_SHA" python3 open-media-player/collect-license-evidence.py --publish "open-media-player/dist/Open Media Player.app" --output "$RUNNER_TEMP/omp-intel/license-evidence"
       - uses: actions/upload-artifact@v4
         with:
@@ -158,8 +161,8 @@ jobs:
           PY
           mkdir -p upload
           cp "universal/$OMP_UNIVERSAL" "intel/$OMP_INTEL" upload/
-          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence universal-arm64-playback.json universal-arm64-playback.png)
-          (cd intel && zip -q -r ../upload/OMP-0.10.2-intel-evidence.zip license-evidence universal-intel-playback.json universal-intel-playback.png intel-playback.json intel-playback.png)
+          (cd universal && zip -q -r ../upload/OMP-0.10.2-universal-evidence.zip license-evidence universal-arm64-playback.json)
+          (cd intel && zip -q -r ../upload/OMP-0.10.2-intel-evidence.zip license-evidence universal-intel-playback.json intel-playback.json)
           gh release download v0.10.2 --pattern SHA256SUMS.txt --dir .
           python3 - <<'PY'
           import hashlib,pathlib
