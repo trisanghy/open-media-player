@@ -30,7 +30,7 @@ xcrun swiftc --version
 xcrun --sdk macosx --show-sdk-path
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 fast="${OMP_FAST_BUILD_CACHE:-}"
-if [[ "${CI:-false}" == true || "$BUILD_ARCH" == universal || "${OMP_FAST_BUILD:-1}" != 1 ]]; then fast=""; fi
+if [[ ( "${CI:-false}" == true && "${OMP_CI_FAST_BUILD:-0}" != 1 ) || "$BUILD_ARCH" == universal || "${OMP_FAST_BUILD:-1}" != 1 ]]; then fast=""; fi
 if [[ -n "$fast" ]]; then
   mkdir -p "$fast"
   # Exactly one compiler generation; SDK/compiler/arch/build flags invalidate it.
@@ -356,11 +356,7 @@ if [[ -n "$fast" ]]; then
   # The framework and C object paths are stable too.
   arch="$BUILD_ARCH"
   target="$arch-apple-macos13.0"
-  if [[ ! -f "$compile_dir/FrameOutput.o" ]]; then
-    (cd "$compile_dir" && xcrun clang -target "$target" -isysroot "$SDK" -fobjc-arc -O2 -c FrameOutput.m -o FrameOutput.o)
-  else
-    echo "CACHE HIT: FrameOutput.o"
-  fi
+  compile_frame_output "$arch" "$target" "$compile_dir/FrameOutput.o"
   cat > "$compile_dir/output-map.json" <<'OMP_MAP'
 {
   "": {"swift-dependencies":"master.swiftdeps"},
