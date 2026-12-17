@@ -671,12 +671,8 @@ extension PlayerView{
                 transportModeIcon(state.repeatMode.symbol,state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 Text(trackName).font(.caption.weight(.medium)).lineLimit(1)
                 Spacer(minLength:8)
-                OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in
-                    HStack(spacing:6){
-                        transportIcon(value==0 ? "speaker.slash":"speaker.wave.2","Mute"){state.toggleMute()}
-                        Slider(value:binding,in:0...1).frame(width:90).tint(accent)
-                    }
-                }
+                OMPWindowedVolumeControl(state:state,accent:accent,effectsEnabled:effectsEnabled,muteTitle:I18n.text("Mute"))
+                    .equatable().frame(width:OMPWindowedVolumeControl.preferredWidth(scale:buttonScale))
                 castButton(fullscreen:true)
                 tvShortcutButton
                 sleepTimerButton(location:1)

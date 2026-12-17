@@ -505,9 +505,8 @@ extension PlayerView{
             castButton(photos:true)
             tvShortcutButton
             sleepTimerButton(location:2)
-            OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){_,binding in
-                Slider(value:binding,in:0...1).frame(width:85).tint(accent)
-            }
+            OMPWindowedVolumeControl(state:state,accent:accent,effectsEnabled:effectsEnabled,muteTitle:I18n.text("Mute"))
+                .equatable().frame(width:OMPWindowedVolumeControl.preferredWidth(scale:buttonScale))
             transportIcon("arrow.down.right.and.arrow.up.left","Exit fullscreen",action:leavePhotoFullscreen)
         }.foregroundStyle(.white)
         .environment(\.colorScheme,.dark)

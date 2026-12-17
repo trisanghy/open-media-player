@@ -105,7 +105,7 @@ extension PlayerView{
         let titleGap=(4+min(4,max(0,height-106)*0.05))*s
         // The top action row varies by media type and TV availability; the
         // volume control must keep the same logical width and trailing edge.
-        let volumeControlWidth=174*s
+        let volumeControlWidth=OMPWindowedVolumeControl.preferredWidth(scale:s)
         return HStack(spacing:12*s){
             HStack(spacing:9*s){
                 clickableTransportArtwork(48*s)

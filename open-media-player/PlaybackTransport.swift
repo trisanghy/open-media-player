@@ -397,6 +397,9 @@ struct OMPWindowedTransportTimeline:View,Equatable{
 // Keep the windowed volume slider and mute button independent of the
 // parent navigation/layout graph. Live writes still use PlayerState.volume.
 struct OMPWindowedVolumeControl:View,Equatable{
+    // One logical width for all media and presentation modes. Only the
+    // user's transport scale / available space may resize the control.
+    static func preferredWidth(scale:CGFloat)->CGFloat{174*max(0.1,scale)}
     let state:PlayerState
     let accent:Color
     let effectsEnabled:Bool
