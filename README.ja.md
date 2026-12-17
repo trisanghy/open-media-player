@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.2（リリース候補）**：ライトテーマ、再生操作と設定のコントラストを修正し、5テーマの実画面テストを追加。正式公開には CI と再配布条件の確認が必要です。
+**Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · 0.10.2.259.
 
 **音楽、動画、写真、IPTV をひとつのアプリで。**
 
@@ -60,19 +60,23 @@ UI：英語・ベトナム語のカタログは完全。日本語、中国語、
 
 ## インストールと更新
 
-**macOS · Terminal (Lab)**
+**[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
+
+**macOS Apple Silicon · Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
-**Windows x64 · CMD / PowerShell (Lab)**
+**Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-Mac は Apple Silicon と開発ツールが必要。Windows Lab は検証済みアーティファクトを使用し、ログインが必要な場合があります。Stable ではありません。再生は libVLC、環境、形式に依存します。
+自動ダウンロード、SHA-256 検証、インストール、起動。ソースのビルド不要。
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
 [Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
 

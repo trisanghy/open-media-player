@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.2 (릴리스 후보)**: 밝은 테마 및 재생·설정 대비를 수정하고 5개 테마의 실제 화면 테스트를 추가했습니다. Stable 출시는 CI 및 재배포 검토 통과 후 가능합니다.
+**Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · 0.10.2.259.
 
 **음악, 동영상, 사진, IPTV를 한 앱에서.**
 
@@ -60,19 +60,23 @@ UI: 영어·베트남어 카탈로그 완성. 한국어, 중국어, 일본어, �
 
 ## 설치 및 업데이트
 
-**macOS · Terminal (Lab)**
+**[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
+
+**macOS Apple Silicon · Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
-**Windows x64 · CMD / PowerShell (Lab)**
+**Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-Mac은 Apple Silicon 및 개발 도구 필요. Windows Lab은 테스트한 아티팩트를 사용하며 로그인 필요 가능. Stable이 아닙니다. 실제 재생은 libVLC, 시스템, 형식에 따라 달라집니다.
+자동 다운로드, SHA-256 검증, 설치 및 실행. 소스 빌드 불필요.
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
 [Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
 

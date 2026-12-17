@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.2（候选版本）**：修复浅色主题、播放控件及设置对比度，增加五种主题的真实截图测试。正式发布仍需通过 CI 与再分发许可审查。
+**Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · 0.10.2.259.
 
 **音乐、视频、照片、IPTV — 一个原生桌面播放器。**
 
@@ -60,19 +60,23 @@ M3U/M3U8、HTTP(S) 播放列表、HLS；导入前确认使用权限。管理来�
 
 ## 安装与更新
 
-**macOS · Terminal (Lab)**
+**[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
+
+**macOS Apple Silicon · Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
-**Windows x64 · CMD / PowerShell (Lab)**
+**Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-Mac：需要 Apple Silicon 和兼容开发工具。Windows：经过测试的 Lab 工件可能需要登录下载。均不是 Stable；正式包在 Releases 公布。格式支持取决于 libVLC、系统及文件；在线查询仅在启用或主动请求时发送元数据。
+自动下载、校验 SHA-256、安装并启动，无需编译源码。
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
 [Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
 

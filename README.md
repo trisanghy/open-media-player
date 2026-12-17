@@ -2,7 +2,7 @@
 <p align="center"><strong>Nghe theo cách của bạn. Xem mọi thứ trong một ứng dụng.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**0.10.2 (ứng viên phát hành)** — sửa giao diện sáng khi phát nhạc, tăng tương phản các nút, cập nhật trình cài đặt và kiểm thử ảnh thật trên 5 theme. Chưa công bố Stable; cần CI và hồ sơ quyền phân phối đạt yêu cầu.
+**Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · 0.10.2.259.
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
@@ -12,7 +12,7 @@
 
 Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trình chiếu và IPTV/HLS với một thư viện media thống nhất. Dựa trên libVLC, ứng dụng hướng đến khả năng tương thích codec rộng của VLC, đồng thời tập trung vào trải nghiệm quản lý nội dung, lời nhạc đồng bộ, hiệu ứng trực quan, điều khiển bằng cử chỉ và trình phát màn hình ngoài. Không cần mở bốn ứng dụng khác nhau để thưởng thức thư viện của mình.
 
-**0.10.0** đã vượt qua CI trên macOS ARM64 và Windows x64 ([kết quả](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)). Đang chờ hoàn tất rà soát quyền phân phối thư viện để phát hành Stable. Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát hành mới được xem là Stable. Các tính năng mô tả bên dưới chủ yếu phản ánh bản macOS; Windows có một số khác biệt được ghi tại [bảng đối chiếu nền tảng](open-media-player/PARITY.md).
+Stable 0.10.2.259 đã phát hành sau kiểm thử kỹ thuật. Xem ghi chú phát hành về tình trạng phân phối và [đối chiếu nền tảng](open-media-player/PARITY.md).
 
 ## Ảnh chụp ứng dụng thực tế
 
@@ -128,22 +128,23 @@ Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã m�
 
 ## Tải xuống, cài đặt và cập nhật
 
-- **Bản Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases), khi đã công bố; kiểm tra SHA256SUMS.txt. Mac ARM64 DMG và Windows x64 ZIP độc lập. App Mac ký ad-hoc, chưa notarize; không tắt Gatekeeper toàn hệ thống.
-- **Mac — cài bản mã nguồn Lab mới nhất** (Terminal, Apple Silicon):
+**[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
+
+**macOS Apple Silicon · Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
-Đổi `install latest` thành `try latest` để mở bản tạm, hoặc chọn phiên bản từ trình cập nhật. Cần Command Line Tools/SDK Apple tương thích; trình cài đặt giữ ứng dụng tại `~/Applications`. [Hướng dẫn build](open-media-player/LOCAL-BUILD.md).
-
-**Windows x64 — cài artifact Lab đã kiểm tra** (CMD/PowerShell):
+**Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-Script xác minh SHA-256 artifact; có thể yêu cầu tải ZIP qua trình duyệt và nhập đường dẫn. Đây là bản Lab, không phải bản Stable.
+Tự tải, kiểm tra SHA-256, cài và mở ứng dụng. Không build hoặc mở Finder. macOS ký ad-hoc, chưa notarize; không tắt Gatekeeper.
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
 | Nền tảng | Giao diện & engine | Lưu ý |
 |---|---|---|

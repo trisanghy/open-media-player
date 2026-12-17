@@ -2,7 +2,7 @@
 <p align="center"><strong>Listen your way. Watch everything in one app.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**0.10.2 (release candidate)** — fixes light-mode playback and settings contrast, action icons, local source installation and native screenshots across five themes. Stable publication remains gated by CI and redistribution review.
+**Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · 0.10.2.259.
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
@@ -12,7 +12,7 @@
 
 Open Media Player brings music, movies, photos, slideshows and IPTV/HLS into one native desktop library. Built on libVLC, it targets VLC-class codec coverage while extending the everyday experience with synced lyrics, visualizers, local recommendations, gesture navigation, media collections and an external-screen player.
 
-**0.10.0** passed macOS ARM64 and Windows x64 CI ([results](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)); binary redistribution review remains pending before Stable publication. Only a published release that passes the release gates is Stable. Most detailed features below describe macOS; see [platform parity](open-media-player/PARITY.md) for Windows limitations.
+Stable 0.10.2.259 is published following technical verification. See release notes for redistribution status and [platform parity](open-media-player/PARITY.md).
 
 ## Actual application screenshots
 
@@ -124,23 +124,23 @@ Recognition is not a guarantee of decoding every variant. Actual playback depend
 
 ## Download and update
 
-Published Stable packages: [GitHub Releases](https://github.com/trisanghy/open-media-player/releases). Check SHA256SUMS.txt. macOS ARM64 DMG is ad-hoc signed, not notarized; Windows x64 ZIP is self-contained. Do not disable system-wide security protections.
+**[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
 
-**Mac — install latest Lab source (Terminal, Apple Silicon):**
+**macOS Apple Silicon · Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
-Use `try latest` for a temporary launch. Requires compatible Apple developer tools; install persists in `~/Applications`. [Local build guide](open-media-player/LOCAL-BUILD.md).
-
-**Windows x64 — tested Lab artifact (CMD/PowerShell):**
+**Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-The script verifies SHA-256 and may ask you to download the ZIP in a browser. Lab builds are not Stable.
+Downloads, verifies SHA-256, installs and launches. No source build or Finder window. macOS is ad-hoc signed, not notarized.
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
 | Platform | UI & engine | Notes |
 |---|---|---|

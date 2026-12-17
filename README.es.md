@@ -1,6 +1,6 @@
 # Open Media Player
 
-**0.10.2 (candidato a lanzamiento)**: corrige el tema claro y el contraste de controles y ajustes; añade capturas reales de cinco temas. Stable requiere superar CI y la revisión de redistribución.
+**Stable:** [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · 0.10.2.259.
 
 **Música, vídeo, fotos e IPTV en una sola aplicación.**
 
@@ -60,19 +60,23 @@ Interfaz: catálogos completos en inglés y vietnamita; español, chino, japoné
 
 ## Instalar y actualizar
 
-**macOS · Terminal (Lab)**
+**[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
+
+**macOS Apple Silicon · Terminal**
 
 ```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/build-latest-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p" install latest'
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh?ts=$(date +%s)" -o "$p"; /bin/bash "$p"'
 ```
 
-**Windows x64 · CMD / PowerShell (Lab)**
+**Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/open-media-player/install-latest-windows.ps1').Content))"
+powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-Mac requiere Apple Silicon y herramientas de desarrollo; Windows Lab utiliza artefactos probados y puede requerir inicio de sesión. No son Stable. La compatibilidad depende de libVLC, el sistema y el archivo.
+Descarga, verificación SHA-256, instalación y arranque automáticos, sin compilar.
+
+[GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
 [Detailed feature guide (English)](README.en.md) · [Tiếng Việt](README.md) · [Local build](open-media-player/LOCAL-BUILD.md) · [Development](DEVELOPMENT.md)
 
