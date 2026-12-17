@@ -562,21 +562,27 @@ private let ompOneSpareColdGridOverscan=ProcessInfo.processInfo.environment["OMP
 // separate rollback leaves the existing cold-mount policy unchanged.
 private let ompLegacyWarmContextGridOverscan=ProcessInfo.processInfo.environment["OMP_GRID_CONTEXT_OVERSCAN"] == "legacy" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyWarmContextGridOverscan")
+// .65 first baseline Home: the cold refresh preceded scrollMemory:apply;
+// eight hosts were created and 28 layouts took 47.01 ms. Keep the existing
+// visible-only cold range through one exact clip restoration as for warm
+// context changes. A separate rollback preserves the .65 warm policy.
+private let ompLegacyColdGridRestore=ProcessInfo.processInfo.environment["OMP_GRID_COLD_RESTORE"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyColdGridRestore")
 private struct OMPGridColdOverscan{
     private var origin:CGFloat?
     private var visibleOnly=false
-    private var warmRestoreEligible=false
-    mutating func cancelWarmRestore(){warmRestoreEligible=false}
-    mutating func reset(){origin=nil;visibleOnly=false;cancelWarmRestore()}
-    mutating func rows(cold:Bool,warmContextReset:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool,allowVisibleOnly:Bool,restoredOrigin:Bool)->Int{
+    private var restoreEligible=false
+    mutating func cancelRestoration(){restoreEligible=false}
+    mutating func reset(){origin=nil;visibleOnly=false;cancelRestoration()}
+    mutating func rows(cold:Bool,warmContextReset:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool,allowVisibleOnly:Bool,restoredOrigin:Bool,coldRestoreEnabled:Bool)->Int{
         if legacy || scrollBusy || !scrollOrigin.isFinite{reset();return 2}
         if cold || (warmContextReset && allowVisibleOnly){
             origin=scrollOrigin;visibleOnly=allowVisibleOnly
-            warmRestoreEligible = !cold && warmContextReset && allowVisibleOnly
+            restoreEligible = allowVisibleOnly && (cold ? coldRestoreEnabled:warmContextReset)
         }
-        if !allowVisibleOnly{cancelWarmRestore()}
-        if warmRestoreEligible && restoredOrigin && allowVisibleOnly{
-            origin=scrollOrigin;cancelWarmRestore()
+        if !allowVisibleOnly{cancelRestoration()}
+        if restoreEligible && restoredOrigin && allowVisibleOnly{
+            origin=scrollOrigin;cancelRestoration()
         }
         if origin==scrollOrigin{
             if !allowVisibleOnly{visibleOnly=false}
@@ -714,13 +720,13 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let geometryChanged=pitch != nextPitch || rowWidth != value.rowWidth ||
                 rowHeight != value.tileHeight || tileWidth != value.tileWidth
             if geometryChanged{
-                warmContextResetPending=false;restoredScrollOrigin=nil;coldOverscan.cancelWarmRestore()
+                warmContextResetPending=false;restoredScrollOrigin=nil;coldOverscan.cancelRestoration()
                 // Column changes may change rowCount too; existing hosts
                 // still need the complete dirty rebind, not a pure-scroll path.
                 geometryInvalidatedRange=geometryInvalidatedRange || lastRange != nil
                 lastRange=nil
             }else if rowCount != value.rows.count{
-                restoredScrollOrigin=nil;coldOverscan.cancelWarmRestore()
+                restoredScrollOrigin=nil;coldOverscan.cancelRestoration()
                 geometryInvalidatedRange=false;lastRange=nil
             }
             rowCount=value.rows.count;pitch=nextPitch;rowWidth=value.rowWidth;rowHeight=value.tileHeight;tileWidth=value.tileWidth
@@ -833,14 +839,13 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 (!active.isEmpty || (pool.isEmpty && parked.isEmpty))
             let warmContextReset=warmContextResetPending && !active.isEmpty
             warmContextResetPending=false
-            // .64 tab_music: scrollMemory:apply followed the first refresh
-            // and a second refresh mounted/rebound additional rows. Only
-            // re-anchor an eligible warm range to an explicit restoration
-            // of this clip, never to ordinary wheel/keyboard/geometry motion.
+            // Re-anchor an eligible visible-only range to one explicit
+            // restoration of this clip, never to ordinary wheel/keyboard/
+            // geometry motion. Cold restoration has its own rollback.
             let restoredOrigin=restoredScrollOrigin == native.bounds.minY
             restoredScrollOrigin=nil
             let overscan=coldOverscan.rows(cold:active.isEmpty,warmContextReset:warmContextReset,scrollOrigin:native.bounds.minY,
-                scrollBusy:OMPScrollActivity.busy,legacy:ompLegacyColdGridOverscan,allowVisibleOnly:allowVisibleOnly,restoredOrigin:restoredOrigin)
+                scrollBusy:OMPScrollActivity.busy,legacy:ompLegacyColdGridOverscan,allowVisibleOnly:allowVisibleOnly,restoredOrigin:restoredOrigin,coldRestoreEnabled:!ompLegacyColdGridRestore)
             let range=max(0,first-overscan)..<min(rowCount,end+overscan)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty
