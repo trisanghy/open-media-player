@@ -445,15 +445,16 @@ final class OMPPhotoWindowSnapshot{
         markPhase("layoutAndFocus", &phaseStart)
     }
     func restore(animated:Bool=false,isolateContent:Bool=false){
+        guard let window else{
+            if NSApp.isActive && NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
+            return
+        }
+        let preserveKey=NSApp.isActive && (window.isKeyWindow || NSApp.keyWindow==nil)
         var phaseStart=ProcessInfo.processInfo.systemUptime
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration=0
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        defer{finishWindowTransaction()}
-        if NSApp.isActive && NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
-        markPhase("presentationOptions", &phaseStart)
-        guard let window else{return}
         let frameChanged=window.frame != frame
         if window.level != level{window.level=level}
         window.ompSyncUtilityLevels()
@@ -474,8 +475,23 @@ final class OMPPhotoWindowSnapshot{
         transitionFrame(frame,in:window,animated:animated)
         markPhase("frame", &phaseStart)
         if !frameChanged{window.contentView?.needsLayout=true}
-        if NSApp.isActive && window.canBecomeKey && (!window.isKeyWindow || !window.isVisible){window.makeKeyAndOrderFront(nil)}
+        func restoreKeyIfNeeded(){
+            if preserveKey && NSApp.isActive && window.isVisible && !window.isMiniaturized &&
+                window.canBecomeKey && NSApp.keyWindow==nil && NSApp.modalWindow==nil &&
+                window.ompBlockingModalChild==nil{
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        restoreKeyIfNeeded()
         markPhase("layoutAndFocus", &phaseStart)
+        // Complete the window transaction before releasing system chrome.
+        // Keep the restored window eligible for focus while presentation changes.
+        finishWindowTransaction()
+        phaseStart=ProcessInfo.processInfo.systemUptime
+        if NSApp.isActive && NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
+        markPhase("presentationOptions", &phaseStart)
+        restoreKeyIfNeeded()
+        markPhase("restoreKeyAfterPresentation", &phaseStart)
     }
 }
 struct OMPLayoutTestWindow: NSViewRepresentable {
