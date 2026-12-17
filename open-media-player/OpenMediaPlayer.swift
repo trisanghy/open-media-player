@@ -1893,9 +1893,10 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             if #available(macOS 13.0,*){host.sizingOptions=[]}
             let work=(owner.screen ?? NSScreen.main)?.visibleFrame.size ?? size
             let bounds=NSSize(width:min(size.width,max(1,work.width-24)),height:min(size.height,max(1,work.height-56)))
-            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled],backing:.buffered,defer:false)
-            panel.title=title;panel.isReleasedWhenClosed=false
-            panel.isMovable=true;panel.isMovableByWindowBackground=false
+            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.title=title;panel.titleVisibility = .hidden;panel.isReleasedWhenClosed=false
+            panel.isOpaque=true;panel.backgroundColor = .windowBackgroundColor
+            panel.isMovable=true;panel.isMovableByWindowBackground=true
             panel.hidesOnDeactivate=false;panel.isFloatingPanel=false
             panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
             panel.animationBehavior = .none
@@ -1905,7 +1906,8 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
             self.owner=owner;self.panel=panel;self.host=host
             let key=id
-            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak panel] _ in
+            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel)
+                .debounce(for:.milliseconds(250),scheduler:RunLoop.main).sink{[weak panel] _ in
                 if let panel{OMPPopupWindowPosition.save(panel,id:key)}
             }
             closeObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner).sink{[weak self] _ in
@@ -13059,38 +13061,24 @@ private struct OMPMusicPalette {
 // Avoid allocating a separate full-size offscreen render surface; preserve
 // the original gradient, colors and transition in the shared leaf.
 // Shared popup surface: material behind a contrast-preserving theme tint.
-private struct OMPGlassPopupSurface:View{
+// Match the original theme background without live material or album art.
+private struct OMPGlassPopupSurface:View,Equatable{
     let theme:String
-    let cover:NSImage?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    static func ==(lhs:Self,rhs:Self)->Bool{lhs.theme==rhs.theme}
     var body:some View{
-        let palette=OMPMusicPalette(theme:theme)
-        let light=theme=="Light Minimal"
-        ZStack{
-            if reduceTransparency{
-                palette.dark
-            }else{
-                Rectangle().fill(.regularMaterial)
-                palette.dark.opacity(light ? 0.84:0.78)
-                if let cover,theme != "Pure Black"{
-                    OMPCoverBackdrop(cover:cover,songID:nil,reduceMotion:true,light:light)
-                        .opacity(light ? 0.14:0.27)
-                }
-                LinearGradient(colors:[palette.accent.opacity(light ? 0.05:0.12),Color.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
-            }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+        OMPMusicPalette(theme:theme).dark.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 private extension View{
-    func ompPopupSurface(theme:String,cover:NSImage?=nil)->some View{
-        background{OMPGlassPopupSurface(theme:theme,cover:cover)}
+    func ompPopupSurface(theme:String)->some View{
+        background{OMPGlassPopupSurface(theme:theme).equatable()}
             .tint(OMPMusicPalette(theme:theme).accent)
             .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }
 }
 private struct OMPPopupThemeFallback:View{
     @AppStorage("media.theme") private var theme="Graphite Purple"
-    var body:some View{OMPGlassPopupSurface(theme:theme,cover:nil)}
+    var body:some View{OMPGlassPopupSurface(theme:theme).equatable()}
 }
 private struct OMPLibraryBackdrop:View,Equatable {
     let theme:String
@@ -14993,8 +14981,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panel.isFloatingPanel=false
             panel.hidesOnDeactivate=false
             panel.becomesKeyOnlyIfNeeded=false
-            panel.isOpaque=false
-            panel.backgroundColor = .clear
+            panel.isOpaque=true
+            panel.backgroundColor = .windowBackgroundColor
             panel.animationBehavior = .none // explicit async fade below
             return panel
         }
@@ -15812,7 +15800,7 @@ struct PlayerView: View {
                     transportPopoverRow("Rotate right"){rotationSession.reset();var next=mediaViewport;next.rotate(90);next.x=0;next.y=0;mediaViewport=next;showVideoSizing=false}
                     transportPopoverRow("Reset view"){resetMediaViewport();showVideoSizing=false}
                     Text(I18n.text("Pinch to zoom, twist to rotate, swipe left or right to change media. When zoomed, scroll to pan.")).font(.caption).foregroundStyle(.secondary).padding(7)
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme,cover:state.cover)
+                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }
     }
@@ -15872,7 +15860,7 @@ struct PlayerView: View {
                     if !state.sleepResult.isEmpty {
                         Text(state.sleepResult == "Sleep timer finished" ? sleepLabel("Sleep timer finished","Đã hết giờ") : state.sleepResult == "Power request sent" ? sleepLabel("Power request sent","Đã gửi yêu cầu nguồn") : sleepLabel("Power request failed; playback stopped","Không thực hiện được yêu cầu nguồn; đã dừng phát")).font(.caption).foregroundStyle(.secondary)
                     }
-                }.padding(14).frame(width:310).ompPopupSurface(theme:theme,cover:state.cover)
+                }.padding(14).frame(width:310).ompPopupSurface(theme:theme)
                 .onAppear{state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.playing){_ in state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.slideshowRunning){_ in state.refreshSystemDisplayAssertion()}
@@ -15906,7 +15894,7 @@ struct PlayerView: View {
                     }
                     Divider()
                     transportPopoverRow("Off"){state.disableSubtitles();showTransportCC=false}
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme,cover:state.cover)
+                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
             }
     }
     private func ccColor(_ hex:String)->Color{
@@ -16290,7 +16278,7 @@ struct PlayerView: View {
                     }
                 }
 
-            }.padding(14).frame(width:320).ompPopupSurface(theme:theme,cover:state.cover)
+            }.padding(14).frame(width:320).ompPopupSurface(theme:theme)
                 .environment(\.colorScheme,themeScheme)
         }
     }
@@ -19253,10 +19241,10 @@ struct PlayerView: View {
             Label(I18n.text("Import lyrics"),systemImage:"doc.text").font(.headline)
             Text(I18n.text("Import an LRC, SRT or TXT file, or paste lyrics below.")).font(.caption).foregroundStyle(.secondary)
             HStack{
-                Button(action:pickManualLyricFile){Label(I18n.text("Choose lyrics file"),systemImage:"folder").padding(.vertical,8).padding(.horizontal,4)}.buttonStyle(.bordered)
+                Button(action:pickManualLyricFile){Label(I18n.text("Choose lyrics file"),systemImage:"folder").padding(.vertical,4)}.buttonStyle(.bordered)
                 Button{
                     if let item=editingSong{copyLyricsPackage(item)}
-                }label:{Label(I18n.text("Copy prompt + music + lyrics"),systemImage:"doc.on.doc.fill").padding(.vertical,8).padding(.horizontal,4)}
+                }label:{Label(I18n.text("Copy prompt + music + lyrics"),systemImage:"doc.on.doc.fill").padding(.vertical,4)}
                     .buttonStyle(.borderedProminent).disabled(editingSong?.url.isFileURL != true)
                 Button{if let item=editingSong{exportLightLyricsPackage(item)}}label:{
                     HStack(spacing:6){
@@ -19266,7 +19254,7 @@ struct PlayerView: View {
                             Text(uiLanguage == "vi" ? "(Dùng cho AI bản free hoặc hết hạn mức)":"(For free AI or when limits are reached)")
                                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         }
-                    }.padding(.vertical,6).padding(.horizontal,4)
+                    }.padding(.vertical,3)
                 }.buttonStyle(.bordered).disabled(lightLyricsBusy || editingSong?.url.isFileURL != true)
                 if lightLyricsBusy{ProgressView().controlSize(.small)}
                 Spacer()
@@ -19296,13 +19284,13 @@ struct PlayerView: View {
         }
     }
     private var songEditorDialog:some View{
-        VStack(alignment:.leading,spacing:12){
+        VStack(alignment:.leading,spacing:10){
             HStack(spacing:12){
                 Image(systemName:"music.note").font(.title2.weight(.semibold)).foregroundStyle(accent)
-                    .frame(width:40,height:40).background(accent.opacity(0.14),in:RoundedRectangle(cornerRadius:10))
-                Text(I18n.text("Edit song information")).font(.title2.bold())
+                    .frame(width:32,height:32).background(accent.opacity(0.14),in:RoundedRectangle(cornerRadius:10))
+                Text(I18n.text("Edit song information")).font(.headline)
                 Spacer(minLength:8)
-                Button(action:closeSongEditor){Image(systemName:"xmark").font(.system(size:14,weight:.semibold)).frame(width:40,height:40).contentShape(Rectangle())}
+                Button(action:closeSongEditor){Image(systemName:"xmark").font(.system(size:14,weight:.semibold)).frame(width:32,height:32).contentShape(Rectangle())}
                     .buttonStyle(.plain).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityLabel(I18n.text("Cancel"))
             }
@@ -19324,14 +19312,14 @@ struct PlayerView: View {
                 }
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            .padding(14)
-            .background(panel.opacity(0.62),in:RoundedRectangle(cornerRadius:12))
+            .padding(10)
+            .background(panel,in:RoundedRectangle(cornerRadius:12))
             .clipped()
             Divider()
             songEditorFooter
         }
-        .padding(20)
-        .controlSize(.large)
+        .padding(16)
+        .controlSize(.regular)
         .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
         .onExitCommand{closeSongEditor()}
@@ -19346,7 +19334,7 @@ struct PlayerView: View {
             Label(I18n.text(title),systemImage:symbol).font(.system(size:13,weight:.semibold))
                 .lineLimit(1).frame(width:132,alignment:.leading)
             TextField(I18n.text(title),text:value).textFieldStyle(.plain)
-                .padding(.horizontal,10).frame(minHeight:38)
+                .padding(.horizontal,10).frame(minHeight:32)
                 .background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
                 .overlay{RoundedRectangle(cornerRadius:8).strokeBorder(Color.primary.opacity(0.13),lineWidth:1).allowsHitTesting(false)}
         }
@@ -19359,7 +19347,7 @@ struct PlayerView: View {
                 Button{editorTab=tab.0}label:{
                     Label(I18n.text(tab.1),systemImage:tab.2)
                         .font(.system(size:13,weight:selected ? .semibold:.medium)).lineLimit(1).minimumScaleFactor(0.72)
-                        .frame(maxWidth:.infinity,minHeight:44)
+                        .frame(maxWidth:.infinity,minHeight:36)
                         .padding(.horizontal,5)
                         .background(selected ? accent.opacity(0.35):Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
                         .overlay{RoundedRectangle(cornerRadius:9).strokeBorder(selected ? accent.opacity(0.85):Color.primary.opacity(0.09),lineWidth:1).allowsHitTesting(false)}
@@ -19610,7 +19598,7 @@ struct PlayerView: View {
     }
     private var songEditorFooter:some View{
         HStack(spacing:8){
-            Button(action:closeSongEditor){Label(I18n.text("Cancel"),systemImage:"xmark").padding(.vertical,7).padding(.horizontal,3)}.buttonStyle(.bordered)
+            Button(action:closeSongEditor){Label(I18n.text("Cancel"),systemImage:"xmark").padding(.vertical,3)}.buttonStyle(.bordered)
             if editingSong?.id==state.current?.id{
                 lyricExportMenu.fixedSize(horizontal:true,vertical:false)
                 Menu{
@@ -19627,7 +19615,7 @@ struct PlayerView: View {
             }
             Spacer(minLength:4)
             if editorTab=="import"{
-                Button(action:saveImportedLyrics){Label(I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,7).padding(.horizontal,3)}
+                Button(action:saveImportedLyrics){Label(I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,3)}
                     .buttonStyle(.borderedProminent)
                     .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }else{
@@ -19640,7 +19628,7 @@ struct PlayerView: View {
                         showLyrics=true
                     }
                     closeSongEditor()
-                }label:{Label(selected == nil ? I18n.text("Save"):I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,7).padding(.horizontal,3)}.buttonStyle(.borderedProminent)
+                }label:{Label(selected == nil ? I18n.text("Save"):I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,3)}.buttonStyle(.borderedProminent)
                     .disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }
@@ -19898,7 +19886,7 @@ struct PlayerView: View {
             Button{showSpectrumPicker.toggle();wakeMusicControls()}label:{
                 Image(systemName:"chevron.down").font(.system(size:12,weight:.semibold)).frame(width:22,height:40).contentShape(Rectangle())
             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Spectrum style"))
-                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker.ompPopupSurface(theme:theme,cover:state.cover)}
+                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker.ompPopupSurface(theme:theme)}
 
         }
     }
@@ -20378,7 +20366,7 @@ struct PlayerView: View {
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
                         }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
-                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme,cover:state.cover)}
+                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme)}
                     }
                     if !isIPTVManager || iptvAdvanced{
                     Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
@@ -20727,7 +20715,7 @@ struct PlayerView: View {
                                 if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
                                 Picker(I18n.text("Speed"),selection:$state.speed){ForEach([Float(0.5),0.75,1,1.25,1.5,2],id:\.self){Text(String(format:"%g×",$0)).tag($0)}}
                                 transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
-                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme,cover:state.cover)
+                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme)
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
@@ -20865,7 +20853,7 @@ struct PlayerView: View {
             transportSizeSetting("Fullscreen control bar height",value:$fullscreenTransportHeightScale,range:0.9...2.0)
             Text(I18n.text("Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     private func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
         HStack{Spacer(minLength:0);AnyView(control())}.frame(maxWidth:.infinity,alignment:.trailing)
@@ -20933,7 +20921,7 @@ struct PlayerView: View {
             }
             Divider()
             settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled,strings:strings)
-        }.padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
         transportSizeSettings
     }
     @ViewBuilder private var settingsPlaybackPage:some View{
@@ -20983,7 +20971,7 @@ struct PlayerView: View {
             slideshowEffectOptions
             Divider()
             slideshowAppearanceOptions
-        }.toggleStyle(.switch).padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsSubtitlesPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -20998,7 +20986,7 @@ struct PlayerView: View {
                 }.labelsHidden().pickerStyle(.menu)
             }
             Text(strings.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
         DisclosureGroup(strings.text("Advanced providers"),isExpanded:$advancedProviders){
             VStack(alignment:.leading,spacing:8){
                 settingsControl("OpenSubtitles API key",strings:strings){SecureField("",text:$state.subtitleKey).accessibilityLabel(strings.text("OpenSubtitles API key"))}
@@ -21006,7 +20994,7 @@ struct PlayerView: View {
                 settingsControl("SubDL API key",strings:strings){SecureField("",text:$state.subdlKey).accessibilityLabel(strings.text("SubDL API key"))}
                 Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
             }.textFieldStyle(.roundedBorder).padding(.top,8)
-        }.padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsMetadataPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -21022,7 +21010,7 @@ struct PlayerView: View {
                 Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
                 Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-        }.padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsGeneralPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -21041,7 +21029,7 @@ struct PlayerView: View {
             settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations,strings:strings)
             Divider()
             settingsAction{Button(strings.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
-        }.padding(14).background(panel.opacity(0.68),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
     }
     @OMPState private var openManagedSources:Set<String>=[]
     @OMPState private var openManagedGroups:[String:Set<String>]=[:]
@@ -21137,7 +21125,7 @@ struct PlayerView: View {
     private var settingsNavigation:some View{
         OMPScrollView(showsIndicators:false){
             OMPSettingsSidebar(selection:settingsPageSelection,accent:accent,language:uiLanguage)
-        }.frame(width:206).background(panel.opacity(0.38))
+        }.frame(width:206).background(panel.opacity(0.55))
     }
     private var settingsContent:some View{
         OMPScrollView{
@@ -21166,9 +21154,7 @@ struct PlayerView: View {
                 }
             }
         }.frame(width:760,height:500)
-            .ompPopupSurface(theme:theme,cover:state.cover)
-            .clipShape(RoundedRectangle(cornerRadius:16))
-            .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.12),lineWidth:1).allowsHitTesting(false)}
+            .ompPopupSurface(theme:theme)
             .foregroundStyle(Color.primary)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)
@@ -21299,7 +21285,7 @@ struct PlayerView: View {
             }.padding(.horizontal,8).frame(height:32).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("What to watch today?"))
             .accessibilityLabel(I18n.text("What to watch today?"))
-            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme,cover:state.cover)}
+            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme)}
     }
     private func header(compact:Bool)->some View {
         let startup=state.startupBuildBegin("startup_graph_header_build_ms")
@@ -21558,7 +21544,7 @@ struct PlayerView: View {
                 let id=savedFilePickerID;closeSavedFilePicker()
                 if let id{DispatchQueue.main.async{importSavedFilesFromFinder(id)}}
             },play:addSavedLibraryFiles,collectionMode:true)
-                .ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSavedFilePicker)
+                .ompPopupSurface(theme:theme).ompDismissibleSheet($showSavedFilePicker)
         }
         .ompMovablePanel(isPresented:$showPhotoMusicPicker,id:"photo-music",title:I18n.text("Choose background music…"),width:660,height:500,onDismiss:closePhotoMusicPicker){
             OMPPhotoMusicPicker(rows:photoMusicPickerRows,initialSelection:photoMusicPickerSelection,accent:accent,cancel:closePhotoMusicPicker,importFiles:{
@@ -21566,7 +21552,7 @@ struct PlayerView: View {
                 DispatchQueue.main.async{state.choosePhotoMusic()}
             },play:{rows in
                 state.setPhotoMusicQueue(rows);closePhotoMusicPicker()
-            }).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showPhotoMusicPicker)
+            }).ompPopupSurface(theme:theme).ompDismissibleSheet($showPhotoMusicPicker)
         }
         .background{
             if OMPLaunchFlags.layoutReport != nil{
@@ -21999,15 +21985,15 @@ struct PlayerView: View {
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
-        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showAirPlayGuide)}
+        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showAirPlayGuide)}
         .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($defaultPrompt) }
+        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($defaultPrompt) }
         .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
             Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showLyricTypography)}
-        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSlideshow)}
-        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showListEditor)}
+        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showLyricTypography)}
+        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSlideshow)}
+        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showListEditor)}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
             Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
@@ -22030,9 +22016,9 @@ struct PlayerView: View {
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
-            .ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showEditMedia)
+            .ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMedia)
             .ompMovablePanel(isPresented:$showAdvancedPhotoMetadata,id:"photo-metadata",title:I18n.text("Advanced photo metadata"),width:720,height:680){
-                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme,cover:state.cover)}
+                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme)}
             }
         })
     }
@@ -22048,8 +22034,8 @@ struct PlayerView: View {
                     }
                 }
             }
-            .ompMovablePanel(isPresented:$showEditMetadata,id:"song-editor",title:I18n.text("Edit song information"),width:900,height:650,onDismiss:closeSongEditor){
-                songEditorDialog.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showEditMetadata)
+            .ompMovablePanel(isPresented:$showEditMetadata,id:"song-editor",title:I18n.text("Edit song information"),width:860,height:620,onDismiss:closeSongEditor){
+                songEditorDialog.ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMetadata)
             })
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
@@ -23307,12 +23293,12 @@ struct PlayerView: View {
     private var secondaryPresentationAnchor:AnyView {
         AnyView(Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
-        .ompMovablePanel(isPresented:$showFolders,id:"folders",title:I18n.text("Manage folders"),width:620,height:470){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showFolders)}
+        .ompMovablePanel(isPresented:$showFolders,id:"folders",title:I18n.text("Manage folders"),width:620,height:470){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme).ompDismissibleSheet($showFolders)}
         .ompMovablePanel(isPresented:$showSubtitles,id:"subtitles",title:I18n.text("Subtitles"),width:680,height:540) {
-            subtitleSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSubtitles)
+            subtitleSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSubtitles)
         }
-        .ompMovablePanel(isPresented:$showStreamSources,id:"stream-sources",title:I18n.text("Manage IPTV sources"),width:620,height:470){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showStreamSources)}
-        .ompMovablePanel(isPresented:$showURL,id:"network-stream",title:I18n.text("Open network stream"),width:440,height:150) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showURL) })
+        .ompMovablePanel(isPresented:$showStreamSources,id:"stream-sources",title:I18n.text("Manage IPTV sources"),width:620,height:470){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme).ompDismissibleSheet($showStreamSources)}
+        .ompMovablePanel(isPresented:$showURL,id:"network-stream",title:I18n.text("Open network stream"),width:440,height:150) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme).ompDismissibleSheet($showURL) })
     }
     var body: some View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
