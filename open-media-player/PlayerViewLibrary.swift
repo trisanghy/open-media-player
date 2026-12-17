@@ -143,7 +143,7 @@ extension PlayerView{
                                 ForEach(state.folderPaths.filter{state.folderVisible($0)},id:\.self){path in
                                     Button(URL(fileURLWithPath:path).lastPathComponent){folderFilter=path;clearMediaSelection()}
                                 }
-                            }label:{Label(I18n.text("Folders"),systemImage:"folder").padding(.horizontal,6)}
+                            }label:{Label(I18n.text("Folders"),systemImage:"folder").ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden)
                             Button{showFolders=true;playerHostWindow?.ompRaiseUtility("folders")}label:{Label(I18n.text("Manage folders"),systemImage:"folder").padding(.horizontal,5)}.controlSize(.large)
                         }
                     }
@@ -258,10 +258,7 @@ extension PlayerView{
                 }
             }else{
                 HStack{
-                    Picker(I18n.text("Sort by"),selection:$collectionSort){
-                        Text(I18n.text("Created order")).tag("source")
-                        Text(I18n.text("Name")).tag("name")
-                    }.labelsHidden().frame(width:140)
+                    OMPSidebarChoiceMenu(title:I18n.text("Sort by"),selection:$collectionSort,options:[("source",I18n.text("Created order")),("name",I18n.text("Name"))],accent:accent).frame(width:140)
                     Spacer()
                     Text(I18n.text("{0} collections",String(collectionRows.count))).font(.caption).foregroundStyle(.secondary)
                 }
@@ -295,16 +292,8 @@ extension PlayerView{
     }
     var iptvFolderToolbar:some View{
         HStack(spacing:8){
-            Picker(I18n.text("Folder order"),selection:$iptvFolderSort){
-                Text(I18n.text("Source order")).tag("source")
-                Text(I18n.text("Name")).tag("name")
-                Text(I18n.text("Custom order")).tag("custom")
-            }.labelsHidden().frame(width:130).help(I18n.text("Folder order"))
-            Picker(I18n.text("Channel order"),selection:$iptvChannelSort){
-                Text(I18n.text("Source order")).tag("source")
-                Text("A–Z").tag("name")
-                Text("Z–A").tag("name-desc")
-            }.labelsHidden().frame(width:115).help(I18n.text("Channel order"))
+            OMPSidebarChoiceMenu(title:I18n.text("Folder order"),selection:$iptvFolderSort,options:[("source",I18n.text("Source order")),("name",I18n.text("Name")),("custom",I18n.text("Custom order"))],accent:accent).frame(width:130).help(I18n.text("Folder order"))
+            OMPSidebarChoiceMenu(title:I18n.text("Channel order"),selection:$iptvChannelSort,options:[("source",I18n.text("Source order")),("name","A–Z"),("name-desc","Z–A")],accent:accent).frame(width:115).help(I18n.text("Channel order"))
             icon("square.grid.2x2","Grid view"){iptvGrid=true}.foregroundStyle(iptvGrid ? accent:Color.secondary)
             icon("list.bullet","List view"){iptvGrid=false}.foregroundStyle(!iptvGrid ? accent:Color.secondary)
             Spacer(minLength:0)
@@ -394,7 +383,7 @@ extension PlayerView{
                         Button(strings.text("Import M3U file")){state.chooseStreamFiles()}
                         Button(strings.text("Import playlist URL")){beginListEditor("url")}
                         Button(strings.text("Add URL")){beginListEditor("channel")}
-                    }label:{Label(strings.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
+                    }label:{Label(strings.text("Import playlist"),systemImage:"plus").ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden).disabled(state.importingStream)
                 }
             }
             OMPScrollView(.horizontal,showsIndicators:false){
@@ -409,7 +398,7 @@ extension PlayerView{
                                 Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
                             }
                         }
-                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? strings.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
+                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? strings.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1).ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(maxWidth:190)
                     if isIPTVManager{
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
@@ -440,10 +429,7 @@ extension PlayerView{
             }
             HStack{
                 let groups=managementBaseGroups.map(\.id)
-                Picker(strings.text("Channel group"),selection:$channelGroup){
-                    Text(strings.text("All groups")).tag("")
-                    ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
-                }.labelsHidden().frame(width:160)
+                OMPSidebarChoiceMenu(title:strings.text("Channel group"),selection:$channelGroup,options:[("",strings.text("All groups"))]+groups.map{($0,groupName($0))},accent:accent).frame(width:160)
                 Button{channelFavorites.toggle()}label:{Label(strings.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
                 Spacer()
                 Text(strings.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
@@ -585,5 +571,40 @@ extension PlayerView{
                 .background(libraryDensityGesture)
             }.frame(maxHeight:.infinity)
         }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+}
+
+private extension View{
+    func ompSidebarMenuLabel(accent:Color)->some View{
+        HStack(spacing:6){
+            self
+            Image(systemName:"chevron.down").font(.system(size:10,weight:.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal,8).frame(minHeight:30)
+        .foregroundStyle(Color.primary)
+        .background(accent.opacity(0.09),in:RoundedRectangle(cornerRadius:8))
+        .contentShape(RoundedRectangle(cornerRadius:8))
+    }
+}
+private struct OMPSidebarChoiceMenu:View{
+    let title:String
+    @Binding var selection:String
+    let options:[(String,String)]
+    let accent:Color
+    private var selectedTitle:String{options.first(where:{$0.0==selection})?.1 ?? title}
+    var body:some View{
+        Menu{
+            ForEach(options.indices,id:\.self){index in
+                Button{selection=options[index].0}label:{
+                    if selection==options[index].0{Label(options[index].1,systemImage:"checkmark")}
+                    else{Text(options[index].1)}
+                }
+            }
+        }label:{
+            Text(selectedTitle).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
+                .ompSidebarMenuLabel(accent:accent)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .accessibilityLabel(title).accessibilityValue(selectedTitle)
     }
 }
