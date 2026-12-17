@@ -333,7 +333,7 @@ struct OMPAirPlayGuideView:View{
                 Text(t("Chỉ hiện ở lần đầu.","Shown on first use.")).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button(t("Để sau","Not now"),action:cancel).keyboardShortcut(.cancelAction)
-                Button(t("Mở cài đặt","Open Settings"),action:proceed).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button(t("Mở cài đặt","Open Settings"),action:proceed).buttonStyle(OMPSidebarActionStyle(prominent:true)).keyboardShortcut(.defaultAction)
             }.padding(.top,4)
         }.padding(24).frame(width:520)
     }

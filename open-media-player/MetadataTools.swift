@@ -345,7 +345,7 @@ struct OMPAdvancedPhotoMetadata:View{
                         HStack{
                             Button(I18n.text("Not now")){isPresented=false}
                             Spacer()
-                            Button(I18n.text("Download and install")){Task{await installAndOpen()}}.buttonStyle(.borderedProminent)
+                            Button(I18n.text("Download and install")){Task{await installAndOpen()}}.buttonStyle(OMPSidebarActionStyle(prominent:true))
                         }
                     }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
@@ -379,7 +379,7 @@ struct OMPAdvancedPhotoMetadata:View{
                 HStack{Button(I18n.text("Stage tag change")){stage()};Button(I18n.text("Remove tag")){stage(true)};Spacer();Text(I18n.text("Pending changes: {0}",String(changes.count))).font(.caption)}
                 Text(I18n.text("Writable tags only; binary and protected tags may be read-only. Separate list values with |.")).font(.caption).foregroundStyle(.secondary)
                 Text(I18n.text("Writes metadata to the original file without recompressing image pixels. ExifTool keeps an _original backup.")).font(.caption).foregroundStyle(.secondary)
-                HStack{Button(I18n.text("Reload metadata")){Task{await refresh()}};Spacer();Button(I18n.text("Save metadata")){confirmSave=true}.buttonStyle(.borderedProminent).disabled(changes.isEmpty)}
+                HStack{Button(I18n.text("Reload metadata")){Task{await refresh()}}.buttonStyle(OMPSidebarActionStyle());Spacer();Button(I18n.text("Save metadata")){confirmSave=true}.buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(changes.isEmpty)}
             }.disabled(busy || !ready)
             if busy && !installing{ProgressView().controlSize(.small)}
             }

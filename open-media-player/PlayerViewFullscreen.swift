@@ -476,7 +476,7 @@ extension PlayerView{
                 Button(I18n.text("Set as default")) {
                     defaultPrompt=false
                     setDefaultMediaHandler()
-                }.buttonStyle(.borderedProminent).disabled(defaultBusy || !(defaultVideo || defaultAudio || defaultImages || defaultPlaylists))
+                }.buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(defaultBusy || !(defaultVideo || defaultAudio || defaultImages || defaultPlaylists))
             }
         }.padding(24).frame(width:460)
     }

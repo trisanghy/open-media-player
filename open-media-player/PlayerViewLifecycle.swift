@@ -458,7 +458,7 @@ extension PlayerView{
                     Button(strings.text("Save")){
                         if let item=editingMedia{state.editMediaInformation(item,title:mediaDisplayTitle)}
                         showEditMedia=false
-                    }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }.buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
             .ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showEditMedia)
