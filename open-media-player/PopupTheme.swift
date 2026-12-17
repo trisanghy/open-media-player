@@ -157,7 +157,7 @@ extension View{
             // Extend only the cached background underneath native title-bar chrome,
             // just like Settings. Content retains its own safe area and hit testing.
             Group{
-                if let model{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
+                if let model{OMPSharedNativeBackdrop(model:model,theme:theme,music:music,utility:true).equatable()}
                 else{OMPGlassPopupSurface(theme:theme).equatable()}
             }.ignoresSafeArea(.container,edges:.top)
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -181,12 +181,14 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
     let theme:String
     let texture:NSImage?
     var animate:Bool=true
+    var utility:Bool=false
     final class Surface:NSView{
         private let composite=CALayer()
         private let imageLayer=CALayer()
         private let shade=CAGradientLayer()
         private var previousTheme:String?
         private var previousTexture:NSImage?
+        private var previousUtility:Bool?
         override init(frame:NSRect){
             super.init(frame:frame)
             wantsLayer=true
@@ -208,9 +210,9 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
             shade.frame=composite.bounds
             CATransaction.commit()
         }
-        func apply(theme:String,texture:NSImage?,animate:Bool){
+        func apply(theme:String,texture:NSImage?,animate:Bool,utility:Bool){
             if !animate{composite.removeAnimation(forKey:"ompArtworkFade")}
-            guard previousTheme != theme || previousTexture !== texture else{return}
+            guard previousTheme != theme || previousTexture !== texture || previousUtility != utility else{return}
             let shouldFade=animate && previousTheme==theme && previousTexture !== texture && !bounds.isEmpty
             // One bounded compositor transition per changed raster.
             if shouldFade{
@@ -220,27 +222,36 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
                 fade.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
                 composite.add(fade,forKey:"ompArtworkFade")
             }else{composite.removeAnimation(forKey:"ompArtworkFade")}
-            previousTheme=theme;previousTexture=texture
+            previousTheme=theme;previousTexture=texture;previousUtility=utility
             let light=theme=="Light Minimal"
             CATransaction.begin();CATransaction.setDisableActions(true)
             imageLayer.backgroundColor=NSColor(OMPMusicPalette(theme:theme).dark).cgColor
             imageLayer.contents=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
             composite.frame=bounds
             imageLayer.frame=composite.bounds
-            shade.isHidden=texture==nil
-            shade.colors=light ?
-                [NSColor.white.withAlphaComponent(0.51).cgColor,NSColor.white.withAlphaComponent(0.55).cgColor]:
-                [NSColor.black.withAlphaComponent(0.38).cgColor,NSColor.black.withAlphaComponent(0.47).cgColor]
+            shade.isHidden=texture==nil && !utility
+            // Utility windows are visibly recessed, without a live blur pass.
+            // Light appearance remains readable with dark text and a gentler tint.
+            if utility{
+                shade.colors=light ?
+                    [NSColor.white.withAlphaComponent(0.36).cgColor,NSColor.white.withAlphaComponent(0.40).cgColor]:
+                    [NSColor.black.withAlphaComponent(0.56).cgColor,NSColor.black.withAlphaComponent(0.65).cgColor]
+                if texture==nil{shade.colors=[NSColor.black.withAlphaComponent(light ? 0.07:0.16).cgColor,NSColor.black.withAlphaComponent(light ? 0.09:0.21).cgColor]}
+            }else{
+                shade.colors=light ?
+                    [NSColor.white.withAlphaComponent(0.51).cgColor,NSColor.white.withAlphaComponent(0.55).cgColor]:
+                    [NSColor.black.withAlphaComponent(0.38).cgColor,NSColor.black.withAlphaComponent(0.47).cgColor]
+            }
             shade.frame=composite.bounds
             CATransaction.commit()
         }
     }
     func makeNSView(context:Context)->Surface{
         let view=Surface(frame:.zero)
-        view.apply(theme:theme,texture:texture,animate:animate)
+        view.apply(theme:theme,texture:texture,animate:animate,utility:utility)
         return view
     }
-    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture,animate:animate)}
+    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture,animate:animate,utility:utility)}
 }
 
 struct OMPLibraryBackdrop:View,Equatable {

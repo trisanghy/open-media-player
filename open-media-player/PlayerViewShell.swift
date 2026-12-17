@@ -59,7 +59,7 @@ extension PlayerView{
                 if photoFullscreen || videoFullscreen{
                     Color.black.ignoresSafeArea()
                 }else{
-                    OMPSharedNativeBackdrop(model:state.coverState,theme:theme,music:musicBackdropActive)
+                    OMPSharedNativeBackdrop(model:state.coverState,theme:theme,music:musicBackdropActive,utility:true)
                         .equatable().ignoresSafeArea()
                 }
             }

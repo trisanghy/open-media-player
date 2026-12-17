@@ -346,13 +346,18 @@ enum OMPCoverBackdropTexture{
     }
     private static let darkCache=makeCache()
     private static let lightCache=makeCache()
-    static func purgeCaches(){darkCache.removeAllObjects();lightCache.removeAllObjects()}
-    private static let context=CIContext(options:[.useSoftwareRenderer:true,.cacheIntermediates:false])
-    static func cached(_ cover:NSImage?,light:Bool)->NSImage?{
-        guard let cover else{return nil}
-        return (light ? lightCache:darkCache).object(forKey:cover)
+    private static let utilityDarkCache=makeCache()
+    private static let utilityLightCache=makeCache()
+    private static func cache(light:Bool,utility:Bool)->NSCache<NSImage,NSImage>{
+        utility ? (light ? utilityLightCache:utilityDarkCache):(light ? lightCache:darkCache)
     }
-    private static func render(_ source:CGImage,light:Bool)->CGImage?{
+    static func purgeCaches(){darkCache.removeAllObjects();lightCache.removeAllObjects();utilityDarkCache.removeAllObjects();utilityLightCache.removeAllObjects()}
+    private static let context=CIContext(options:[.useSoftwareRenderer:true,.cacheIntermediates:false])
+    static func cached(_ cover:NSImage?,light:Bool,utility:Bool=false)->NSImage?{
+        guard let cover else{return nil}
+        return cache(light:light,utility:utility).object(forKey:cover)
+    }
+    private static func render(_ source:CGImage,light:Bool,utility:Bool)->CGImage?{
         let scale=128.0/Double(max(source.width,source.height))
         let width=max(1,Int((Double(source.width)*scale).rounded()))
         let height=max(1,Int((Double(source.height)*scale).rounded()))
@@ -367,26 +372,27 @@ enum OMPCoverBackdropTexture{
         guard let small=bitmap.makeImage() else{return nil}
         let input=CIImage(cgImage:small)
         let filtered=input.clampedToExtent().applyingFilter("CIGaussianBlur",
-            parameters:[kCIInputRadiusKey:Double(max(width,height))*(light ? 0.18:0.21)]).cropped(to:input.extent)
+            parameters:[kCIInputRadiusKey:Double(max(width,height))*(utility ? (light ? 0.30:0.35):(light ? 0.18:0.21))]).cropped(to:input.extent)
         return context.createCGImage(filtered,from:input.extent)
     }
     private struct PreparationKey:Hashable{
         let cover:ObjectIdentifier
         let light:Bool
+        let utility:Bool
     }
     // All visible consumers await the same bounded raster job. Opening a
     // utility window during a song change must not enqueue another CI blur.
     @MainActor private static var inFlight:[PreparationKey:Task<NSImage?,Never>]=[:]
-    @MainActor static func prepare(_ cover:NSImage,light:Bool) async ->NSImage?{
-        if let hit=cached(cover,light:light){return hit}
-        let key=PreparationKey(cover:ObjectIdentifier(cover),light:light)
+    @MainActor static func prepare(_ cover:NSImage,light:Bool,utility:Bool=false) async ->NSImage?{
+        if let hit=cached(cover,light:light,utility:utility){return hit}
+        let key=PreparationKey(cover:ObjectIdentifier(cover),light:light,utility:utility)
         if let pending=inFlight[key]{return await pending.value}
         let job=Task { @MainActor () -> NSImage? in
             guard let source=cover.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
-            let rendered=await Task.detached(priority:.utility){render(source,light:light)}.value
+            let rendered=await Task.detached(priority:.utility){render(source,light:light,utility:utility)}.value
             guard let rendered else{return nil}
             let image=NSImage(cgImage:rendered,size:NSSize(width:CGFloat(rendered.width),height:CGFloat(rendered.height)))
-            (light ? lightCache:darkCache).setObject(image,forKey:cover,cost:rendered.width*rendered.height*4)
+            cache(light:light,utility:utility).setObject(image,forKey:cover,cost:rendered.width*rendered.height*4)
             return image
         }
         inFlight[key]=job

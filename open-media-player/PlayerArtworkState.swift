@@ -102,6 +102,7 @@ struct OMPSharedNativeBackdrop:View,Equatable{
     let model:OMPCoverState
     let theme:String
     let music:Bool
+    let utility:Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("media.effectsEnabled") private var effectsEnabled=true
@@ -111,27 +112,28 @@ struct OMPSharedNativeBackdrop:View,Equatable{
     private struct Key:Hashable{
         let image:ObjectIdentifier?
         let light:Bool
+        let utility:Bool
     }
-    init(model:OMPCoverState,theme:String,music:Bool){
-        self.model=model;self.theme=theme;self.music=music
+    init(model:OMPCoverState,theme:String,music:Bool,utility:Bool=false){
+        self.model=model;self.theme=theme;self.music=music;self.utility=utility
         _cover=OMPState(initialValue:model.image)
     }
     static func ==(lhs:Self,rhs:Self)->Bool{
-        lhs.model === rhs.model && lhs.theme==rhs.theme && lhs.music==rhs.music
+        lhs.model === rhs.model && lhs.theme==rhs.theme && lhs.music==rhs.music && lhs.utility==rhs.utility
     }
     private var activeCover:NSImage?{music && !reduceTransparency ? cover:nil}
     private var light:Bool{theme=="Light Minimal"}
-    private var key:Key{Key(image:activeCover.map{ObjectIdentifier($0)},light:light)}
+    private var key:Key{Key(image:activeCover.map{ObjectIdentifier($0)},light:light,utility:utility)}
     // Retain the last raster while the next cover is being prepared.
     private var displayedTexture:NSImage?{
         guard music,!reduceTransparency else{return nil}
         if preparedKey==key{return prepared}
-        return OMPCoverBackdropTexture.cached(activeCover,light:light) ?? prepared
+        return OMPCoverBackdropTexture.cached(activeCover,light:light,utility:utility) ?? prepared
     }
     var body:some View{
         let currentKey=key
         let image=activeCover
-        OMPNativeSharedBackdrop(theme:theme,texture:displayedTexture,animate:effectsEnabled && !reduceMotion && !reduceTransparency)
+        OMPNativeSharedBackdrop(theme:theme,texture:displayedTexture,animate:effectsEnabled && !reduceMotion && !reduceTransparency,utility:utility)
             .allowsHitTesting(false).accessibilityHidden(true)
             .onReceive(model.images){next in if cover !== next{cover=next}}
             .task(id:currentKey){
@@ -142,7 +144,7 @@ struct OMPSharedNativeBackdrop:View,Equatable{
                     }
                     prepared=nil;preparedKey=currentKey;return
                 }
-                let next=await OMPCoverBackdropTexture.prepare(image,light:light)
+                let next=await OMPCoverBackdropTexture.prepare(image,light:light,utility:utility)
                 guard !Task.isCancelled else{return}
                 prepared=next;preparedKey=currentKey
             }
