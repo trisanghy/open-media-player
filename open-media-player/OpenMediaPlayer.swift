@@ -404,7 +404,7 @@ private struct OMPAdvancedPhotoMetadata:View{
     }
     var body:some View{
         VStack(alignment:.leading,spacing:12){
-            HStack{Text(I18n.text("Advanced photo metadata")).font(.title2.bold());Spacer();Button(I18n.text("Done")){dismiss()}.disabled(busy)}
+            HStack{Text(I18n.text("Advanced photo metadata")).font(.title2.bold());Spacer();Button(I18n.text("Done")){isPresented=false}.disabled(busy)}
             Text(item.url.path).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
             if OMPPhotoMetadataTool.executable()==nil{
                 VStack(alignment:.leading,spacing:12){
@@ -415,7 +415,7 @@ private struct OMPAdvancedPhotoMetadata:View{
                     if installing || installFailed{installationProgress}
                     if !installing{
                         HStack{
-                            Button(I18n.text("Not now")){dismiss()}
+                            Button(I18n.text("Not now")){isPresented=false}
                             Spacer()
                             Button(I18n.text("Download and install")){Task{await installAndOpen()}}.buttonStyle(.borderedProminent)
                         }
@@ -1812,7 +1812,7 @@ private enum OMPPopupWindowPosition{
             guard v.count==2,v[0].isFinite,v[1].isFinite else{return nil}
             return NSPoint(x:v[0],y:v[1])
         }
-        let point=OMPLaunchFlags.ci || OMPBenchmark.directory != nil ? fallback:(saved ?? fallback)
+        let point=OMPLaunchFlags.ci || OMPBenchmark.active ? fallback:(saved ?? fallback)
         let proposed=NSRect(origin:point,size:size)
         let target=NSScreen.screens.max{a,b in
             let x=a.visibleFrame.intersection(proposed),y=b.visibleFrame.intersection(proposed)
@@ -1824,7 +1824,7 @@ private enum OMPPopupWindowPosition{
                        y:min(max(point.y,work.minY),max(work.minY,work.maxY-size.height)))
     }
     static func save(_ window:NSWindow,id:String){
-        guard !OMPLaunchFlags.ci,OMPBenchmark.directory==nil,window.frame.origin.x.isFinite,window.frame.origin.y.isFinite else{return}
+        guard !OMPLaunchFlags.ci,!OMPBenchmark.active,window.frame.origin.x.isFinite,window.frame.origin.y.isFinite else{return}
         UserDefaults.standard.set([Double(window.frame.origin.x),Double(window.frame.origin.y)],forKey:key(id))
     }
 }
@@ -1840,12 +1840,139 @@ private struct OMPSettingsTitleDrag:NSViewRepresentable{
     func makeNSView(context:Context)->Surface{Surface(frame:.zero)}
     func updateNSView(_ view:Surface,context:Context){}
 }
+// Movable child dialogs keep the existing modal ownership and dismissal
+// contract. The real AppKit titlebar handles dragging without stealing clicks.
+private final class OMPMovableDialogWindow:NSPanel{}
+private struct OMPMovableDialogAnchor:NSViewRepresentable{
+    @Binding var presented:Bool
+    let id:String
+    let title:String
+    let size:NSSize
+    let onDismiss:()->Void
+    let content:()->AnyView
+    final class Coordinator{
+        weak var anchor:OMPSettingsNativeAnchorView?
+        weak var owner:NSWindow?
+        var panel:OMPMovableDialogWindow?
+        var host:NSHostingController<AnyView>?
+        var binding:Binding<Bool>?
+        var content:(()->AnyView)?
+        var onDismiss:()->Void={}
+        var id="",title=""
+        var size=NSSize.zero
+        var queued=false,active=true
+        var monitor:Any?
+        var moveObserver:AnyCancellable?
+        var closeObserver:AnyCancellable?
+        var retryObserver:AnyCancellable?
+        func schedule(){
+            guard active,!queued else{return}
+            queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.queued=false;self.reconcile()
+            }
+        }
+        func reconcile(){
+            guard active,let binding else{return}
+            guard binding.wrappedValue else{dismiss(notify:true);return}
+            guard let owner=anchor?.window,let content else{return}
+            if let panel,let host{
+                if panel.title != title{panel.title=title}
+                host.rootView=content()
+                return
+            }
+            if owner.ompModalChild != nil || NSApp.modalWindow != nil{
+                if retryObserver==nil{
+                    retryObserver=NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification,object:owner).sink{[weak self] _ in self?.schedule()}
+                }
+                return
+            }
+            retryObserver=nil
+            let host=NSHostingController(rootView:content())
+            if #available(macOS 13.0,*){host.sizingOptions=[]}
+            let work=(owner.screen ?? NSScreen.main)?.visibleFrame.size ?? size
+            let bounds=NSSize(width:min(size.width,max(1,work.width-24)),height:min(size.height,max(1,work.height-56)))
+            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled],backing:.buffered,defer:false)
+            panel.title=title;panel.isReleasedWhenClosed=false
+            panel.isMovable=true;panel.isMovableByWindowBackground=false
+            panel.hidesOnDeactivate=false;panel.isFloatingPanel=false
+            panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
+            panel.animationBehavior = .none
+            panel.contentViewController=host
+            panel.setContentSize(bounds)
+            let fallback=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
+            panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
+            self.owner=owner;self.panel=panel;self.host=host
+            let key=id
+            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak panel] _ in
+                if let panel{OMPPopupWindowPosition.save(panel,id:key)}
+            }
+            closeObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner).sink{[weak self] _ in
+                guard let self else{return}
+                self.binding?.wrappedValue=false
+                self.dismiss(notify:true)
+            }
+            monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.leftMouseUp,.rightMouseUp,.otherMouseUp,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel,.magnify,.rotate,.swipe,.keyDown,.keyUp]){[weak owner,weak panel] event in
+                guard let owner,let panel,panel.isVisible,event.window === owner else{return event}
+                if panel.ompModalChild != nil || NSApp.modalWindow != nil{return nil}
+                if [.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type){return event}
+                if event.type == .keyDown && event.keyCode==53{return event}
+                return nil
+            }
+            owner.addChildWindow(panel,ordered:.above)
+            panel.makeKeyAndOrderFront(nil)
+        }
+        func dismiss(notify:Bool){
+            retryObserver=nil
+            guard let panel else{return}
+            OMPPopupWindowPosition.save(panel,id:id)
+            if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
+            moveObserver=nil;closeObserver=nil
+            let parent=owner
+            self.panel=nil;owner=nil
+            parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            host?.rootView=AnyView(EmptyView());host=nil
+            panel.contentViewController=nil
+            if parent?.isVisible==true && NSApp.isActive{parent?.makeKey()}
+            if notify{onDismiss()}
+        }
+        func stop(){
+            active=false;dismiss(notify:false)
+            anchor?.moved=nil;anchor=nil;binding=nil;content=nil
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->OMPSettingsNativeAnchorView{
+        let view=OMPSettingsNativeAnchorView(frame:.zero)
+        let c=context.coordinator;c.anchor=view
+        view.moved={[weak c] in c?.schedule()}
+        updateNSView(view,context:context)
+        return view
+    }
+    func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
+        let c=context.coordinator;c.binding=$presented;c.id=id;c.title=title;c.size=size;c.onDismiss=onDismiss
+        let locale=context.environment.locale
+        c.content={AnyView(content().environment(\.locale,locale))}
+        c.schedule()
+    }
+    static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
+}
+private extension View{
+    func ompMovablePanel<Dialog:View>(isPresented:Binding<Bool>,id:String,title:String,width:CGFloat,height:CGFloat,onDismiss:@escaping ()->Void={},@ViewBuilder content:@escaping ()->Dialog)->some View{
+        background(alignment:.topLeading){
+            OMPMovableDialogAnchor(presented:isPresented,id:id,title:title,size:NSSize(width:width,height:height),onDismiss:onDismiss,content:{AnyView(content())})
+                .frame(width:0,height:0).accessibilityHidden(true)
+        }
+    }
+}
 private extension NSWindow{
     var ompSettingsPanel:NSWindow?{
         childWindows?.first{ $0 is OMPSettingsPanelWindow && $0.isVisible }
     }
-    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel}
-    var ompModalParent:NSWindow?{sheetParent ?? (self is OMPSettingsPanelWindow ? parent:nil)}
+    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel ?? childWindows?.first{$0 is OMPMovableDialogWindow && $0.isVisible}}
+    var ompModalParent:NSWindow?{sheetParent ?? ((self is OMPSettingsPanelWindow || self is OMPMovableDialogWindow) ? parent:nil)}
 }
 // Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
@@ -5758,11 +5885,14 @@ final class PlayerState: ObservableObject {
             }
         }
         installMemoryPressureWatchdog()
-        // CI and scripted benchmarks must not change the host's system volume.
-        if !OMPLaunchFlags.ci && OMPBenchmark.directory==nil{
-            let link=OMPSystemVolumeLink();systemVolumeLink=link
-            link.start{[weak self] actual in self?.systemVolumeChanged(actual)}
-        }
+        startSystemVolumeLinkIfAllowed()
+    }
+    // Never change the host volume during a scored audit. If the runner
+    // leaves this process open after finishing, normal controls resume.
+    fileprivate func startSystemVolumeLinkIfAllowed(){
+        guard !OMPLaunchFlags.ci,!OMPBenchmark.active,systemVolumeLink==nil else{return}
+        let link=OMPSystemVolumeLink();systemVolumeLink=link
+        link.start{[weak self] actual in self?.systemVolumeChanged(actual)}
     }
     deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
@@ -10031,7 +10161,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
         let width=min(limits.max,max(limits.min,requested))
         preferredLongEdge=preferred.isFinite && preferred>0 ? preferred:width/min(1,aspect)
         let frame=OMPPiPGeometry.frame(width:width,aspect:aspect,
-            origin:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:available)
+            origin:OMPPopupWindowPosition.restored("pip",size:NSSize(width:width,height:width/aspect),fallback:NSPoint(x:available.maxX-width-20,y:available.minY+20),screen:screen),screen:available)
         let floating=OMPBorderlessPiPPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false,screen:screen)
         floating.title=I18n.text("Picture in picture")
         floating.isOpaque=false;floating.hasShadow=true;floating.isMovableByWindowBackground=false
@@ -10113,6 +10243,7 @@ private final class OMPPiPController:NSObject,NSWindowDelegate{
     }
     private func finishClose(_ window:NSPanel,returnToMain:Bool,alreadyClosing:Bool){
         guard !closing,window === panel else{return}
+        OMPPopupWindowPosition.save(window,id:"pip")
         closing=true
         let measure=OMPBenchmark.active
         var phase=ProcessInfo.processInfo.systemUptime
@@ -19164,29 +19295,6 @@ struct PlayerView: View {
             lyricSearching=false
         }
     }
-    private var songEditorOverlay:some View{
-        GeometryReader{geometry in
-            ZStack{
-                if showEditMetadata{
-                    ZStack{
-                        Color.black.opacity(themeScheme == .light ? 0.15:0.26).contentShape(Rectangle()).onTapGesture{closeSongEditor()}
-                        songEditorDialog
-                            .frame(width:min(900,max(1,geometry.size.width-32)),
-                                   height:min(650,max(1,geometry.size.height-32)))
-                            .ompPopupSurface(theme:theme,cover:state.cover)
-                            .clipShape(RoundedRectangle(cornerRadius:16))
-                            .environment(\.colorScheme,themeScheme)
-                            .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
-                            .shadow(color:.black.opacity(0.30),radius:16,y:7)
-                    }
-                    // Only the insertion/removal fades; tab selection never animates the host layout.
-                    .transition(reduceMotion ? .identity:.opacity.animation(.easeInOut(duration:0.18)))
-                }
-            }
-            .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }
-        .allowsHitTesting(showEditMetadata)
-    }
     private var songEditorDialog:some View{
         VStack(alignment:.leading,spacing:12){
             HStack(spacing:12){
@@ -21445,26 +21553,20 @@ struct PlayerView: View {
         .ompLayoutReport()
         )
         return AnyView(decorated
-        .overlay{
-            if showSavedFilePicker{
-                ZStack{
-                    Color.black.opacity(0.48).contentShape(Rectangle()).onTapGesture{closeSavedFilePicker()}
-                    OMPPhotoMusicPicker(rows:savedFilePickerRows,initialSelection:[],accent:accent,cancel:closeSavedFilePicker,importFiles:{
-                        let id=savedFilePickerID;closeSavedFilePicker()
-                        if let id{DispatchQueue.main.async{importSavedFilesFromFinder(id)}}
-                    },play:addSavedLibraryFiles,collectionMode:true).padding(20)
-                }
-            }else if showPhotoMusicPicker{
-                ZStack{
-                    Color.black.opacity(0.48).contentShape(Rectangle()).onTapGesture{closePhotoMusicPicker()}
-                    OMPPhotoMusicPicker(rows:photoMusicPickerRows,initialSelection:photoMusicPickerSelection,accent:accent,cancel:closePhotoMusicPicker,importFiles:{
-                        closePhotoMusicPicker()
-                        DispatchQueue.main.async{state.choosePhotoMusic()}
-                    },play:{rows in
-                        state.setPhotoMusicQueue(rows);closePhotoMusicPicker()
-                    }).padding(20)
-                }
-            }
+        .ompMovablePanel(isPresented:$showSavedFilePicker,id:"saved-files",title:I18n.text("Choose files…"),width:660,height:500,onDismiss:closeSavedFilePicker){
+            OMPPhotoMusicPicker(rows:savedFilePickerRows,initialSelection:[],accent:accent,cancel:closeSavedFilePicker,importFiles:{
+                let id=savedFilePickerID;closeSavedFilePicker()
+                if let id{DispatchQueue.main.async{importSavedFilesFromFinder(id)}}
+            },play:addSavedLibraryFiles,collectionMode:true)
+                .ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSavedFilePicker)
+        }
+        .ompMovablePanel(isPresented:$showPhotoMusicPicker,id:"photo-music",title:I18n.text("Choose background music…"),width:660,height:500,onDismiss:closePhotoMusicPicker){
+            OMPPhotoMusicPicker(rows:photoMusicPickerRows,initialSelection:photoMusicPickerSelection,accent:accent,cancel:closePhotoMusicPicker,importFiles:{
+                closePhotoMusicPicker()
+                DispatchQueue.main.async{state.choosePhotoMusic()}
+            },play:{rows in
+                state.setPhotoMusicQueue(rows);closePhotoMusicPicker()
+            }).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showPhotoMusicPicker)
         }
         .background{
             if OMPLaunchFlags.layoutReport != nil{
@@ -21474,6 +21576,9 @@ struct PlayerView: View {
         .background(OMPPhotoWindowReader{window in
             if playerHostWindow !== window{
                 playerHostWindow=window;OMPMainWindowReopen.shared.attach(window);nativeWindowFullscreen=window.styleMask.contains(.fullScreen)
+                if !OMPLaunchFlags.ci,!OMPBenchmark.active,!nativeWindowFullscreen{
+                    window.setFrameOrigin(OMPPopupWindowPosition.restored("main",size:window.frame.size,fallback:window.frame.origin,screen:window.screen))
+                }
                 refreshExternalDisplays()
                 configureBlendedTitleBar(window)
                 applyAlwaysOnTop(window);updateSpectrumRefreshRate()
@@ -21535,7 +21640,10 @@ struct PlayerView: View {
         case NSWindow.didResizeNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
         case NSWindow.didMoveNotification:
-            if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                if !contentFullscreen,window.isMovable,!window.styleMask.contains(.fullScreen){OMPPopupWindowPosition.save(window,id:"main")}
+                refreshNotchGeometry()
+            }
         case NSApplication.didChangeScreenParametersNotification:
             refreshNotchInset();refreshExternalDisplays()
         case NSApplication.didBecomeActiveNotification:
@@ -21891,20 +21999,20 @@ struct PlayerView: View {
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
-        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showAirPlayGuide)}
+        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showAirPlayGuide)}
         .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($defaultPrompt) }
+        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($defaultPrompt) }
         .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
             Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showLyricTypography)}
-        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSlideshow)}
-        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showListEditor)}
+        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showLyricTypography)}
+        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSlideshow)}
+        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showListEditor)}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
             Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
         }message:{Text(strings.text("Original files will not be deleted."))}
-        .sheet(isPresented:$showEditMedia){
+        .ompMovablePanel(isPresented:$showEditMedia,id:"media-editor",title:I18n.text("Edit media information"),width:440,height:230){
             VStack(alignment:.leading,spacing:12){
                 Text(strings.text("Edit media information")).font(.headline)
                 TextField(strings.text("Name"),text:$mediaDisplayTitle).textFieldStyle(.roundedBorder)
@@ -21923,7 +22031,7 @@ struct PlayerView: View {
                 }
             }.padding(22).frame(width:440)
             .ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showEditMedia)
-            .sheet(isPresented:$showAdvancedPhotoMetadata){
+            .ompMovablePanel(isPresented:$showAdvancedPhotoMetadata,id:"photo-metadata",title:I18n.text("Advanced photo metadata"),width:720,height:680){
                 if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme,cover:state.cover)}
             }
         })
@@ -21940,8 +22048,9 @@ struct PlayerView: View {
                     }
                 }
             }
-            .allowsHitTesting(!showEditMetadata)
-            .overlay{songEditorOverlay})
+            .ompMovablePanel(isPresented:$showEditMetadata,id:"song-editor",title:I18n.text("Edit song information"),width:900,height:650,onDismiss:closeSongEditor){
+                songEditorDialog.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showEditMetadata)
+            })
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
     @MainActor private func benchmarkUI() async -> [String:Any]{
@@ -22824,6 +22933,7 @@ struct PlayerView: View {
     }
     @MainActor private func runLocalBenchmark() async{
         guard OMPBenchmark.active,let directory=OMPBenchmark.directory else{return}
+        defer{state.startSystemVolumeLinkIfAllowed()}
         OMPSpectrumBenchmarkCounters.start()
         let musicPrefs=OMPMusicPresentationPreferences.shared
         var spectrumRestoreTask:Task<Void,Never>?
@@ -23197,12 +23307,12 @@ struct PlayerView: View {
     private var secondaryPresentationAnchor:AnyView {
         AnyView(Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
-        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showFolders)}
-        .sheet(isPresented:$showSubtitles) {
+        .ompMovablePanel(isPresented:$showFolders,id:"folders",title:I18n.text("Manage folders"),width:620,height:470){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showFolders)}
+        .ompMovablePanel(isPresented:$showSubtitles,id:"subtitles",title:I18n.text("Subtitles"),width:680,height:540) {
             subtitleSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSubtitles)
         }
-        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showStreamSources)}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showURL) })
+        .ompMovablePanel(isPresented:$showStreamSources,id:"stream-sources",title:I18n.text("Manage IPTV sources"),width:620,height:470){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showStreamSources)}
+        .ompMovablePanel(isPresented:$showURL,id:"network-stream",title:I18n.text("Open network stream"),width:440,height:150) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showURL) })
     }
     var body: some View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
