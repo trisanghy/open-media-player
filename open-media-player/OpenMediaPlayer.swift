@@ -577,7 +577,33 @@ private struct OMPAdvancedPhotoMetadata:View{
         }
         return nil
     }
-    static func find(title:String,artist:String,filename:String,duration:Double=0) async -> NSImage?{
+    // Missing artist tags are common in downloaded/local files. Accept only a
+    // catalog recording whose full title + performer exactly matches the local
+    // combined name, never an arbitrary same-title result.
+    static func resolveFilenameIdentity(title:String,filename:String,duration:Double) async -> [String]?{
+        guard !OMPLaunchFlags.ci,!Task.isCancelled else{return nil}
+        let terms=Array(Set([EnrichmentTools.songTitle(title),EnrichmentTools.songTitle(filename)].filter{!$0.isEmpty})).sorted()
+        let names=Set(terms.map{EnrichmentTools.songKey($0)})
+        guard !names.isEmpty else{return nil}
+        for term in terms{
+            for country in ["VN","US"]{
+                guard !Task.isCancelled,let url=EnrichmentTools.url("https://itunes.apple.com/search",[("term",term),("country",country),("entity","song"),("limit","25")]),
+                      let data=try? await EnrichmentTools.json(url,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
+                var matches:[String:[String]]=[:]
+                for row in rows{
+                    guard let name=row["trackName"] as? String,let artist=row["artistName"] as? String else{continue}
+                    let t=EnrichmentTools.songKey(EnrichmentTools.songTitle(name)),a=EnrichmentTools.artistKey(artist)
+                    guard !t.isEmpty,!a.isEmpty,names.contains(t+" "+a) || names.contains(a+" "+t) else{continue}
+                    let seconds=((row["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0)/1000
+                    guard !duration.isFinite || duration<=0 || seconds<=0 || abs(duration-seconds)<=25 else{continue}
+                    matches[t+"|"+a]=[name,artist]
+                }
+                if matches.count==1{return matches.values.first}
+            }
+        }
+        return nil
+    }
+    static func find(title:String,artist:String,filename:String,duration:Double=0,force:Bool=false) async -> NSImage?{
         let clean=EnrichmentTools.songTitle(title.isEmpty ? filename:title)
         let artistKey=EnrichmentTools.artistKey(artist)
         let titleKey=EnrichmentTools.songKey(clean)
@@ -585,7 +611,7 @@ private struct OMPAdvancedPhotoMetadata:View{
         guard !titleKey.isEmpty,!artistKey.isEmpty,!OMPLaunchFlags.ci else{return nil}
         let key="strict-v2|"+titleKey+"|"+artistKey
         if let image=cache.object(forKey:key as NSString){return image}
-        if let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
+        if !force,let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
         guard pending<10 else{return nil}
         pending+=1;defer{pending-=1}
         let start=max(Date(),nextRequest);nextRequest=start.addingTimeInterval(1.1)
@@ -4240,6 +4266,12 @@ final class PlayerState: ObservableObject {
     private var streamOpeningDeadline:Date?
     private var streamStartupTimedOut=false
     private var streamStartupRetries=0
+    private var streamFaultSince:TimeInterval?
+    private var streamHealthySince:TimeInterval?
+    private var streamRuntimeRetries=0
+    private var streamClockPosition:Double?
+    private var streamClockProgressAt:TimeInterval?
+    private var streamClockHasAdvanced=false
     private var pendingVideo = false
     private var videoPendingSince:Date?
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
@@ -5268,13 +5300,56 @@ final class PlayerState: ObservableObject {
                 streamOpeningDeadline=nil
                 if streamStartupRetries<1,videoSurfaceVisible{
                     debugEvent("IPTV startup timeout; retry with fresh session")
-                    loadNow(item,restartFromBeginning:true)
-                    streamStartupRetries=1
+                    let retries=streamRuntimeRetries
+                    loadNow(item,restartFromBeginning:true,streamSoftwareRecovery:true)
+                    streamStartupRetries=1;streamRuntimeRetries=retries
                     return
                 }
                 streamStartupTimedOut=true;playing=false
                 debugEvent("IPTV startup timeout; manual retry available")
             }
+        }
+        // Recover established local IPTV only. A stream clock is evidence of
+        // a stall only after it has actually advanced in this session.
+        if let item=current,item.kind == .streams,!casting,!userPausedPlayback,
+           !pendingVideo,!startupPausePending,!streamStartupTimedOut,streamOpeningDeadline==nil,
+           videoRecoveryAllowed,videoSurfaceVisible,!backgroundVideoAudioOnly,
+           !videoHostAway,tvPresentationWindow==nil,seekTarget==nil,pendingResume==nil{
+            let now=ProcessInfo.processInfo.systemUptime
+            if actual.isFinite,actual>0{
+                if let last=streamClockPosition,abs(actual-last)>0.05{
+                    if actual>last{streamClockHasAdvanced=true}
+                    streamClockProgressAt=now
+                }else if streamClockProgressAt==nil{streamClockProgressAt=now}
+                streamClockPosition=actual
+            }else{
+                streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
+            }
+            let clockStalled=streamClockHasAdvanced && (streamClockProgressAt.map{now-$0>=8} ?? false)
+            let healthy=state == .playing && running && videoOutputReady && !clockStalled
+            if healthy{
+                streamFaultSince=nil
+                if streamHealthySince==nil{streamHealthySince=now}
+                if let since=streamHealthySince,now-since>=15{streamRuntimeRetries=0}
+            }else{
+                streamHealthySince=nil
+                if streamFaultSince==nil{streamFaultSince=now}
+                if let since=streamFaultSince,now-since>=6{
+                    streamFaultSince=nil
+                    if streamRuntimeRetries<1{
+                        debugEvent("IPTV runtime stall; reconnect with fresh session")
+                        loadNow(item,restartFromBeginning:true,streamSoftwareRecovery:true)
+                        streamRuntimeRetries=1;streamStartupRetries=1
+                        return
+                    }
+                    // Let VLC recover naturally if it can; do not restart
+                    // repeatedly. A terminal state is still manually retryable.
+                    streamFaultSince=now
+                }
+            }
+        }else{
+            streamFaultSince=nil;streamHealthySince=nil
+            streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
         }
         if current?.kind == .video,localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
         if OMPLaunchFlags.smokeReport != nil, !smokeRecorded {
@@ -5805,7 +5880,7 @@ final class PlayerState: ObservableObject {
                 var hasArtwork=await Self.probeLibraryArtwork(item.id)
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
                 if self.hasPriorityMusicWork(item.id){continue}
-                if hasArtwork && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {
+                if hasArtwork && self.savedSong(item.id) != nil && (self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {
                     // Completed items share the same bounded recheck interval
                     // as other attempts; unhide must not decode them all again.
                     self.metadataAttempts[item.id]=Date()
@@ -5834,6 +5909,12 @@ final class PlayerState: ObservableObject {
                 let duration=(try? await asset.load(.duration))?.seconds ?? 0
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
                 if self.hasPriorityMusicWork(item.id){continue}
+                if artist.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[item.id]==nil,
+                   let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
+                   !Task.isCancelled,self.onlineMetadata,!self.hasPriorityMusicWork(item.id){
+                    title=pair[0];artist=pair[1];self.rememberSong(item,pair)
+                }
+                guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata,!self.hasPriorityMusicWork(item.id) else{continue}
                 if !hasArtwork {
                     if let embedded{self.rememberArtwork(embedded,item)}
                     else if let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first,let image=NSImage(contentsOf:side){self.rememberArtwork(image,item)}
@@ -5852,14 +5933,14 @@ final class PlayerState: ObservableObject {
                         title=pair[0];artist=pair[1];if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberSong(item,pair)}
                     }
                 }
-                if self.embedMusicMetadata,self.selectedLyrics[item.id]==nil,self.automaticLyrics[item.id]==nil,
+                if self.selectedLyrics[item.id]==nil,self.automaticLyrics[item.id]==nil,
                    !Task.isCancelled,self.onlineMetadata{
                     let lyricRow:[String:Any]?
                     if title==lookupTitle,artist==lookupArtist,let previousLyricRow{lyricRow=previousLyricRow}
                     else{lyricRow=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration)}
                     if let row=lyricRow,
                        EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row) != nil,
-                       let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata,self.embedMusicMetadata{
+                       let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata{
                         let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
                         let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
                         if result.hasTiming && EnrichmentTools.durationCompatible(duration,result.duration,title:ts,artist:ars){
@@ -6105,11 +6186,13 @@ final class PlayerState: ObservableObject {
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
-    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false,coldDocumentAfterPausedRestore:Bool=false){
+    private func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false,coldDocumentAfterPausedRestore:Bool=false,streamSoftwareRecovery:Bool=false){
         defer{restoreRegularPollingAfterAction()}
         var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
         streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0
+        streamFaultSince=nil;streamHealthySince=nil;streamRuntimeRetries=0
+        streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
         cancelKeyboardPhotos()
         musicSwipePresentationID=visualSwipe && item.kind == .music ? item.id:nil
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
@@ -6226,7 +6309,7 @@ final class PlayerState: ObservableObject {
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
-        softwareDecode = OMPLaunchFlags.smokeReport != nil
+        softwareDecode = OMPLaunchFlags.smokeReport != nil || (streamSoftwareRecovery && item.kind == .streams && !casting)
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         // Isolate first-open decoder initialization from the native drawable.
@@ -6261,7 +6344,7 @@ final class PlayerState: ObservableObject {
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
-                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode)
+                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode || (item.kind == .streams && !casting))
         if startupSoftwareDecoder{
             recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
             NSLog("OMP first local video: software decoder selected")
@@ -6346,7 +6429,7 @@ final class PlayerState: ObservableObject {
                 let useCAOpenGLLayer=Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-vout-caopengllayer")
                 media.addOption(useCAOpenGLLayer ? ":vout=caopengllayer":":vout=macosx")
             }
-            if softwareDecode { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
+            if softwareDecode || (item.kind == .streams && !casting) { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
         }
         return media
     }
@@ -6414,9 +6497,9 @@ final class PlayerState: ObservableObject {
         if !useFrameOutput && !casting{player.drawable=nativeDrawable}
         beginPlayback()
     }
-    @MainActor private func refreshPlayingArtwork(_ item:MediaEntry,title:String,artist:String,duration:Double) async {
-        guard OMPSongArt.load(item.id)==nil,current?.id==item.id,onlineMetadata,!Task.isCancelled else{return}
-        if let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),
+    @MainActor private func refreshPlayingArtwork(_ item:MediaEntry,title:String,artist:String,duration:Double,force:Bool=false) async {
+        guard !OMPSongArt.hasManual(item.id),(force || OMPSongArt.load(item.id)==nil),current?.id==item.id,onlineMetadata,!Task.isCancelled else{return}
+        if let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration,force:force),
            current?.id==item.id,onlineMetadata,!Task.isCancelled{rememberArtwork(image,item)}
     }
     @MainActor private func refreshPlayingPortrait(_ item:MediaEntry,artist:String) async {
@@ -6533,10 +6616,16 @@ final class PlayerState: ObservableObject {
             }
             guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
             let duration=(try? await asset.load(.duration))?.seconds ?? 0
+            if performer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[id]==nil,
+               let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
+               self.current?.id==id,self.onlineMetadata,!Task.isCancelled{
+                title=pair[0];performer=pair[1];self.rememberSong(item,pair)
+            }
+            guard self.current?.id==id,self.onlineMetadata,!Task.isCancelled else{return}
             let originalTitle=title,originalArtist=performer
-            async let artwork:Void=self.refreshPlayingArtwork(item,title:originalTitle,artist:originalArtist,duration:duration)
+            async let artwork:Void=self.refreshPlayingArtwork(item,title:originalTitle,artist:originalArtist,duration:duration,force:manual)
             async let portrait:Void=self.refreshPlayingPortrait(item,artist:originalArtist)
-            if self.lyrics.isEmpty,self.plainLyrics.isEmpty {
+            if self.selectedLyrics[id]==nil,(manual || (self.lyrics.isEmpty && self.plainLyrics.isEmpty)) {
                 let filename=self.metadataOverrides[id] != nil ? title:item.url.deletingPathExtension().lastPathComponent
                 if let row=await EnrichmentTools.findLyrics(title:title,filename:filename,artist:performer,album:album,duration:duration),
                    self.current?.id==id,!Task.isCancelled,self.selectedLyrics[id]==nil {
@@ -6549,8 +6638,8 @@ final class PlayerState: ObservableObject {
                     let titleMatch=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(originalTitle,filename,originalArtist),row["trackName"] as? String ?? "")
                     let artistMatch=EnrichmentTools.artistSimilarity(originalArtist,row["artistName"] as? String ?? "")
                     let useTiming = !synced.isEmpty && EnrichmentTools.durationCompatible(duration,actual,title:titleMatch,artist:artistMatch)
-                    if useTiming{self.lyrics=synced}
-                    else if self.plainLyrics.isEmpty{self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")}
+                    self.lyrics=useTiming ? synced:[]
+                    if !useTiming,self.plainLyrics.isEmpty{self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")}
                     self.debugEvent("lyrics-match auto title="+String(format:"%.2f",titleMatch)+" artist="+String(format:"%.2f",artistMatch)+" duration-diff="+String(format:"%.1f",abs(duration-actual))+" timed="+String(useTiming))
                     if let result=OMPManualLyric(row:row),self.selectedLyrics[id]==nil{
                         self.storeAutomaticLyrics(result,item:item,timed:useTiming)
@@ -18266,7 +18355,7 @@ struct PlayerView: View {
                     Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent)
                     Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(OMPSidebarActionStyle())
                     Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy prompt + music + lyrics"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(OMPSidebarActionStyle())
-                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))}
+                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item,manual:true)}}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))}
                 }.frame(maxWidth:.infinity)
                 Spacer(minLength:0)
         }
@@ -19379,7 +19468,7 @@ struct PlayerView: View {
             settingsToggle("Save music tags into files","When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio.",value:$state.embedMusicMetadata)
             Text(I18n.text("Only the media title, artist, release year or duration is sent to the selected provider. Local scanning never uploads media. Online lookup is opt-in.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Divider()
-            settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
+            settingsAction{Button(I18n.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item,manual:true)}}}
             DisclosureGroup(I18n.text("Advanced providers")){
                 settingsControl("TMDB API read access token"){SecureField("",text:$state.tmdbKey).accessibilityLabel(I18n.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
                 Text(I18n.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
@@ -20139,7 +20228,7 @@ struct PlayerView: View {
         )
         let mediaEvents = AnyView(searchEvents
         .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.invalidateViews()}}
-        .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
+        .onChange(of:state.onlineMetadata){enabled in if enabled{if let item=state.current,item.kind == .music,item.url.isFileURL{state.enrich(item)};state.scheduleLibraryMetadata()}}
         .onChange(of:showCastPicker){shown in
             if !shown{state.suspendUnusedCastDiscovery()}
         }
