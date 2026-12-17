@@ -846,6 +846,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
         // and settings model are still created on every presentation.
         private var parkedPanel:OMPSettingsPanelWindow?
         private static let reusePanelShell=ProcessInfo.processInfo.environment["OMP_SETTINGS_REUSE_PANEL"] != "0"
+        private static let mountAfterSizingEnabled=ProcessInfo.processInfo.environment["OMP_SETTINGS_MOUNT_AFTER_SIZING"] != "0"
         var root:OMPIndependentSettingsContent?
         var ownerClose:AnyCancellable?
         var queued=false,active=true
@@ -889,6 +890,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             var step=phase
             let size=NSSize(width:760,height:500)
             let panel:OMPSettingsPanelWindow
+            let mountAfterSizing=parkedPanel != nil && Self.mountAfterSizingEnabled
             if let parked=parkedPanel{
                 parkedPanel=nil
                 panel=parked
@@ -919,7 +921,11 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             applyTheme(panel)
             OMPSettingsNativePhases.mark("independentPanelChrome",step)
             step=OMPSettingsNativePhases.clock()
-            let root=OMPIndependentSettingsContent(content(binding(model)))
+            // On reopen, attachment can change the parked panel geometry. Do
+            // not lay out the live settings graph at both sizes. Mount the
+            // real content synchronously after sizing, before foreground order.
+            let settings=content(binding(model))
+            let root=OMPIndependentSettingsContent(mountAfterSizing ? AnyView(EmptyView()):settings)
             OMPSettingsNativePhases.mark("independentContentBuild",step)
             step=OMPSettingsNativePhases.clock()
             let host=OMPIndependentSettingsHosting(rootView:OMPIndependentSettingsRoot(model:root))
@@ -942,6 +948,11 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
                 panel.setContentSize(size)
             }
             OMPSettingsNativePhases.mark("independentContentSizing",step)
+            if mountAfterSizing{
+                step=OMPSettingsNativePhases.clock()
+                root.refresh(settings)
+                OMPSettingsNativePhases.mark("independentMountAfterSizing",step)
+            }
             step=OMPSettingsNativePhases.clock()
             let origin=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored("settings",size:panel.frame.size,fallback:origin,screen:owner.screen))
