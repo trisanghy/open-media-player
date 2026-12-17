@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.32. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.33. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.32.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.33.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 python3 - "$base" "$out" <<'PY'
@@ -79,7 +79,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.32')
+    return w.replace('4.57','5.33')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -307,7 +307,7 @@ def patch463(w):
         i=w.index(a);j=w.index(b,i);w=w[:i]+new+'\n\n'+w[j:]
     region('def manual_candidate():','def explicit_omp_chat(url):','''def manual_home(url):
     u=urlsplit(url)
-    return project_home(url) or (u.scheme=='https' and u.netloc=='chatgpt.com' and u.path in ('','/'))
+    return u.scheme=='https' and u.netloc=='chatgpt.com' and (u.path in ('','/') or bool(re.fullmatch(r'/g/[A-Za-z0-9_-]+(?:/project)?',u.path.rstrip('/'))))
 
 def manual_candidate():
     j=load(ROOT/MANUAL_JOURNAL,{})
@@ -331,7 +331,8 @@ end tell"""
 def active_chat_tab(snap):
     try:rows=parse_snapshot(apple(ACTIVE_463,timeout=4))
     except (RuntimeError,sp.TimeoutExpired,ValueError,OSError,AttributeError):return None
-    if len(rows)!=1 or rows[0] not in snap:return None
+    # The active tab tuple is a fresh atomic Chrome read; a prior tab-list snapshot can already be stale.
+    if len(rows)!=1:return None
     t=rows[0]
     return t if manual_home(t[2]) or manual_route_key(t[2]) else None
 
@@ -648,13 +649,13 @@ def patch467(w):
         if w.count(a)!=1:raise SystemExit('4.67 anchor: '+a[:120])
         w=w.replace(a,b,1)
     a=w.index('def manual_target():');b=w.index('def defer_manual_pending(rec):',a)
-    w=w[:a]+'''def manual_target():
+    w=w[:a]+'''def manual_target(visible_only=False):
     # Read the current Chrome selection first, not the historical send receipt.
     # A route change on the same tab is a normal navigation, not a failure.
     if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return None
+    active=active_chat_tab(None)
+    if active or visible_only:return active
     snap=snapshot_retry()
-    active=active_chat_tab(snap)
-    if active:return active
     pin=load(ROOT/MANUAL_JOURNAL,{})
     t=exact_tab(snap,*pin_ids(pin))
     if t and (manual_home(t[2]) or manual_route_key(t[2])):return t
@@ -735,7 +736,7 @@ edit('web.py',patch467)
 def mirror467(w):
     a=w.index('    if manual:\n',w.index('def pinned('))
     b=w.index('        return web.discover_omp_tab()',a)+len('        return web.discover_omp_tab()')
-    w=w[:a]+'    if manual:return web.manual_target()'+w[b:]
+    w=w[:a]+'    if manual:return web.manual_target(visible_only=True)'+w[b:]
     w=once(w,"        data['confirmed_turns']=max(n if type(n)==int else 0,web.manual_count(t) if manual and not resend else 0)","        data['confirmed_turns']=web.manual_display_count(t) if manual and not resend else (n if type(n)==int else 0)")
     w=once(w,"    print('ALLSELF_MIRROR_436_SELFTEST_OK')",'''    other=('1','2',web.PREFIX+'/c/another')
     # Switch route while a read is in flight: discard old snapshot, then read new.
@@ -1554,16 +1555,15 @@ def mirror479(w):
 edit('mirror.py',mirror479)
 
 def swift479(w):
-    # Retire the old transcript as soon as the new route is known.
-    # Never clear the draft or modify delivery journals.
+    # Keep the last verified transcript while Chrome switches routes.
+    # A verified chat/composer snapshot replaces it atomically.
     w=once(w,'            // Keep the last valid transcript until chat/composer confirms the new route.','''            let observedRoute=data["route"] as? String ?? ""
-            if !observedRoute.isEmpty && observedRoute != self.chatRoute && state != "chat" {
-                self.setChat("",route:observedRoute)
-                self.showTurns(0)
+            if !observedRoute.isEmpty && observedRoute != self.chatRoute && state != "chat" && state != "composer" {
+                // The new DOM is not ready yet. Do not clear the rendered transcript.
                 self.manualBusy=false
                 self.refreshControls()
             }''')
-    w=once(w,'Đang đọc tin nhắn từ Chrome · giữ nội dung gần nhất','Đang đồng bộ hội thoại từ Chrome')
+    w=once(w,'Đang đọc tin nhắn từ Chrome · giữ nội dung gần nhất','Đang chuyển hội thoại Chrome · giữ nội dung gần nhất')
     return w
 edit('main.swift',swift479)
 
@@ -5854,7 +5854,7 @@ def telegram_supervisor549(w):
     return w
 edit('telegram_bot.py',telegram_supervisor549)
 
-# 5.32: remove ASO's private local AI diagnostic and its packaged runtime client.
+# 5.33: remove ASO's private local AI diagnostic and its packaged runtime client.
 # Preserve ChatGPT report transport, OMP, Telegram, and the immutable legacy base.
 def remove_local_ai550(w):
     w=once(w,'am.addItem(withTitle:"AI Local · Chẩn đoán",action:#selector(localAI),keyEquivalent:"").target=self;','')
@@ -5875,13 +5875,46 @@ if s.count(ai_resource)!=2:raise SystemExit('Danh sách đóng gói AI Local kh�
 s=s.replace(ai_resource,'')
 if 'local_ai.py' in s:raise SystemExit('Bộ cài vẫn tham chiếu AI Local.')
 
+
+# 5.33: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
+def follow_visible551(w):
+    old="""    project_id=urlsplit(PREFIX).path.split('/')[-1].removesuffix('-omp')
+    match=re.fullmatch(r'/g/'+re.escape(project_id)+r'(?:-[A-Za-z0-9_-]+)?/c/([A-Za-z0-9_-]+)',u.path.rstrip('/'))"""
+    new="""    # A conversation ID is valid in any ChatGPT project/GPT, not just OMP.
+    # Explicit OMP ownership remains a separate predicate for destructive actions.
+    match=re.fullmatch(r'/g/[A-Za-z0-9_-]+/c/([A-Za-z0-9_-]+)',u.path.rstrip('/'))"""
+    w=once(w,old,new)
+    w=once(w,"    targets=visibility_targets(snapshot,pins)\n    if not targets:\n        active=active_chat_tab(snapshot)\n        if active:targets=[active]","    # Passive hide is restricted to app-owned windows, never an adopted user tab.\n    targets=visibility_targets(snapshot,[p for p in pins if isinstance(p,dict) and not p.get('external_tab')])")
+    w=once(w,"            try:idle_single_manual()\n            except (RuntimeError,ValueError,OSError,sp.TimeoutExpired) as e:log('SINGLE_TAB guard: '+str(e)[:150])\n","            # Never prune user tabs during passive mirror polling.\n")
+    w=once(w,"    print('ALLSELF_ROUTE_467_SELFTEST_OK')",'''    # Fresh active selection must win over the old tab-list and saved journal.
+    routes=[
+        'https://chatgpt.com/c/regular-chat',
+        'https://chatgpt.com/g/g-p-other-project/c/old-chat',
+        'https://chatgpt.com/g/g-custom-gpt/c/new-chat',
+        'https://chatgpt.com/g/g-p-other-project/project',
+        'https://chatgpt.com/',
+    ]
+    for route in routes:
+        current=('9','8',route)
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'apple',return_value='\\t'.join(current)),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list')):
+            assert manual_target(visible_only=True)==current
+    assert manual_route_key(routes[1])=='old-chat'
+    assert not explicit_omp_chat(routes[1])
+    for route in ('https://example.com/c/regular-chat','https://chatgpt.com.evil.test/c/regular-chat','https://chatgpt.com/settings'):
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'apple',return_value='\\t'.join(('9','8',route))),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list')):
+            assert manual_target(visible_only=True) is None
+    print('ALLSELF_VISIBLE_551_SELFTEST_OK')
+    print('ALLSELF_ROUTE_467_SELFTEST_OK')''')
+    return w
+edit('web.py',follow_visible551)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.32').replace('allself-457.','allself-532.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_532_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_532_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'532'")
-fd,tmp=tempfile.mkstemp(prefix='.allself532-',dir=out.parent)
+s=s.replace('4.57','5.33').replace('allself-457.','allself-533.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_533_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_533_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'533'")
+fd,tmp=tempfile.mkstemp(prefix='.allself533-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
