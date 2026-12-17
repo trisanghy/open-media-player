@@ -164,6 +164,7 @@ extension View{
         }
         // Native popover ordering belongs to AppKit; do not mutate its window level on view updates.
         .disclosureGroupStyle(OMPFullRowDisclosureStyle())
+        .buttonStyle(OMPSidebarActionStyle(accent:(palette ?? OMPMusicPalette(theme:theme)).accent))
         .accentColor((palette ?? OMPMusicPalette(theme:theme)).accent)
         .tint((palette ?? OMPMusicPalette(theme:theme)).accent)
         .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
@@ -298,5 +299,29 @@ struct OMPLibraryPressFadeStyle:ButtonStyle{
         configuration.label
             .opacity(configuration.isPressed && !reduceMotion ? 0.66:1)
             .animation(reduceMotion ? nil:.easeOut(duration:configuration.isPressed ? 0.07:0.16),value:configuration.isPressed)
+    }
+}
+
+struct OMPSidebarActionStyle:ButtonStyle{
+    var prominent=false
+    var accent:Color = .accentColor
+    func makeBody(configuration:Configuration)->some View{
+        Surface(configuration:configuration,prominent:prominent,accent:accent)
+    }
+    private struct Surface:View{
+        let configuration:ButtonStyle.Configuration
+        let prominent:Bool
+        let accent:Color
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovered=false
+        var body:some View{
+            configuration.label
+                .padding(.horizontal,8).frame(minHeight:30)
+                .background(accent.opacity(prominent ? (hovered ? 0.24:0.19):(hovered ? 0.19:0.09)),in:RoundedRectangle(cornerRadius:8))
+                .foregroundStyle(configuration.role == .destructive ? Color.red:Color.primary)
+                .opacity(enabled ? (configuration.isPressed ? 0.66:1):0.45)
+                .contentShape(RoundedRectangle(cornerRadius:8))
+                .onHover{hovered=$0}
+        }
     }
 }

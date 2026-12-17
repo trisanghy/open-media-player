@@ -37,21 +37,21 @@ extension PlayerView{
                                 Text(state.castName).font(.title3.weight(.medium))
                                 if state.castConnecting{ProgressView().controlSize(.small)}
                                 Text(I18n.text(state.castStatus)).font(.caption).foregroundStyle(.secondary)
-                                Button(I18n.text("Disconnect Cast")){state.disconnectCast()}.buttonStyle(.bordered).tint(accent)
+                                Button(I18n.text("Disconnect Cast")){state.disconnectCast()}.buttonStyle(OMPSidebarActionStyle()).tint(accent)
                             }.foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity).background(Color.black)
                         }else if state.videoStartupFailed{
-                            Button(I18n.text("Play")){state.toggle()}.buttonStyle(.borderedProminent).tint(accent)
+                            Button(I18n.text("Play")){state.toggle()}.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent)
                         }else if state.videoHostOnTV{
                             VStack(spacing:12){
                                 Image(systemName:"tv").font(.largeTitle)
                                 Text(I18n.text("Playing on TV"))
-                                Button(I18n.text("Return to Mac")){tvOutput.closeDisplay()}.buttonStyle(.borderedProminent)
+                                Button(I18n.text("Return to Mac")){tvOutput.closeDisplay()}.buttonStyle(OMPSidebarActionStyle(prominent:true))
                             }.foregroundStyle(.white)
                         }else if pipActive{
                             VStack(spacing:12){
                                 Image(systemName:"pip").font(.largeTitle)
                                 Text(I18n.text("Playing in picture in picture"))
-                                Button(I18n.text("Return to player")){pipController.close(returnToMain:true)}.buttonStyle(.borderedProminent)
+                                Button(I18n.text("Return to player")){pipController.close(returnToMain:true)}.buttonStyle(OMPSidebarActionStyle(prominent:true))
                             }.foregroundStyle(.white)
                         }
                     }
@@ -149,7 +149,7 @@ extension PlayerView{
                 Button{
                     iptvFolder=iptvBrowsePath;sourceID="";channelGroup="";clearMediaSelection();showIPTVFolders=false
                 }label:{Label(I18n.text("Select this folder"),systemImage:"checkmark.circle")}
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OMPSidebarActionStyle(prominent:true))
             }
             Divider()
             OMPScrollView{

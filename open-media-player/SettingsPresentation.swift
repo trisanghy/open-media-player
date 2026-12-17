@@ -396,7 +396,7 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
 }
 extension View{
     func ompDismissibleSheet(_ presented:Binding<Bool>,shortcutRecording:Bool=false,blocked:Bool=false)->some View{
-        background(OMPSheetDismissMonitor(isPresented:presented,shortcutRecording:shortcutRecording,dismissalBlocked:blocked).frame(width:0,height:0))
+        buttonStyle(OMPSidebarActionStyle()).background(OMPSheetDismissMonitor(isPresented:presented,shortcutRecording:shortcutRecording,dismissalBlocked:blocked).frame(width:0,height:0))
     }
 }
 

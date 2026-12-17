@@ -487,7 +487,7 @@ extension PlayerView{
                 default:savedListID=state.createSavedPlaylist(value);sourceID=""
                 }
                 showListEditor=false
-            }.buttonStyle(.borderedProminent).disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+            }.buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
         }.padding(22).frame(width:440)
     }
     var homePanel:some View {

@@ -149,7 +149,7 @@ struct OMPPhotoMusicPicker:View{
                     else{play(LibraryTools.selectedBackgroundMusic(rows.map(\.entry),ids:selected))}
                 }label:{
                     Label(I18n.text(collectionMode ? "Add selected files":"Play background music"),systemImage:collectionMode ? "plus":"play.fill")
-                }.buttonStyle(.borderedProminent).tint(accent).disabled(selected.isEmpty)
+                }.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent).disabled(selected.isEmpty)
             }
         }.padding(18)
         .frame(maxWidth:660,maxHeight:500)
@@ -194,7 +194,7 @@ struct OMPSlideshowColorWheel:View{
                 Circle().fill(selected).overlay(Circle().strokeBorder(Color.secondary.opacity(0.55),lineWidth:1)).frame(width:19,height:19)
                 Image(systemName:"chevron.down").font(.caption)
             }.padding(.horizontal,4)
-        }.buttonStyle(.bordered).accessibilityLabel(I18n.text("Slideshow background"))
+        }.buttonStyle(OMPSidebarActionStyle()).accessibilityLabel(I18n.text("Slideshow background"))
         .popover(isPresented:$showing,arrowEdge:.bottom){
             VStack(alignment:.center,spacing:12){
                 Text(I18n.text("Slideshow background")).font(.headline)

@@ -34,7 +34,7 @@ extension PlayerView{
                     .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
                     .onSubmit{searchManualLyrics()}
                 Button(action:searchManualLyrics){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.vertical,8).padding(.horizontal,4)}
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OMPSidebarActionStyle(prominent:true))
                     .disabled(lyricQuery.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || lyricSearching)
                 if lyricSearching{ProgressView().controlSize(.small)}
             }
@@ -43,7 +43,7 @@ extension PlayerView{
                 Spacer()
                 if !lyricResults.isEmpty{
                     Text("\(lyricResults.count)").font(.caption).monospacedDigit()
-                    Button{lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false}label:{Label(I18n.text("Clear results"),systemImage:"trash").padding(.vertical,5)}.buttonStyle(.bordered).disabled(lyricSearching)
+                    Button{lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false}label:{Label(I18n.text("Clear results"),systemImage:"trash").padding(.vertical,5)}.buttonStyle(OMPSidebarActionStyle()).disabled(lyricSearching)
                 }
             }
             Toggle(I18n.text("Use synced timestamps"),isOn:songEditorState.binding(\.lyricUseTiming))
@@ -263,7 +263,7 @@ extension PlayerView{
     }
     var songEditorFooter:some View{
         HStack(spacing:8){
-            Button(action:closeSongEditor){Label(I18n.text("Cancel"),systemImage:"xmark").padding(.vertical,3)}.buttonStyle(.bordered)
+            Button(action:closeSongEditor){Label(I18n.text("Cancel"),systemImage:"xmark").padding(.vertical,3)}.buttonStyle(OMPSidebarActionStyle())
             if editingSong?.id==state.current?.id{
                 lyricExportMenu.fixedSize(horizontal:true,vertical:false)
                 Menu{
@@ -281,7 +281,7 @@ extension PlayerView{
             Spacer(minLength:4)
             if editorTab=="import"{
                 Button(action:saveImportedLyrics){Label(I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,3)}
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OMPSidebarActionStyle(prominent:true))
                     .disabled(importedLyricText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }else{
                 let selected=editorTab=="lyrics" ? lyricResults.first(where:{$0.id==lyricSelectedID}):nil
@@ -293,7 +293,7 @@ extension PlayerView{
                         showLyrics=true
                     }
                     closeSongEditor()
-                }label:{Label(selected == nil ? I18n.text("Save"):I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,3)}.buttonStyle(.borderedProminent)
+                }label:{Label(selected == nil ? I18n.text("Save"):I18n.text("Save and use lyrics"),systemImage:"checkmark").padding(.vertical,3)}.buttonStyle(OMPSidebarActionStyle(prominent:true))
                     .disabled(manualTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
         }
@@ -526,9 +526,9 @@ extension PlayerView{
                 VStack(spacing:12){
                     Image(systemName:"music.note.list").font(.system(size:31)).foregroundStyle(accent.opacity(0.75))
                     Text(I18n.text("No lyrics available")).foregroundStyle(.secondary)
-                    Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(.borderedProminent).tint(accent)
-                    Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(.bordered)
-                    Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy prompt + music + lyrics"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(.bordered)
+                    Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent)
+                    Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(OMPSidebarActionStyle())
+                    Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy prompt + music + lyrics"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(OMPSidebarActionStyle())
                     if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))}
                 }.frame(maxWidth:.infinity)
                 Spacer(minLength:0)

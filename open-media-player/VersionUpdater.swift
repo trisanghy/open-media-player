@@ -163,7 +163,7 @@ struct OMPUpdateSettings:View{
                     Text(v.version+" · "+String(v.sha.prefix(8))+" · "+v.date).font(.caption.monospaced())
                     Spacer()
                     if v.sha==updater.currentSHA{Text(I18n.text("You are up to date")).font(.caption)}
-                    else{Button(I18n.text("Install DMG")){channel=key;confirm=true}.buttonStyle(.borderedProminent).tint(accent).disabled(busy || !installed)}
+                    else{Button(I18n.text("Install DMG")){channel=key;confirm=true}.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent).disabled(busy || !installed)}
                 }
             }
         }

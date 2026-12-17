@@ -52,7 +52,7 @@ extension PlayerView{
                     .padding(10)
             }.frame(height:150) // Stable sheet geometry during continuous slider edits.
                 .background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:10))
-            HStack{Button(I18n.text("Reset typography")){setEditingLyricFontSize(16);setEditingLyricSpacing(9)};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(.borderedProminent)}}
+            HStack{Button(I18n.text("Reset typography")){setEditingLyricFontSize(16);setEditingLyricSpacing(9)};Spacer();if standalone{Button(I18n.text("Done")){showLyricTypography=false}.buttonStyle(OMPSidebarActionStyle(prominent:true))}}
         }.padding(standalone ? 20:0).frame(width:standalone ? 340:nil)
             .onAppear{editFullscreenLyricSize=musicFullscreen}
     }

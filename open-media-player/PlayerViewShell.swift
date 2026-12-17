@@ -64,6 +64,7 @@ extension PlayerView{
                 }
             }
             .foregroundStyle(Color.primary)
+            .buttonStyle(OMPSidebarActionStyle(accent:accent))
             .accentColor(accent)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)

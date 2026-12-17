@@ -235,7 +235,7 @@ extension PlayerView{
                         Button(sleepLabel("Cancel timer","Hủy hẹn giờ")){state.cancelSleepTimer()}
                     }else{
                         HStack(spacing:5){ForEach([15,30,60,90],id:\.self){minutes in
-                            Button("\(minutes)m"){sleepMinutes=minutes}.buttonStyle(.bordered).tint(sleepMinutes == minutes ? accent:Color.secondary)
+                            Button("\(minutes)m"){sleepMinutes=minutes}.buttonStyle(OMPSidebarActionStyle(prominent:sleepMinutes == minutes,accent:accent))
                         }}
                         Stepper(value:$sleepMinutes,in:1...720){Text("\(sleepMinutes) "+sleepLabel("minutes","phút"))}
                         Picker(sleepLabel("When time ends","Khi hết giờ"),selection:$selectedSleepAction){
@@ -246,7 +246,7 @@ extension PlayerView{
                         }
                         Button(selectedSleepAction == .shutdown ? sleepLabel("Schedule shutdown","Hẹn giờ tắt máy"):sleepLabel("Start timer","Bắt đầu hẹn giờ")){
                             state.startSleepTimer(minutes:sleepMinutes,action:selectedSleepAction)
-                        }.buttonStyle(.borderedProminent).tint(accent)
+                        }.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent)
                     }
                     Divider()
                     Toggle(sleepLabel("Keep display awake while playing","Giữ màn hình sáng khi phát"),isOn:$state.keepDisplayAwake)
@@ -467,7 +467,7 @@ extension PlayerView{
                 Image(systemName:"arrow.up.right").font(.system(size:10,weight:.semibold))
             }.font(.system(size:12,weight:.semibold)).padding(.horizontal,10).frame(maxWidth:.infinity).frame(height:34)
                 .contentShape(Rectangle())
-        }.buttonStyle(.borderedProminent)
+        }.buttonStyle(OMPSidebarActionStyle(prominent:true))
     }
     func castRouteRow(_ title:String,icon:String,selected:Bool=false,enabled:Bool=true,action:@escaping()->Void)->some View{
         Button(action:action){

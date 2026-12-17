@@ -78,8 +78,8 @@ extension PlayerView{
                                 Text(I18n.text("Ready to play.")).font(.system(size:30,weight:.semibold))
                                 Text(I18n.text("Your media, without the clutter.")).foregroundStyle(.secondary)
                                 HStack(spacing:10) {
-                                    Button(I18n.text("Open media")){state.openFiles()}.buttonStyle(.borderedProminent).tint(accent)
-                                    Button(I18n.text("Open URL")){showURL=true;playerHostWindow?.ompRaiseUtility("network-stream")}.buttonStyle(.bordered)
+                                    Button(I18n.text("Open media")){state.openFiles()}.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent)
+                                    Button(I18n.text("Open URL")){showURL=true;playerHostWindow?.ompRaiseUtility("network-stream")}.buttonStyle(OMPSidebarActionStyle())
                                 }.controlSize(.large)
                             }
                         }
@@ -320,7 +320,7 @@ extension PlayerView{
                 Text(I18n.text("Playback control size")).font(.headline)
                 Spacer()
                 Button(I18n.text("Reset defaults")){windowTransportButtonScale=1;fullscreenTransportButtonScale=1;windowTransportHeightScale=1;fullscreenTransportHeightScale=1}
-                    .buttonStyle(.borderless)
+                    .buttonStyle(OMPSidebarActionStyle(accent:accent))
             }
             transportSizeSetting("Windowed player buttons",value:$windowTransportButtonScale)
             transportSizeSetting("Windowed control bar height",value:$windowTransportHeightScale,range:0.9...2.0)
@@ -332,7 +332,7 @@ extension PlayerView{
         }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
     }
     func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
-        HStack{Spacer(minLength:0);AnyView(control())}.frame(maxWidth:.infinity,alignment:.trailing)
+        HStack{Spacer(minLength:0);AnyView(control())}.frame(maxWidth:.infinity,alignment:.trailing).buttonStyle(OMPSidebarActionStyle(accent:accent))
     }
     func refreshDebugText(){
         guard state.debugEnabled else{debugText="";debugCopied=false;return}
@@ -372,7 +372,7 @@ extension PlayerView{
                 refreshDebugText()
                 NSPasteboard.general.clearContents()
                 debugCopied=NSPasteboard.general.setString(debugText,forType:.string)
-            }.buttonStyle(.borderedProminent)
+            }.buttonStyle(OMPSidebarActionStyle(prominent:true))
             if debugCopied{Text(I18n.text("Copied")).foregroundStyle(.secondary)}
         }.disabled(!state.debugEnabled)
         OMPScrollView([.vertical,.horizontal]){
@@ -541,7 +541,7 @@ extension PlayerView{
             HStack{
                 Text(I18n.text("Manage folders & M3U sources")).font(.title2.bold())
                 Spacer()
-                Button(I18n.text("Done"),action:close).buttonStyle(.borderedProminent)
+                Button(I18n.text("Done"),action:close).buttonStyle(OMPSidebarActionStyle(prominent:true))
             }
             OMPScrollView{
                 VStack(alignment:.leading,spacing:8){
@@ -621,7 +621,7 @@ extension PlayerView{
                 Text(strings.text("Settings")).font(.title2.bold())
                 Spacer(minLength:8)
             }.frame(maxHeight:.infinity)
-            Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
+            Button(strings.text("Done")){showMetadata=false}.buttonStyle(OMPSidebarActionStyle(prominent:true)).keyboardShortcut(.cancelAction)
         }.padding(.horizontal,18)
             .frame(height:56,alignment:.center)
     }

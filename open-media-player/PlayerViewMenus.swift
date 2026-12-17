@@ -137,8 +137,8 @@ extension PlayerView{
                 VStack(alignment:.leading,spacing:8){
                     TextField(I18n.text("Artwork keywords"),text:songEditorState.binding(\.coverQuery)).textFieldStyle(.plain).padding(.horizontal,10).frame(minHeight:38).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8)).onSubmit{searchManualCover()}
                     HStack{
-                        Button(action:searchManualCover){Label(I18n.text("Search artwork"),systemImage:"magnifyingglass").padding(.vertical,8).padding(.horizontal,4)}.buttonStyle(.borderedProminent).disabled(coverBusy)
-                        Button(action:chooseManualCover){Label(I18n.text("Choose local image"),systemImage:"folder").padding(.vertical,8).padding(.horizontal,4)}.buttonStyle(.bordered)
+                        Button(action:searchManualCover){Label(I18n.text("Search artwork"),systemImage:"magnifyingglass").padding(.vertical,8).padding(.horizontal,4)}.buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(coverBusy)
+                        Button(action:chooseManualCover){Label(I18n.text("Choose local image"),systemImage:"folder").padding(.vertical,8).padding(.horizontal,4)}.buttonStyle(OMPSidebarActionStyle())
                         if coverBusy{ProgressView().controlSize(.small)}
                     }
                 }
@@ -451,11 +451,11 @@ extension PlayerView{
             Label(I18n.text("Import lyrics"),systemImage:"doc.text").font(.headline)
             Text(I18n.text("Import an LRC, SRT or TXT file, or paste lyrics below.")).font(.caption).foregroundStyle(.secondary)
             HStack{
-                Button(action:pickManualLyricFile){Label(I18n.text("Choose lyrics file"),systemImage:"folder").padding(.vertical,4)}.buttonStyle(.bordered)
+                Button(action:pickManualLyricFile){Label(I18n.text("Choose lyrics file"),systemImage:"folder").padding(.vertical,4)}.buttonStyle(OMPSidebarActionStyle())
                 Button{
                     if let item=editingSong{copyLyricsPackage(item)}
                 }label:{Label(I18n.text("Copy prompt + music + lyrics"),systemImage:"doc.on.doc.fill").padding(.vertical,4)}
-                    .buttonStyle(.borderedProminent).disabled(editingSong?.url.isFileURL != true)
+                    .buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(editingSong?.url.isFileURL != true)
                 Button{if let item=editingSong{exportLightLyricsPackage(item)}}label:{
                     HStack(spacing:6){
                         Image(systemName:"waveform.path")
@@ -465,7 +465,7 @@ extension PlayerView{
                                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         }
                     }.padding(.vertical,3)
-                }.buttonStyle(.bordered).disabled(lightLyricsBusy || editingSong?.url.isFileURL != true)
+                }.buttonStyle(OMPSidebarActionStyle()).disabled(lightLyricsBusy || editingSong?.url.isFileURL != true)
                 if lightLyricsBusy{ProgressView().controlSize(.small)}
                 Spacer()
             }
