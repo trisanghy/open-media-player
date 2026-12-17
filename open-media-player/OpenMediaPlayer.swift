@@ -2011,12 +2011,187 @@ private struct OMPNotchViewportProbe:NSViewRepresentable{
 // A child panel is a real visible modal surface, not a synthetic sheet flag.
 // Keep the original sheet path available for comparison and rollback.
 private final class OMPSettingsPanelWindow:NSPanel{}
+// Dialog positions are local to each window and restored in screen coordinates.
+private enum OMPPopupWindowPosition{
+    private static func key(_ id:String)->String{"media.window.position.v1."+id}
+    static func restored(_ id:String,size:NSSize,fallback:NSPoint,screen:NSScreen?)->NSPoint{
+        let values=UserDefaults.standard.array(forKey:key(id)) as? [Double]
+        let saved=values.flatMap{v -> NSPoint? in
+            guard v.count==2,v[0].isFinite,v[1].isFinite else{return nil}
+            return NSPoint(x:v[0],y:v[1])
+        }
+        let point=OMPLaunchFlags.ci || OMPBenchmark.active ? fallback:(saved ?? fallback)
+        let proposed=NSRect(origin:point,size:size)
+        let target=NSScreen.screens.max{a,b in
+            let x=a.visibleFrame.intersection(proposed),y=b.visibleFrame.intersection(proposed)
+            return (x.isNull ? 0:x.width*x.height)<(y.isNull ? 0:y.width*y.height)
+        }
+        let work=(target.flatMap{$0.visibleFrame.intersects(proposed) ? $0:nil} ?? screen ?? NSScreen.main)?.visibleFrame
+        guard let work else{return point}
+        return NSPoint(x:min(max(point.x,work.minX),max(work.minX,work.maxX-size.width)),
+                       y:min(max(point.y,work.minY),max(work.minY,work.maxY-size.height)))
+    }
+    static func save(_ window:NSWindow,id:String){
+        guard !OMPLaunchFlags.ci,!OMPBenchmark.active,window.frame.origin.x.isFinite,window.frame.origin.y.isFinite else{return}
+        UserDefaults.standard.set([Double(window.frame.origin.x),Double(window.frame.origin.y)],forKey:key(id))
+    }
+}
+private struct OMPDialogTitleDrag:NSViewRepresentable{
+    final class Surface:NSView{
+        override var mouseDownCanMoveWindow:Bool{false}
+        override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+        override func mouseDown(with event:NSEvent){
+            guard let window,window is OMPSettingsPanelWindow || window is OMPMovableDialogWindow else{return}
+            window.performDrag(with:event)
+        }
+    }
+    func makeNSView(context:Context)->Surface{Surface(frame:.zero)}
+    func updateNSView(_ view:Surface,context:Context){}
+}
+// Preserve the original glass dialog and its custom header; no native
+// titlebar is added. The child is independently draggable above its owner.
+private final class OMPMovableDialogWindow:NSPanel{}
+private struct OMPMovableDialogAnchor:NSViewRepresentable{
+    @Binding var presented:Bool
+    let id:String
+    let title:String
+    let size:NSSize
+    let onDismiss:()->Void
+    let content:()->AnyView
+    final class Coordinator{
+        weak var anchor:OMPSettingsNativeAnchorView?
+        weak var owner:NSWindow?
+        var panel:OMPMovableDialogWindow?
+        var host:NSHostingController<AnyView>?
+        var binding:Binding<Bool>?
+        var content:(()->AnyView)?
+        var onDismiss:()->Void={}
+        var id="",title=""
+        var size=NSSize.zero
+        var queued=false,active=true
+        var monitor:Any?
+        var moveObserver:AnyCancellable?
+        var closeObserver:AnyCancellable?
+        var retryObserver:AnyCancellable?
+        func schedule(){
+            guard active,!queued else{return}
+            queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.queued=false;self.reconcile()
+            }
+        }
+        func reconcile(){
+            guard active,let binding else{return}
+            guard binding.wrappedValue else{dismiss(notify:true);return}
+            guard let owner=anchor?.window,let content else{return}
+            if let panel,let host{
+                if panel.title != title{panel.title=title}
+                host.rootView=content()
+                return
+            }
+            if owner.ompModalChild != nil || NSApp.modalWindow != nil{
+                if retryObserver==nil{
+                    retryObserver=NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification,object:owner).sink{[weak self] _ in self?.schedule()}
+                }
+                return
+            }
+            retryObserver=nil
+            let host=NSHostingController(rootView:content())
+            if #available(macOS 13.0,*){host.sizingOptions=[]}
+            let work=(owner.screen ?? NSScreen.main)?.visibleFrame.size ?? size
+            let ownerSize=owner.contentView?.bounds.size ?? owner.frame.size
+            let bounds=NSSize(width:min(size.width,max(1,min(ownerSize.width-32,work.width-24))),
+                              height:min(size.height,max(1,min(ownerSize.height-32,work.height-56))))
+            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.title=title;panel.isReleasedWhenClosed=false
+            panel.isMovable=true;panel.isMovableByWindowBackground=false
+            panel.hidesOnDeactivate=false;panel.isFloatingPanel=false
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
+            panel.standardWindowButton(.closeButton)?.isHidden=true
+            panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
+            panel.standardWindowButton(.zoomButton)?.isHidden=true
+            panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=true
+            panel.collectionBehavior.insert(.fullScreenAuxiliary)
+            panel.animationBehavior = .none
+            panel.contentViewController=host
+            var exactFrame=panel.frame
+            exactFrame.size.width += bounds.width-(panel.contentView?.bounds.width ?? bounds.width)
+            exactFrame.size.height += bounds.height-(panel.contentView?.bounds.height ?? bounds.height)
+            panel.setFrame(exactFrame,display:false)
+            let fallback=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
+            panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
+            self.owner=owner;self.panel=panel;self.host=host
+            let key=id
+            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak panel] _ in
+                if let panel{OMPPopupWindowPosition.save(panel,id:key)}
+            }
+            closeObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner).sink{[weak self] _ in
+                guard let self else{return}
+                self.binding?.wrappedValue=false
+                self.dismiss(notify:true)
+            }
+            monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.leftMouseUp,.rightMouseUp,.otherMouseUp,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel,.magnify,.rotate,.swipe,.keyDown,.keyUp]){[weak owner,weak panel] event in
+                guard let owner,let panel,panel.isVisible,event.window === owner else{return event}
+                if panel.ompModalChild != nil || NSApp.modalWindow != nil{return nil}
+                if [.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type){return event}
+                if event.type == .keyDown && event.keyCode==53{return event}
+                return nil
+            }
+            owner.addChildWindow(panel,ordered:.above)
+            panel.makeKeyAndOrderFront(nil)
+        }
+        func dismiss(notify:Bool){
+            retryObserver=nil
+            guard let panel else{return}
+            OMPPopupWindowPosition.save(panel,id:id)
+            if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
+            moveObserver=nil;closeObserver=nil
+            let parent=owner
+            self.panel=nil;owner=nil
+            parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+            host?.rootView=AnyView(EmptyView());host=nil
+            panel.contentViewController=nil
+            if parent?.isVisible==true && NSApp.isActive{parent?.makeKey()}
+            if notify{onDismiss()}
+        }
+        func stop(){
+            active=false;dismiss(notify:false)
+            anchor?.moved=nil;anchor=nil;binding=nil;content=nil
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->OMPSettingsNativeAnchorView{
+        let view=OMPSettingsNativeAnchorView(frame:.zero)
+        let c=context.coordinator;c.anchor=view
+        view.moved={[weak c] in c?.schedule()}
+        updateNSView(view,context:context)
+        return view
+    }
+    func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
+        let c=context.coordinator;c.binding=$presented;c.id=id;c.title=title;c.size=size;c.onDismiss=onDismiss
+        let locale=context.environment.locale,direction=context.environment.layoutDirection
+        c.content={AnyView(content().environment(\.locale,locale).environment(\.layoutDirection,direction))}
+        if presented || c.panel != nil{c.schedule()}
+    }
+    static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
+}
+private extension View{
+    func ompMovablePanel<Dialog:View>(isPresented:Binding<Bool>,id:String,title:String,width:CGFloat,height:CGFloat,onDismiss:@escaping ()->Void={},@ViewBuilder content:@escaping ()->Dialog)->some View{
+        background(alignment:.topLeading){
+            OMPMovableDialogAnchor(presented:isPresented,id:id,title:title,size:NSSize(width:width,height:height),onDismiss:onDismiss,content:{AnyView(content())})
+                .frame(width:0,height:0).accessibilityHidden(true)
+        }
+    }
+}
 private extension NSWindow{
     var ompSettingsPanel:NSWindow?{
         childWindows?.first{ $0 is OMPSettingsPanelWindow && $0.isVisible }
     }
-    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel}
-    var ompModalParent:NSWindow?{sheetParent ?? (self is OMPSettingsPanelWindow ? parent:nil)}
+    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel ?? childWindows?.first{$0 is OMPMovableDialogWindow && $0.isVisible}}
+    var ompModalParent:NSWindow?{sheetParent ?? ((self is OMPSettingsPanelWindow || self is OMPMovableDialogWindow) ? parent:nil)}
 }
 // Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
@@ -12579,6 +12754,7 @@ private struct OMPMusicPalette {
 private struct OMPGlassPopupSurface:View{
     let theme:String
     let cover:NSImage?
+    var windowGlass=false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var body:some View{
         let palette=OMPMusicPalette(theme:theme)
@@ -12587,11 +12763,12 @@ private struct OMPGlassPopupSurface:View{
             if reduceTransparency{
                 palette.dark
             }else{
-                Rectangle().fill(.regularMaterial)
-                palette.dark.opacity(light ? 0.84:0.78)
+                if windowGlass{Rectangle().fill(.thickMaterial)}
+                else{Rectangle().fill(.regularMaterial)}
+                palette.dark.opacity(windowGlass ? (light ? 0.74:0.62):(light ? 0.84:0.78))
                 if let cover,theme != "Pure Black"{
                     OMPCoverBackdrop(cover:cover,songID:nil,reduceMotion:true,light:light)
-                        .opacity(light ? 0.14:0.27)
+                        .opacity(windowGlass ? (light ? 0.11:0.23):(light ? 0.14:0.27))
                 }
                 LinearGradient(colors:[palette.accent.opacity(light ? 0.05:0.12),Color.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
             }
@@ -12599,8 +12776,8 @@ private struct OMPGlassPopupSurface:View{
     }
 }
 private extension View{
-    func ompPopupSurface(theme:String,cover:NSImage?=nil)->some View{
-        background{OMPGlassPopupSurface(theme:theme,cover:cover)}
+    func ompPopupSurface(theme:String,cover:NSImage?=nil,windowGlass:Bool=false)->some View{
+        background{OMPGlassPopupSurface(theme:theme,cover:cover,windowGlass:windowGlass)}
             .tint(OMPMusicPalette(theme:theme).accent)
             .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }
@@ -14067,6 +14244,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         var panelMonitor:Any?
         var dimView:NSView?
         var ownerCloseObserver:AnyCancellable?
+        var panelMoveObserver:AnyCancellable?
         var panelAnimationGeneration=0
         func schedule(){
             guard active,!queued else{return}
@@ -14197,7 +14375,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent=true
             panel.isReleasedWhenClosed=false
-            panel.isFloatingPanel=false
+            panel.isFloatingPanel=false // ordered above the owner, not globally above other apps
+            panel.isMovable=true;panel.isMovableByWindowBackground=false
+            panel.collectionBehavior.insert(.fullScreenAuxiliary)
+            panel.titlebarSeparatorStyle = .none
             panel.hidesOnDeactivate=false
             panel.becomesKeyOnlyIfNeeded=false
             panel.isOpaque=false
@@ -14211,7 +14392,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panelAnimationGeneration += 1
             let frame=owner.frame
             let target=NSPoint(x:frame.midX-panel.frame.width/2,y:frame.midY-panel.frame.height/2)
-            panel.setFrameOrigin(target)
+            panel.setFrameOrigin(OMPPopupWindowPosition.restored("settings",size:panel.frame.size,fallback:target,screen:owner.screen))
+            panelMoveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak panel] _ in
+                if let panel{OMPPopupWindowPosition.save(panel,id:"settings")}
+            }
             panel.alphaValue=0
             OMPSettingsNativePhases.mark("panelPosition",stage)
             stage=OMPSettingsNativePhases.clock()
@@ -14274,7 +14458,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         }
         private func removePanelGuards(){
             if let panelMonitor{NSEvent.removeMonitor(panelMonitor);self.panelMonitor=nil}
-            ownerCloseObserver=nil
+            ownerCloseObserver=nil;panelMoveObserver=nil
             dimView?.removeFromSuperview();dimView=nil
         }
         private func closePanel(_ panel:NSWindow,owner:NSWindow,animated:Bool){
@@ -18361,27 +18545,21 @@ struct PlayerView: View {
         }
     }
     private var songEditorOverlay:some View{
-        GeometryReader{geometry in
-            ZStack{
-                if showEditMetadata{
-                    ZStack{
-                        Color.black.opacity(themeScheme == .light ? 0.15:0.26).contentShape(Rectangle()).onTapGesture{closeSongEditor()}
-                        songEditorDialog
-                            .frame(width:min(900,max(1,geometry.size.width-32)),
-                                   height:min(650,max(1,geometry.size.height-32)))
-                            .ompPopupSurface(theme:theme,cover:state.cover)
-                            .clipShape(RoundedRectangle(cornerRadius:16))
-                            .environment(\.colorScheme,themeScheme)
-                            .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
-                            .shadow(color:.black.opacity(0.30),radius:16,y:7)
-                    }
-                    // Only the insertion/removal fades; tab selection never animates the host layout.
+        Group{
+            if showEditMetadata{
+                Color.black.opacity(themeScheme == .light ? 0.15:0.26)
+                    .contentShape(Rectangle()).onTapGesture{closeSongEditor()}
                     .transition(reduceMotion ? .identity:.opacity.animation(.easeInOut(duration:0.18)))
-                }
             }
-            .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }
-        .allowsHitTesting(showEditMetadata)
+        }.allowsHitTesting(showEditMetadata)
+    }
+    private var songEditorWindowContent:some View{
+        songEditorDialog
+            .ompPopupSurface(theme:theme,cover:state.cover,windowGlass:true)
+            .clipShape(RoundedRectangle(cornerRadius:16))
+            .environment(\.colorScheme,themeScheme)
+            .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
+            .ompDismissibleSheet($showEditMetadata)
     }
     private var songEditorDialog:some View{
         VStack(alignment:.leading,spacing:12){
@@ -18389,7 +18567,8 @@ struct PlayerView: View {
                 Image(systemName:"music.note").font(.title2.weight(.semibold)).foregroundStyle(accent)
                     .frame(width:40,height:40).background(accent.opacity(0.14),in:RoundedRectangle(cornerRadius:10))
                 Text(I18n.text("Edit song information")).font(.title2.bold())
-                Spacer(minLength:8)
+                    .overlay{OMPDialogTitleDrag()}
+                Spacer(minLength:8).overlay{OMPDialogTitleDrag()}
                 Button(action:closeSongEditor){Image(systemName:"xmark").font(.system(size:14,weight:.semibold)).frame(width:34,height:34).contentShape(Rectangle())}
                     .buttonStyle(.plain).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityLabel(I18n.text("Cancel"))
@@ -20402,7 +20581,8 @@ struct PlayerView: View {
         return HStack{
             Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
             Text(strings.text("Settings")).font(.title2.bold())
-            Spacer()
+                .overlay{OMPDialogTitleDrag()}
+            Spacer().overlay{OMPDialogTitleDrag()}
             Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
         }.padding(18)
     }
@@ -20438,7 +20618,7 @@ struct PlayerView: View {
                 }
             }
         }.frame(width:760,height:500)
-            .ompPopupSurface(theme:theme,cover:state.cover)
+            .ompPopupSurface(theme:theme,cover:state.cover,windowGlass:true)
             .clipShape(RoundedRectangle(cornerRadius:16))
             .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.12),lineWidth:1).allowsHitTesting(false)}
             .foregroundStyle(Color.primary)
@@ -21152,7 +21332,7 @@ struct PlayerView: View {
                 case "subtitle-sheet":showSubtitles=true;sheet=true
                 case "lyric-type":showLyricTypography=true;sheet=true
                 case "airplay-guide":guideAudio=true;guideOpenSettings=false;showAirPlayGuide=true;sheet=true
-                case "song-editor":openSongEditor()
+                case "song-editor":openSongEditor();sheet=true
                 case "list-home":gridView=false;changeSection("home")
                 case "music-player","photo-player","video-player":break
                 default:
@@ -21313,7 +21493,9 @@ struct PlayerView: View {
                 }
             }
             .allowsHitTesting(!showEditMetadata)
-            .overlay{songEditorOverlay})
+            .overlay{songEditorOverlay}
+            .ompMovablePanel(isPresented:$showEditMetadata,id:"song-editor",title:I18n.text("Edit song information"),
+                             width:900,height:650,onDismiss:closeSongEditor){songEditorWindowContent})
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
     @MainActor private func benchmarkUI() async -> [String:Any]{
