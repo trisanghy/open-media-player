@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.361: classify verified foreground blockers and omit empty diagnostic replay.
+# Unified supervisor V13.362: reuse signed app across SHA-addressed preview evidence archives.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7605,8 +7605,10 @@ runner_only_git_diff(){
   GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" merge-base --is-ancestor "$old" "$target" || return 1
   # Compare complete trees; ignore only known non-runtime files. No API pagination,
   # no reliance on version strings, no mutable working-tree inspection.
-  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)open-media-player/benchmarks/all-self-v2/controller_lock.py'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
-  [ ! -s "$delta" ]
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only -z "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)open-media-player/benchmarks/all-self-v2/controller_lock.py'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
+  # The installer excludes SHA-addressed preview archives. Do not exclude the
+  # entire preview tree: previews-local/build-reuse/frame-output is build input.
+  /usr/bin/perl -0 -ne 'chomp; exit 1 unless m{\Aopen-media-player/(?:previews|previews-local)/[0-9a-f]{40}/.+\z}s || m{\Aopen-media-player/(?:previews/mac-current|previews-local/mac-local-current)\.txt\z}' "$delta"
 }
 runner_only_ancestor(){
   local old="$1" cached="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-self-optimize-v1/source/.git" gd="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/source-verify-v1.git"
