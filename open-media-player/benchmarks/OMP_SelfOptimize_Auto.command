@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.360: try verified external foreground activation after native recovery fails.
+# Unified supervisor V13.361: classify verified foreground blockers and omit empty diagnostic replay.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8456,6 +8456,29 @@ ui_audit_rows(){
   local audit_rc=${PIPESTATUS[0]}
   return "$audit_rc"
 }
+# Classify only a matching pair of zero-row, native-window invalid results.
+# Missing or ambiguous evidence must retain the normal diagnostic path.
+ui_foreground_blocked_pair(){
+  /usr/bin/perl -MJSON::PP -e '
+    sub blocked {
+      my ($path,$valid,$reason,$steps,$expected)=@_;
+      open my $fh,"<",$path or return 0;
+      local $/; my $j=eval { decode_json(<$fh>) };
+      return 0 unless ref($j) eq "HASH";
+      for my $k ($valid,qw(benchmarkAppActive benchmarkWindowReady benchmarkHostKey visible hidden minimized playing)) {
+        return 0 unless JSON::PP::is_bool($j->{$k}) && !$j->{$k};
+      }
+      for my $k (qw(benchmarkHostAttached benchmarkHostVisible benchmarkHostOnActiveSpace benchmarkHostHasScreen)) {
+        return 0 unless JSON::PP::is_bool($j->{$k}) && $j->{$k};
+      }
+      return 0 unless ($j->{$reason}//"") eq $expected;
+      return 0 if exists($j->{$steps}) && (ref($j->{$steps}) ne "ARRAY" || @{$j->{$steps}});
+      return 1;
+    }
+    exit !(blocked($ARGV[0],"uiValid","uiReason","uiSteps","window_or_sheet_not_ready") &&
+           blocked($ARGV[1],"fullValid","fullReason","fullSteps","window_not_ready"));
+  ' "$1" "$2"
+}
 ui_profile_replay(){
   # Profile only a separate replay. Never mix sample overhead into scored windows.
   [ "${OMP_UI_DEEP_PROFILE:-1}" = 1 ] || return 0
@@ -8470,7 +8493,8 @@ ui_profile_replay(){
   local sampler=$! sample_ok=0 replay_ok=0
   ACTIVE_PROFILE_PID="$sampler"
   if retry_ui_focus ui_benchmark uiValid uiReason 85; then
-    replay_ok=1
+    # IPC success alone does not mean a diagnostic workload ran.
+    if [ "$(json uiValid)" = true ]; then replay_ok=1; fi
     cp "$DIR/response.json" "$DIR/ui-replay-benchmark.json"
     log "UI_PROFILE_REPLAY valid=$(json uiValid) reason=$(json uiReason) (not used for PASS)"
     ui_audit_rows "$DIR/ui-replay-benchmark.json" baseline || true
@@ -8541,7 +8565,12 @@ memory_guard_snapshot AFTER_FULL_UI
 log '===== ENVIRONMENT AFTER FULL UI ====='
 watchable bounded 8 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
-ui_profile_replay
+if ui_foreground_blocked_pair "$DIR/ui-benchmark.json" "$DIR/ui-full-benchmark.json"; then
+  log 'UI_PROFILE_SKIP reason=foreground_not_acquired; baseline and full invalid before sampling'
+  printf '%s\n' 'UI_BLOCKED reason=foreground_not_acquired fresh_rows=0 next=verify_interactive_desktop' | tee -a "$SUMMARY" "$REPORT"
+else
+  ui_profile_replay
+fi
 # Audit V2.3: same-iteration results only. Keep legacy ledger intact for historical comparisons.
 audit_view_ok(){
   case "$1" in
