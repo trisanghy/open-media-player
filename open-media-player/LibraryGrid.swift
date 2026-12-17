@@ -543,6 +543,21 @@ private let ompLegacyIdleStationaryDirtyCommit=ProcessInfo.processInfo.environme
 // explicit no-previous-range commit after a geometry invalidation.
 private let ompLegacyGeometryResetCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "geometry_explicit" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyGeometryResetCommit")
+// .60: eight new row hosts consumed 48.70 ms of layout in grid_mode.
+// Keep one spare row per edge during cold, stationary mounting, then
+// retain the existing two-row overscan once actual scroll activity starts.
+private let ompLegacyColdGridOverscan=ProcessInfo.processInfo.environment["OMP_GRID_COLD_OVERSCAN"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyColdGridOverscan")
+private struct OMPGridColdOverscan{
+    private var origin:CGFloat?
+    mutating func reset(){origin=nil}
+    mutating func rows(cold:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool)->Int{
+        if legacy || scrollBusy || !scrollOrigin.isFinite{reset();return 2}
+        if cold{origin=scrollOrigin}
+        if origin==scrollOrigin{return 1}
+        reset();return 2
+    }
+}
 private func ompGridCoalescesGeometryReset(dirty:Bool,geometryReset:Bool,hasActiveRows:Bool,hasFocus:Bool,rollback:Bool)->Bool{
     dirty && geometryReset && hasActiveRows && !hasFocus && !rollback
 }
@@ -652,6 +667,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var dirty=true
         private var lastRange:Range<Int>?
         private var geometryInvalidatedRange=false
+        private var coldOverscan=OMPGridColdOverscan()
         private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
@@ -660,7 +676,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let nextPitch=max(1,value.tileHeight+value.gap)
             if contextKey != value.contextKey{
                 contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
-                geometryInvalidatedRange=false
+                geometryInvalidatedRange=false;coldOverscan.reset()
             }else if keyboardRow != value.keyboardRow{
                 keyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
             }
@@ -717,7 +733,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         }
         private func clearPool(){clearParked();pool.removeAll()}
         private func detach(){
-            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;geometryInvalidatedRange=false;clearPool()
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;geometryInvalidatedRange=false;coldOverscan.reset();clearPool()
         }
         func stop(){
             let regionPhase=OMPLibraryRegionPhases.clock()
@@ -741,7 +757,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let regionPhase=OMPLibraryRegionPhases.clock()
             defer{OMPLibraryRegionPhases.recordSince("grid:recycledRefresh",regionPhase)}
             if rowCount<=0{
-                geometryInvalidatedRange=false
+                geometryInvalidatedRange=false;coldOverscan.reset()
                 clearParked()
                 if !active.isEmpty{
                     for host in active.values{
@@ -768,7 +784,9 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
             let first=Int(max(0,min(CGFloat(rowCount-1),floor(visible.minY/pitch))))
             let end=Int(max(CGFloat(first+1),min(CGFloat(rowCount),ceil(visible.maxY/pitch))))
-            let range=max(0,first-2)..<min(rowCount,end+2)
+            let overscan=coldOverscan.rows(cold:active.isEmpty,scrollOrigin:native.bounds.minY,
+                scrollBusy:OMPScrollActivity.busy,legacy:ompLegacyColdGridOverscan)
+            let range=max(0,first-overscan)..<min(rowCount,end+overscan)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty
             let pureScroll=ompGridUsesDeferredCommit(dirty:updateExisting,hasPreviousRange:lastRange != nil,legacy:ompLegacyRecycledGridCommit)
