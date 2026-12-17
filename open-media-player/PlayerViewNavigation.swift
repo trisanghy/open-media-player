@@ -303,10 +303,10 @@ extension PlayerView{
         cancelMediaSwipe();resetMediaViewport()
         if defaultPrompt{defaultPrompt=false}
         if !query.isEmpty{query=""}
-        if !expandedPlayer{expandedPlayer=true}
-        if section != "queue"{section="queue"}
-        if mediaFilter != "all"{mediaFilter="all"}
-        if !folderFilter.isEmpty{folderFilter=""}
+        // Publish a coherent route once; do not invalidate the player graph
+        // independently for each navigation field during media open.
+        setLibraryRoute(OMPLibraryRoute(section:"queue",mediaFilter:"all",
+            folderFilter:"",expandedPlayer:true))
         if savedListID != nil{savedListID=nil}
         if !sourceID.isEmpty{sourceID=""}
         if !channelGroup.isEmpty{channelGroup=""}
@@ -318,7 +318,16 @@ extension PlayerView{
             window.makeKeyAndOrderFront(nil)
         }
     }
-    func openNativeFiles(){rememberLibraryReturn();let before=state.current?.id;state.openFiles();if state.current?.id != before && state.current != nil{expandedPlayer=true;section="queue";mediaFilter="all";folderFilter="";clearMediaSelection()}}
+    func openNativeFiles(){
+        rememberLibraryReturn()
+        let before=state.current?.id
+        state.openFiles()
+        if state.current?.id != before && state.current != nil{
+            setLibraryRoute(OMPLibraryRoute(section:"queue",mediaFilter:"all",
+                folderFilter:"",expandedPlayer:true))
+            clearMediaSelection()
+        }
+    }
     func openMediaSelection(_ single:MediaEntry? = nil){
         let openedAt=ProcessInfo.processInfo.systemUptime
         let list=visible
@@ -341,10 +350,10 @@ extension PlayerView{
         state.select(first,context:context)
         if !query.isEmpty{query=""}
         clearMediaSelection()
-        if !expandedPlayer{expandedPlayer=true}
-        if section != "queue"{section="queue"}
-        if mediaFilter != "all"{mediaFilter="all"}
-        if !folderFilter.isEmpty{folderFilter=""}
+        // Publish a coherent route once; do not invalidate the player graph
+        // independently for each navigation field during media open.
+        setLibraryRoute(OMPLibraryRoute(section:"queue",mediaFilter:"all",
+            folderFilter:"",expandedPlayer:true))
         if first.kind == .photos{state.debugEvent("photo-open-selection ext="+first.url.pathExtension.lowercased()+" main-ms="+String(Int((ProcessInfo.processInfo.systemUptime-openedAt)*1000)))}
     }
     var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
