@@ -21,7 +21,6 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 struct OMPFolderRow:View{
     @ObservedObject var state:PlayerState

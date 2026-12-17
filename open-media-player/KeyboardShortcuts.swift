@@ -21,7 +21,6 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 enum OMPKeyAction:String,CaseIterable,Identifiable{
     case toggle,stop,back,forward,previous,next,fullscreen,volumeUp,volumeDown,mute,lyrics,spectrum

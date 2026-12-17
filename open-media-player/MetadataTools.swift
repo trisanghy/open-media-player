@@ -21,7 +21,6 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 private enum OMPModuleInstallEvent:Sendable{
     case stage(String)

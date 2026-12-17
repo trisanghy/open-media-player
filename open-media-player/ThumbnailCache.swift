@@ -21,7 +21,6 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 enum OMPSongArt {
     private static let hexDigits=Array("0123456789abcdef".utf8)

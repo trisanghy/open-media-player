@@ -9,7 +9,6 @@ import MetalKit
 
 // Keep the spectrum implementation in its own compilation unit so the Swift
 // incremental driver can rebuild it without recompiling the entire player UI.
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 // Immutable coefficient tables survive a spectrum view being unmounted.
 // NSCache provides thread-safe, bounded, purgeable storage across readers.

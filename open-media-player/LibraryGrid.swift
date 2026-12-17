@@ -21,7 +21,6 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 // Compare existing values directly on the hot path. Avoid formatting and
 // concatenating ten strings just to discover that the list is unchanged.

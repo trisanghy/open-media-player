@@ -21,7 +21,6 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 // Volume changes invalidate only transport controls; local gain is used
 // only when system output does not expose a writable volume route.
