@@ -15,13 +15,13 @@ APP_VERSION="$(/bin/bash ./version.sh "$SOURCE_SHA")"
 echo "Building Open Media Player $APP_VERSION ($SOURCE_SHA)"
 # Parse first-party Swift sources before extracting dependencies.
 # Catch compact enum comparisons that the Swift parser can accept but type checking rejects.
-if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift OpenMediaPlayer.swift; then
+if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift OpenMediaPlayer.swift; then
   echo "ERROR: Swift enum comparisons require spaces around == or !=." >&2
   exit 1
 fi
 echo "OMP_BUILD_STAGE 47 Kiểm tra cú pháp Swift"
 echo "Checking Swift source syntax..."
-xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift OpenMediaPlayer.swift
+xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift OpenMediaPlayer.swift
 echo "BUILD_TIMING swift_parse_seconds=$((SECONDS-phase_started))"
 phase_started=$SECONDS
 
@@ -350,7 +350,7 @@ if [[ -n "$fast" ]]; then
   mkdir -p "$compile_dir"
   printf '%s\n' "$rust_engine" > "$compile_dir/rust-engine"
   printf '%s\n' "$link_key" > "$compile_dir/link-key"
-  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
+  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
     if ! cmp -s "$file" "$compile_dir/$file"; then cp "$file" "$compile_dir/$file"; fi
   done
   # The framework and C object paths are stable too.
@@ -374,14 +374,36 @@ if [[ -n "$fast" ]]; then
   "MetadataTools.swift":{"object":"MetadataTools.o","swift-dependencies":"MetadataTools.swiftdeps"},
   "PlayerShellLayout.swift":{"object":"PlayerShellLayout.o","swift-dependencies":"PlayerShellLayout.swiftdeps"},
   "SystemVolume.swift":{"object":"SystemVolume.o","swift-dependencies":"SystemVolume.swiftdeps"},
+  "ThumbnailCache.swift":{"object":"ThumbnailCache.o","swift-dependencies":"ThumbnailCache.swiftdeps"},
+  "LibraryGrid.swift":{"object":"LibraryGrid.o","swift-dependencies":"LibraryGrid.swiftdeps"},
+  "PlaybackTransport.swift":{"object":"PlaybackTransport.o","swift-dependencies":"PlaybackTransport.swiftdeps"},
+  "SystemPlaybackControls.swift":{"object":"SystemPlaybackControls.o","swift-dependencies":"SystemPlaybackControls.swiftdeps"},
+  "PhotoPresentation.swift":{"object":"PhotoPresentation.o","swift-dependencies":"PhotoPresentation.swiftdeps"},
+  "KeyboardShortcuts.swift":{"object":"KeyboardShortcuts.o","swift-dependencies":"KeyboardShortcuts.swiftdeps"},
+  "PlaybackPersistence.swift":{"object":"PlaybackPersistence.o","swift-dependencies":"PlaybackPersistence.swiftdeps"},
+  "SongEditorState.swift":{"object":"SongEditorState.o","swift-dependencies":"SongEditorState.swiftdeps"},
   "OpenMediaPlayer.swift":{"object":"OpenMediaPlayer.o","swift-dependencies":"OpenMediaPlayer.swiftdeps"}
 }
 OMP_MAP
   # Only reuse an exact, locally compiled executable with a verified digest.
   # Preserve -O, ABI, target, compiler/SDK, and all link/source inputs.
-  swift_jobs="${OMP_SWIFT_BUILD_JOBS:-2}"
-  case "$swift_jobs" in 1|2|3|4) ;; *) swift_jobs=2;; esac
-  swift_key="$({ printf '%s\n' 'omp-swift-executable-v1' "$key" "$link_key" "$target" "$swift_jobs"; shasum -a 256 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
+  # Bound parallel primary-file jobs by CPU and available physical RAM.
+  swift_cpu="$(sysctl -n hw.logicalcpu 2>/dev/null || echo 2)"
+  swift_mem="$(sysctl -n hw.memsize 2>/dev/null || echo 8589934592)"
+  [[ "$swift_cpu" =~ ^[0-9]+$ ]] || swift_cpu=2
+  [[ "$swift_mem" =~ ^[0-9]+$ ]] || swift_mem=8589934592
+  swift_ram_jobs=$(( (swift_mem - 2147483648) / 2147483648 ))
+  (( swift_ram_jobs >= 1 )) || swift_ram_jobs=1
+  swift_limit=$swift_cpu
+  (( swift_limit <= swift_ram_jobs )) || swift_limit=$swift_ram_jobs
+  (( swift_limit <= 12 )) || swift_limit=12
+  (( swift_limit >= 1 )) || swift_limit=1
+  swift_jobs="${OMP_SWIFT_BUILD_JOBS:-auto}"
+  if [[ "$swift_jobs" == auto ]]; then swift_jobs="$swift_limit"; fi
+  if [[ ! "$swift_jobs" =~ ^([1-9]|1[0-2])$ ]]; then swift_jobs="$swift_limit"; fi
+  (( swift_jobs <= swift_limit )) || swift_jobs="$swift_limit"
+  echo "OMP_SWIFT_JOBS cpu=$swift_cpu ram_bytes=$swift_mem ram_limit=$swift_ram_jobs selected=$swift_jobs"
+  swift_key="$({ printf '%s\n' 'omp-swift-executable-v1' "$key" "$link_key" "$target" "$swift_jobs"; shasum -a 256 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
   swift_started=$SECONDS
   swift_cache_hit=false
   if [[ "${OMP_FORCE_RECOMPILE:-0}" != 1 && -x "$compile_dir/OpenMediaPlayer" &&
@@ -400,7 +422,7 @@ OMP_MAP
     rm -f "$compile_dir/executable.key" "$compile_dir/executable.sha256"
     echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
     echo "FAST BUILD: Swift -O incremental, $swift_jobs jobs, $target"
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
     echo "===== SWIFT COMPILER ERRORS (before cache invalidation) =====" >&2
     grep -n -m 12 -A 3 -E "(^|[[:space:]])(fatal )?error:" "$compile_dir/swift-build.log" >&2 || true
     rm -rf "$compile_dir"
@@ -421,7 +443,7 @@ for arch in "${TARGET_ARCHS[@]}"; do
   echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
   rm -f "dist/FrameOutput-$arch.o"
   compile_frame_output "$arch" "$target" "dist/FrameOutput-$arch.o"
-  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
+  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
 done
 fi
 phase_started=$SECONDS

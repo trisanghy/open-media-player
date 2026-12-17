@@ -42,11 +42,33 @@ struct OMPMusicPalette {
 // the original gradient, colors and transition in the shared leaf.
 // Shared popup surface: material behind a contrast-preserving theme tint.
 // Match the original theme background without live material or album art.
+private struct OMPNativePopupBlur:NSViewRepresentable{
+    let light:Bool
+    final class Surface:NSVisualEffectView{
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+    }
+    func makeNSView(context:Context)->Surface{
+        let view=Surface()
+        view.blendingMode = .behindWindow
+        view.material = .hudWindow
+        view.state = .active
+        updateNSView(view,context:context)
+        return view
+    }
+    func updateNSView(_ view:Surface,context:Context){
+        let appearance=light ? NSAppearance.Name.aqua:.darkAqua
+        if view.appearance?.name != appearance{view.appearance=NSAppearance(named:appearance)}
+    }
+}
 private struct OMPGlassPopupSurface:View,Equatable{
     let theme:String
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     static func ==(lhs:Self,rhs:Self)->Bool{lhs.theme==rhs.theme}
     var body:some View{
-        OMPMusicPalette(theme:theme).dark.allowsHitTesting(false).accessibilityHidden(true)
+        Group{
+            if reduceTransparency{OMPMusicPalette(theme:theme).dark}
+            else{OMPNativePopupBlur(light:theme=="Light Minimal")}
+        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 extension View{

@@ -1,0 +1,1040 @@
+import SwiftUI
+import Combine
+import AppKit
+import CoreFoundation
+import CoreImage
+import VLCKit
+import UniformTypeIdentifiers
+import AVFoundation
+import Accelerate
+import MediaPlayer
+import CoreAudio
+import AudioToolbox
+import QuickLookThumbnailing
+import CryptoKit
+import ImageIO
+import ServiceManagement
+import QuartzCore
+import Metal
+import MetalKit
+import IOKit.pwr_mgt
+import Network
+import Darwin
+
+private typealias OMPState<Value> = SwiftUI.State<Value>
+
+// Compare existing values directly on the hot path. Avoid formatting and
+// concatenating ten strings just to discover that the list is unchanged.
+struct OMPVisibleLibraryKey:Hashable{
+    let revision:UInt64
+    let historyRevision:UInt64
+    let recommendationRevision:UInt64
+    let section:String
+    let currentID:String?
+    let title:String
+    let artist:String
+    let mediaFilter:String
+    let folderFilter:String
+    let query:String
+    let sort:String
+    let descending:Bool
+}
+// Keep immutable cell content separate from hover/selection/actions. The
+// parent retains live button closures, while the expensive image and text
+// subtree only updates when its actual presentation inputs change.
+enum OMPLibraryCellLayoutEngine{
+    static let fixed=ProcessInfo.processInfo.environment["OMP_CELL_LAYOUT"] != "stack" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyCellLayout")
+}
+// Grid thumbnail width/height are already known. Only text needs a
+// natural-height measurement. Never probe the image subtree for ideal size.
+@available(macOS 13.0,*)
+private struct OMPFixedGridCellLabelLayout:Layout{
+    let width:CGFloat
+    let thumbHeight:CGFloat
+    let gap:CGFloat
+    private static let reuseMeasurements=ProcessInfo.processInfo.environment["OMP_CELL_MEASURE_CACHE"] != "0"
+    struct Cache{
+        var width:CGFloat = -1
+        var count=0
+        var total:CGFloat=0
+        private(set) var first:CGFloat=0
+        private(set) var second:CGFloat=0
+        private var overflow:[CGFloat]=[]
+        init(){}
+        init(width:CGFloat,first:CGFloat,second:CGFloat?=nil){
+            self.width=width;self.first=first
+            count=1;total=0+first
+            if let second{self.second=second;count=2;total += second}
+        }
+        mutating func append(_ height:CGFloat){
+            switch count{
+            case 0:first=height
+            case 1:second=height
+            default:overflow.append(height)
+            }
+            count += 1
+            total += height
+        }
+        func height(at index:Int)->CGFloat{
+            switch index{
+            case 0:return first
+            case 1:return second
+            default:return overflow[index-2]
+            }
+        }
+    }
+    func makeCache(subviews:Subviews)->Cache{Cache()}
+    func updateCache(_ cache:inout Cache,subviews:Subviews){cache=Cache()}
+    private func measureText(_ subviews:Subviews,width w:CGFloat,cache:inout Cache){
+        // Keep the common title/detail path inline, without copying the
+        // measured cache or iterating a slice. Retain arbitrary extra labels
+        // and SwiftUI's updateCache/width invalidation.
+        let count=subviews.count
+        if Self.reuseMeasurements,cache.width==w,cache.count==max(0,count-1){return}
+        let proposal=ProposedViewSize(width:w,height:nil)
+        switch count{
+        case 2:
+            cache=Cache(width:w,first:subviews[1].sizeThatFits(proposal).height)
+        case 3:
+            cache=Cache(width:w,first:subviews[1].sizeThatFits(proposal).height,
+                second:subviews[2].sizeThatFits(proposal).height)
+        default:
+            var measured=Cache()
+            measured.width=w
+            for child in subviews.dropFirst(){measured.append(child.sizeThatFits(proposal).height)}
+            cache=measured
+        }
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
+        let w=max(1,width)
+        measureText(subviews,width:w,cache:&cache)
+        return CGSize(width:w,height:thumbHeight+cache.total+CGFloat(cache.count)*gap)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
+        guard let image=subviews.first else{return}
+        let w=max(1,width)
+        measureText(subviews,width:w,cache:&cache)
+        image.place(at:CGPoint(x:bounds.minX,y:bounds.minY),anchor:.topLeading,
+            proposal:ProposedViewSize(width:w,height:thumbHeight))
+        var y=bounds.minY+thumbHeight
+        // The production grid has one title and at most one detail label.
+        // Preserve the same measurement, proposal and addition order.
+        if cache.count==1 || cache.count==2{
+            y += gap
+            subviews[1].place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                proposal:ProposedViewSize(width:w,height:cache.first))
+            if cache.count==2{
+                y += cache.first
+                y += gap
+                subviews[2].place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                    proposal:ProposedViewSize(width:w,height:cache.second))
+            }
+            return
+        }
+        // LayoutSubviews uses zero-based Int indices; avoid enumerating a slice.
+        for index in 0..<cache.count{
+            let h=cache.height(at:index)
+            y += gap
+            subviews[index+1].place(at:CGPoint(x:bounds.minX,y:y),anchor:.topLeading,
+                proposal:ProposedViewSize(width:w,height:h))
+            y += h
+        }
+    }
+}
+struct OMPLibraryCellLabel:View,Equatable{
+    let item:MediaEntry
+    let title:String
+    let detail:String
+    let accent:Color
+    let online:Bool
+    let revision:Int
+    let thumbWidth:CGFloat
+    let thumbHeight:CGFloat
+    let grid:Bool
+    let dense:Bool
+    // Pass the resolved direction-dependent engine choice as a plain value.
+    // Keep synthesized Equatable and let environment changes invalidate the
+    // parent; the new value then participates in the cell comparison.
+    let fixedGridLayout:Bool
+    private var thumbnail:some View{
+        OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight,cornerRadius:grid ? (dense ? 4:9):6).equatable()
+    }
+    var body:some View{
+        if grid{
+            if #available(macOS 13.0,*),fixedGridLayout{
+                OMPFixedGridCellLabelLayout(width:thumbWidth,thumbHeight:thumbHeight,gap:dense ? 2:6){
+                    thumbnail
+                    Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                    if !dense{Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                }
+            }else{
+                VStack(alignment:.leading,spacing:dense ? 2:6){
+                    thumbnail
+                    Text(title).font(.system(size:dense ? 9:12,weight:.medium)).lineLimit(1).truncationMode(.tail)
+                    if !dense{Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+                }
+            }
+        }else{
+            HStack(spacing:10){
+                thumbnail
+                VStack(alignment:.leading){
+                    Text(title).lineLimit(1)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength:0)
+            }
+        }
+    }
+}
+// Keep hover-driven cell layout independent of PlayerView. Only action and
+// context-menu closures capture its live bindings; visual values are explicit.
+// Share a concrete primary button across the two roster layouts. Keep its
+// live action outside the equatable label; do not cache event closures.
+private struct OMPLibraryOpenButton:View{
+    let label:OMPLibraryCellLabel
+    let width:CGFloat?
+    let height:CGFloat?
+    let padding:CGFloat
+    let effectsEnabled:Bool
+    let open:()->Void
+    var body:some View{
+        Button(action:open){
+            Group{
+                if let width,let height{
+                    label.equatable().padding(padding).frame(width:width,height:height,alignment:.topLeading)
+                }else{
+                    label.equatable().frame(maxWidth:.infinity,alignment:.leading)
+                }
+            }.contentShape(Rectangle()).clipped()
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+    }
+}
+struct OMPLibraryGridTile:View{
+    let label:OMPLibraryCellLabel
+    let width:CGFloat
+    let height:CGFloat
+    let padding:CGFloat
+    let selected:Bool
+    let keyboardSelected:Bool
+    let favorite:Bool
+    let accent:Color
+    let fill:LinearGradient
+    let effectsEnabled:Bool
+    let favoriteTitle:String
+    let open:()->Void
+    let toggleFavorite:()->Void
+    let menu:()->AnyView
+    @OMPState private var hovered=false
+    var body:some View{
+        let dense=label.dense
+        let radius:CGFloat=dense ? 5:12
+        ZStack(alignment:.topTrailing){
+            OMPLibraryOpenButton(label:label,width:width,height:height,padding:padding,effectsEnabled:effectsEnabled,open:open)
+            if hovered || favorite{
+                Button(action:toggleFavorite){
+                    Image(systemName:favorite ? "heart.fill":"heart")
+                        .font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white)
+                        .frame(width:dense ? 20:34,height:dense ? 20:34)
+                        .background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).help(favoriteTitle)
+            }
+        }.frame(width:width,height:height)
+            .background(fill,in:RoundedRectangle(cornerRadius:radius))
+            .overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(selected || keyboardSelected ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
+            .clipped().help(label.item.name)
+            .contextMenu{menu()}
+            .onHover{inside in
+                if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
+                else if hovered{hovered=false}
+            }
+    }
+}
+struct OMPLibraryListCell:View{
+    let label:OMPLibraryCellLabel
+    let favorite:Bool
+    let fill:Color
+    let effectsEnabled:Bool
+    let favoriteTitle:String
+    let open:()->Void
+    let toggleFavorite:()->Void
+    let menu:()->AnyView
+    @OMPState private var hovered=false
+    // .272 fresh list traversals regressed versus .271; retain the measured
+    // stack baseline by default and keep the overlay as an explicit A/B candidate.
+    private static let legacyStack=ProcessInfo.processInfo.environment["OMP_LIST_ROW_LAYOUT"] != "overlay" ||
+        UserDefaults.standard.bool(forKey:"media.library.useLegacyListRowStack")
+    private var favoriteButton:some View{
+        Button(action:toggleFavorite){OMPWindowIconLabel(symbol:favorite ? "heart.fill":"heart").equatable()}
+            .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(favoriteTitle).accessibilityLabel(favoriteTitle)
+    }
+    @ViewBuilder private var rowContent:some View{
+        let primary=OMPLibraryOpenButton(label:label,width:nil,height:nil,padding:0,effectsEnabled:effectsEnabled,open:open)
+        let side=OMPWindowIconLabel.side
+        let gap:CGFloat=6
+        if Self.legacyStack{
+            HStack(spacing:gap){
+                primary
+                if hovered || favorite{favoriteButton}
+                else{Color.clear.frame(width:side,height:side).allowsHitTesting(false).accessibilityHidden(true)}
+            }
+        }else{
+            // Reserve the fixed favorite slot outside the open button's hit
+            // target. The overlay does not participate in row sizing and
+            // a hidden favorite needs no placeholder.
+            primary.padding(.trailing,side+gap).frame(minHeight:side)
+                .overlay(alignment:.trailing){
+                    if hovered || favorite{favoriteButton}
+                }
+        }
+    }
+    var body:some View{
+        rowContent.padding(5).frame(maxWidth:.infinity).background(fill,in:RoundedRectangle(cornerRadius:8)).clipped()
+            .contextMenu{menu()}
+            .onHover{inside in
+                if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
+                else if hovered{hovered=false}
+            }
+    }
+}
+// The unfiltered IPTV roster depends on source masks, hidden folders and
+// the selected source/folder, all covered by these revisioned inputs.
+struct OMPChannelBaseKey:Equatable{
+    let revision:UInt64
+    let sourceID:String
+    let folder:String
+}
+struct OMPChannelBaseGroupsKey:Equatable{
+    let base:OMPChannelBaseKey
+    let sort:String
+    let order:Data
+}
+struct OMPChannelPresentationKey:Equatable{
+    let revision:UInt64
+    let sourceID:String
+    let folder:String
+    let group:String
+    let favorites:Bool
+    let query:String
+    let folderSort:String
+    let channelSort:String
+    let folderOrder:Data
+}
+// Flatten expanded IPTV list folders into stable single-row elements.
+// A variable number of views emitted by an outer ForEach makes SwiftUI
+// enumerate nested child lists to resolve lazy placement and scroll IDs.
+enum OMPChannelListRow:Identifiable{
+    case header(OMPChannelFolder,Bool)
+    case channel(MediaEntry)
+    var id:String{
+        switch self{
+        case .header(let folder,_):return "omp-iptv-header:"+folder.id
+        case .channel(let item):return item.id
+        }
+    }
+}
+// A grid row has a fixed height and a stable identity independent of
+// its individual buttons. Avoid asking LazyVGrid to negotiate every
+// cell's placement for a layout whose columns are already fixed.
+struct OMPLibraryGridRow:Identifiable{
+    let id:String
+    let entries:ArraySlice<MediaEntry>
+    static func make(_ entries:[MediaEntry],columns:Int)->[Self]{
+        guard !entries.isEmpty else{return []}
+        let count=max(1,columns)
+        return stride(from:0,to:entries.count,by:count).map{start in
+            Self(id:identity(entries[start]),entries:entries[start..<min(entries.count,start+count)])
+        }
+    }
+    static func identity(_ first:MediaEntry)->String{"omp-grid-row:"+first.id}
+}
+// Tiles already have exact dimensions; a partial last row keeps its
+// full logical width and leading alignment. Avoid HStack's flexible-size
+// negotiation on every lazy row during the native scroll/layout transaction.
+@available(macOS 13.0,*)
+struct OMPFixedLibraryGridRowLayout:Layout{
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let spacing:CGFloat
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Void)->CGSize{
+        CGSize(width:rowWidth,height:tileHeight)
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Void){
+        let tileProposal=ProposedViewSize(width:tileWidth,height:tileHeight)
+        // The caller uses this layout only for left-to-right direction.
+        for (index,subview) in subviews.enumerated(){
+            subview.place(at:CGPoint(x:bounds.minX+CGFloat(index)*(tileWidth+spacing),y:bounds.minY),
+                          anchor:.topLeading,proposal:tileProposal)
+        }
+    }
+}
+// The player shell already knows the exact viewport, header and transport
+// heights, and the fixed 218pt sidebar width. Supply those proposals
+// directly instead of repeatedly probing the media tree for ideal sizes.
+// Use AnyLayout at the call site to retain existing child identities.
+// A/B candidate: use one lazy grid with known fixed column sizes rather
+// than a lazy stack of custom row layouts. Keep the row implementation
+// for explicit rollback and RTL, including its original scroll targets.
+// Fixed document geometry, with a bounded window of actual SwiftUI tiles.
+// Native scrolling remains owned by the original NSScrollView. Only crossing
+// an overscan boundary changes the materialized rows, not every pixel of scroll.
+// The old LazyVGrid remains an A/B fallback for accessibility and regressions.
+private struct OMPGridViewportProbe:NSViewRepresentable{
+    let contextKey:String
+    let count:Int
+    let pitch:CGFloat
+    let keyboardRow:Int?
+    let changed:(Range<Int>)->Void
+    final class Probe:NSView{
+        override var isFlipped:Bool{true}
+        private weak var clip:NSClipView?
+        private var contextKey=""
+        private var count=0
+        private var pitch:CGFloat=1
+        private var previousKeyboardRow:Int?
+        private var pendingKeyboardRow:Int?
+        private var delivered:Range<Int>?
+        private var queued=false
+        private var changed:((Range<Int>)->Void)?
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        func configure(_ value:OMPGridViewportProbe){
+            if contextKey != value.contextKey{
+                contextKey=value.contextKey;delivered=nil
+                previousKeyboardRow=value.keyboardRow;pendingKeyboardRow=nil
+            }else if previousKeyboardRow != value.keyboardRow{
+                previousKeyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
+            }
+            if count != value.count || pitch != value.pitch{delivered=nil}
+            count=value.count;pitch=value.pitch;changed=value.changed
+            schedule()
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window==nil{detach()}else{schedule()}
+        }
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
+        override func layout(){super.layout();schedule()}
+        func detach(){
+            NotificationCenter.default.removeObserver(self)
+            clip=nil;delivered=nil
+        }
+        deinit{NotificationCenter.default.removeObserver(self)}
+        @objc private func boundsChanged(_ note:Notification){schedule()}
+        private func schedule(){
+            guard window != nil,!queued else{return}
+            queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.queued=false;self.refresh()
+            }
+        }
+        private func refresh(){
+            guard window != nil,let scroll=enclosingScrollView,pitch.isFinite,pitch>0,count>0,bounds.height>0 else{return}
+            let native=scroll.contentView
+            if clip !== native{
+                detach();clip=native
+                native.postsBoundsChangedNotifications=true
+                NotificationCenter.default.addObserver(self,selector:#selector(boundsChanged(_:)),name:NSView.boundsDidChangeNotification,object:native)
+            }
+            // A keyboard jump may target a row that has no SwiftUI view yet.
+            // Compute its center in native clip coordinates rather than
+            // asking ScrollViewReader to find an unmaterialized child.
+            if let row=pendingKeyboardRow,row>=0,row<count{
+                pendingKeyboardRow=nil
+                let center=convert(NSPoint(x:0,y:(CGFloat(row)+0.5)*pitch),to:native)
+                var requested=native.bounds
+                requested.origin.y=center.y-requested.height/2
+                let clamped=native.constrainBoundsRect(requested)
+                if clamped.origin != native.bounds.origin{
+                    native.scroll(to:clamped.origin);scroll.reflectScrolledClipView(native)
+                }
+            }
+            let visible=convert(native.bounds,from:native)
+            guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
+            let first=Int(max(0,min(CGFloat(count-1),floor(visible.minY/pitch))))
+            let end=Int(max(CGFloat(first+1),min(CGFloat(count),ceil(visible.maxY/pitch))))
+            // Hysteresis: refresh only when within one row of the window edge.
+            if let old=delivered,old.lowerBound<=first,old.upperBound>=end,
+               (old.lowerBound==0 || first-old.lowerBound>=1),
+               (old.upperBound==count || old.upperBound-end>=1){return}
+            let next=max(0,first-3)..<min(count,end+3)
+            guard next != delivered else{return}
+            delivered=next;changed?(next)
+        }
+    }
+    func makeNSView(context:Context)->Probe{let p=Probe(frame:.zero);p.configure(self);return p}
+    func updateNSView(_ view:Probe,context:Context){view.configure(self)}
+    static func dismantleNSView(_ view:Probe,coordinator:()){view.detach()}
+}
+@available(macOS 13.0,*)
+struct OMPViewportGrid<Tile:View>:View{
+    let rows:[OMPLibraryGridRow]
+    let contextKey:String
+    let keyboardRow:Int?
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let gap:CGFloat
+    let viewportHeight:CGFloat
+    let tile:(MediaEntry)->Tile
+    @OMPState private var window:Range<Int>?
+    var body:some View{
+        let pitch=tileHeight+gap
+        let count=rows.count
+        let initial=0..<min(count,max(1,Int(ceil(max(0,viewportHeight)/max(1,pitch)))+3))
+        let proposed=window ?? initial
+        let active=proposed.lowerBound<count ? proposed.lowerBound..<min(count,proposed.upperBound):initial
+        let total=count>0 ? CGFloat(count)*pitch-gap:0
+        VStack(spacing:0){
+            Color.clear.frame(height:CGFloat(active.lowerBound)*pitch).accessibilityHidden(true).allowsHitTesting(false)
+            ForEach(rows[active]){row in
+                OMPFixedLibraryGridRowLayout(tileWidth:tileWidth,tileHeight:tileHeight,rowWidth:rowWidth,spacing:gap){
+                    ForEach(row.entries){item in tile(item)}
+                }.frame(width:rowWidth,height:tileHeight,alignment:.leading)
+                    .padding(.bottom,gap)
+            }
+            Color.clear.frame(height:max(0,CGFloat(count-active.upperBound)*pitch)).accessibilityHidden(true).allowsHitTesting(false)
+        }.frame(width:rowWidth,height:total,alignment:.topLeading)
+            .clipped()
+            .background(OMPGridViewportProbe(contextKey:contextKey,count:count,pitch:pitch,keyboardRow:keyboardRow){next in
+                if window != next{window=next}
+            }.allowsHitTesting(false).accessibilityHidden(true))
+            .frame(maxWidth:.infinity)
+            .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
+    }
+}
+// .144 experiment: retain a fixed AppKit document surface and recycle row
+// hosting views instead of publishing a SwiftUI range for every viewport step.
+// The original native scroll view, scroll memory, tile actions and menus stay intact.
+@available(macOS 13.0,*)
+private let ompRecycledGridPoolLimit:Int=ProcessInfo.processInfo.physicalMemory<=8_589_934_592 ? 8:12
+private let ompLegacyRecycledLayoutSchedule=UserDefaults.standard.bool(forKey:"media.library.legacyRecycledLayoutSchedule")
+// A recycled host is a stable shell. ForEach still owns MediaEntry identity.
+private let ompLegacyRecycledRootIdentity=ProcessInfo.processInfo.environment["OMP_GRID_ROW_IDENTITY"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.useLegacyRecycledRootIdentity")
+private let ompLegacyGridParkedPool=ProcessInfo.processInfo.environment["OMP_GRID_PARKED_POOL"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyGridParkedPool")
+private func ompGridCanPark(deferred:Bool,legacy:Bool,parked:Int,detached:Int,limit:Int)->Bool{
+    deferred && !legacy && parked<2 && parked+detached<limit
+}
+private func ompRecycledRootIdentity(contextKey:String,rowID:String)->String{
+    ompLegacyRecycledRootIdentity ? rowID:contextKey
+}
+// Benchmark-only attribution for the exact scroll view; no score inputs.
+@MainActor
+// Grid refresh v2 diagnostics attribute ~98.6% of synchronous refresh
+// time to the explicit CA commit. Let the existing AppKit run-loop
+// transaction batch pure-scroll changes; keep the explicit path for
+// initial, idle stationary and focused configuration refreshes and rollback.
+private let ompLegacyRecycledGridCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyRecycledGridCommit")
+private let ompLegacyDirtyScrollCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "pure_scroll" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyDirtyScrollCommit")
+private let ompLegacyStationaryDirtyScrollCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "moving_only" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyStationaryDirtyScrollCommit")
+// Retain the v7 active-scroll-only dirty policy for A/B and rollback.
+private let ompLegacyIdleStationaryDirtyCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "active_dirty" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyIdleStationaryDirtyCommit")
+private func ompGridUsesDeferredCommit(dirty:Bool,hasPreviousRange:Bool,legacy:Bool)->Bool{
+    !dirty && hasPreviousRange && !legacy
+}
+private func ompGridCoalescesDirtyScroll(dirty:Bool,hasPreviousRange:Bool,rangeChanged:Bool,scrollBusy:Bool,hasFocus:Bool,legacy:Bool,stationaryRollback:Bool,idleStationaryRollback:Bool)->Bool{
+    dirty && hasPreviousRange && !hasFocus && !legacy && (rangeChanged || (!stationaryRollback && (scrollBusy || !idleStationaryRollback)))
+}
+private func ompGridDirtyCommitReason(hasPreviousRange:Bool,rangeChanged:Bool,scrollBusy:Bool,hasFocus:Bool,legacy:Bool,stationaryRollback:Bool,idleStationaryRollback:Bool)->String{
+    if legacy{return "explicit_rollback"}
+    if !hasPreviousRange{return "explicit_no_previous_range"}
+    if hasFocus{return "explicit_focused"}
+    if rangeChanged{return "implicit_dirty_scroll"}
+    if stationaryRollback{return "explicit_stationary_rollback"}
+    if scrollBusy{return "implicit_dirty_stationary_scroll"}
+    return idleStationaryRollback ? "explicit_stationary_range":"implicit_dirty_idle_stationary"
+}
+private func ompGridTransactionEnd(deferred:Bool,begin:()->Void,commit:@escaping ()->Void,read:()->Bool,set:@escaping (Bool)->Void)->()->Void{
+    if deferred{
+        let previous=read();set(true)
+        return {set(previous)}
+    }
+    begin();set(true)
+    return commit
+}
+final class OMPGridScrollProbe{
+    private static var active:OMPGridScrollProbe?
+    private let target:ObjectIdentifier
+    private var refreshes=0,dirtyRefreshes=0,created=0,reused=0,rebound=0,frameWrites=0
+    private var refreshMs=0.0,maxRefreshMs=0.0
+    private var dirtyTransactionCounts:[String:Int]=[:]
+    private var dirtyRefreshMaxMs:[String:Double]=[:]
+    private var phaseMs:[String:Double]=[:],phaseMaxMs:[String:Double]=[:],phaseCounts:[String:Int]=[:]
+    func measure<T>(_ phase:String,_ work:()->T)->T{
+        let start=ProcessInfo.processInfo.systemUptime
+        defer{
+            let ms=(ProcessInfo.processInfo.systemUptime-start)*1000
+            phaseMs[phase,default:0]+=ms;phaseMaxMs[phase]=max(phaseMaxMs[phase] ?? 0,ms)
+            phaseCounts[phase,default:0]+=1
+        }
+        return work()
+    }
+    private init(_ scroll:AnyObject){target=ObjectIdentifier(scroll)}
+    static func begin(_ scroll:AnyObject)->OMPGridScrollProbe{
+        let probe=OMPGridScrollProbe(scroll);active=probe;return probe
+    }
+    static func current(_ scroll:AnyObject)->OMPGridScrollProbe?{
+        guard let active,active.target==ObjectIdentifier(scroll) else{return nil}
+        return active
+    }
+    func finish(){if Self.active === self{Self.active=nil}}
+    func recordRefresh(ms:Double,dirty:Bool,dirtyReason:String?,created:Int,reused:Int,rebound:Int,frameWrites:Int){
+        refreshes+=1;if dirty{dirtyRefreshes+=1}
+        if let dirtyReason{
+            dirtyTransactionCounts[dirtyReason,default:0]+=1
+            dirtyRefreshMaxMs[dirtyReason]=max(dirtyRefreshMaxMs[dirtyReason] ?? 0,ms)
+        }
+        self.created+=created;self.reused+=reused;self.rebound+=rebound;self.frameWrites+=frameWrites
+        refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
+    }
+    func report()->[String:Any]{
+        ["policy":"recycled-grid-refresh-v8","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":(ompLegacyStationaryDirtyScrollCommit ? "implicit_scroll_and_moving_dirty":(ompLegacyIdleStationaryDirtyCommit ? "implicit_scroll_and_active_dirty":"implicit_scroll_and_unfocused_dirty"))),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+         "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
+         "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
+    }
+}
+@available(macOS 13.0,*)
+struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
+    let rows:[OMPLibraryGridRow]
+    let contextKey:String
+    let keyboardRow:Int?
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let gap:CGFloat
+    let viewportHeight:CGFloat
+    let tile:(MediaEntry)->Tile
+    var total:CGFloat{rows.isEmpty ? 0:CGFloat(rows.count)*(tileHeight+gap)-gap}
+    final class Surface:NSView{
+        override var isFlipped:Bool{true}
+        private var rowCount=0
+        private var pitch:CGFloat=1
+        private var rowWidth:CGFloat=1
+        private var rowHeight:CGFloat=1
+        private var tileWidth:CGFloat=1
+        private var contextKey=""
+        private var keyboardRow:Int?
+        private var pendingKeyboardRow:Int?
+        private var makeRow:((Int)->AnyView)?
+        private weak var clip:NSClipView?
+        private var active:[Int:NSHostingView<AnyView>]=[:]
+        private var pool:[NSHostingView<AnyView>]=[]
+        // Up to two hidden spare hosts share the existing pool budget.
+        private var parked:[NSHostingView<AnyView>]=[]
+        private var trimObserver:NSObjectProtocol?
+        private var queued=false
+        private var dirty=true
+        private var lastRange:Range<Int>?
+        private var lastSurfaceSize=CGSize.zero
+        override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
+        func configure(_ value:OMPRecycledGrid,_ context:Context){
+            let nextPitch=max(1,value.tileHeight+value.gap)
+            if contextKey != value.contextKey{
+                contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
+            }else if keyboardRow != value.keyboardRow{
+                keyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
+            }
+            if rowCount != value.rows.count || pitch != nextPitch || rowWidth != value.rowWidth ||
+                rowHeight != value.tileHeight || tileWidth != value.tileWidth{lastRange=nil}
+            rowCount=value.rows.count;pitch=nextPitch;rowWidth=value.rowWidth;rowHeight=value.tileHeight;tileWidth=value.tileWidth
+            let locale=context.environment.locale,scheme=context.environment.colorScheme
+            let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
+            let font=context.environment.font,control=context.environment.controlSize
+            makeRow={index in
+                let row=value.rows[index]
+                return AnyView(OMPFixedLibraryGridRowLayout(tileWidth:value.tileWidth,tileHeight:value.tileHeight,rowWidth:value.rowWidth,spacing:value.gap){
+                    ForEach(row.entries){item in value.tile(item)}
+                }.frame(width:value.rowWidth,height:value.tileHeight,alignment:.topLeading)
+                    .id(ompRecycledRootIdentity(contextKey:value.contextKey,rowID:row.id)).environment(\.locale,locale).environment(\.colorScheme,scheme)
+                    .environment(\.layoutDirection,direction).environment(\.isEnabled,enabled)
+                    .environment(\.font,font).environment(\.controlSize,control)
+                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
+            }
+            installTrimObserverIfNeeded();dirty=true;schedule()
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window==nil{detach()}else{schedule()}
+        }
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
+        override func layout(){
+            super.layout()
+            let size=bounds.size
+            if ompLegacyRecycledLayoutSchedule || dirty || lastRange == nil || lastSurfaceSize != size{
+                lastSurfaceSize=size
+                schedule()
+            }
+        }
+        private func installTrimObserverIfNeeded(){
+            guard trimObserver==nil else{return}
+            trimObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPTrimRecycledViews"),object:nil,queue:.main){[weak self] _ in
+                self?.clearPool()
+            }
+        }
+        private func clearParked(){
+            for host in parked{host.removeFromSuperview()}
+            parked.removeAll()
+        }
+        private func clearPool(){clearParked();pool.removeAll()}
+        private func detach(){
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;clearPool()
+        }
+        func stop(){
+            if let trimObserver{NotificationCenter.default.removeObserver(trimObserver);self.trimObserver=nil}
+            detach();makeRow=nil;active.values.forEach{$0.removeFromSuperview()};active.removeAll();pool.removeAll()
+        }
+        deinit{
+            if let trimObserver{NotificationCenter.default.removeObserver(trimObserver)}
+            NotificationCenter.default.removeObserver(self)
+        }
+        @objc private func clipChanged(_ notification:Notification){schedule()}
+        private func schedule(){
+            guard window != nil,!queued else{return};queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return};self.queued=false;self.refresh()
+            }
+        }
+        private func refresh(){
+            guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
+            if rowCount<=0{
+                clearParked()
+                if !active.isEmpty{
+                    for host in active.values{
+                        host.removeFromSuperview()
+                        if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    }
+                    active.removeAll();lastRange=nil;dirty=false
+                }
+                return
+            }
+            let native=scroll.contentView
+            if clip !== native{
+                detach();clip=native;native.postsBoundsChangedNotifications=true
+                NotificationCenter.default.addObserver(self,selector:#selector(clipChanged(_:)),name:NSView.boundsDidChangeNotification,object:native)
+            }
+            if let row=pendingKeyboardRow,row>=0,row<rowCount{
+                pendingKeyboardRow=nil
+                let center=convert(NSPoint(x:0,y:(CGFloat(row)+0.5)*pitch),to:native)
+                var request=native.bounds;request.origin.y=center.y-request.height/2
+                let clamped=native.constrainBoundsRect(request)
+                if clamped.origin != native.bounds.origin{native.scroll(to:clamped.origin);scroll.reflectScrolledClipView(native)}
+            }
+            let visible=convert(native.bounds,from:native)
+            guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
+            let first=Int(max(0,min(CGFloat(rowCount-1),floor(visible.minY/pitch))))
+            let end=Int(max(CGFloat(first+1),min(CGFloat(rowCount),ceil(visible.maxY/pitch))))
+            let range=max(0,first-2)..<min(rowCount,end+2)
+            guard dirty || range != lastRange else{return}
+            let updateExisting=dirty
+            let pureScroll=ompGridUsesDeferredCommit(dirty:updateExisting,hasPreviousRange:lastRange != nil,legacy:ompLegacyRecycledGridCommit)
+            let responder=window?.firstResponder as? NSView
+            // V298 measured all four dirty commits in stationary row ranges.
+            // During native scroll activity, the overscan range may stay
+            // unchanged even while the clip moves. Batch this case too,
+            // preserving dirty rebinds, focus and pool handling. In .317 the
+            // remaining stationary commits cost 4.67/4.89 ms during grid
+            // traversals. Coalesce unfocused stationary updates even after
+            // the scroll activity window; preserve all rebinds and frames.
+            // Geometry and context changes still invalidate lastRange.
+            let hadPreviousRange=lastRange != nil,rangeChanged=lastRange != range
+            let hasDirtyFocus=updateExisting && (responder === self || responder?.isDescendant(of:self) == true)
+            let dirtyRollback=updateExisting && (ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
+            let stationaryRollback=updateExisting && ompLegacyStationaryDirtyScrollCommit
+            let scrollBusy=updateExisting && hadPreviousRange && !rangeChanged && OMPScrollActivity.busy
+            let deferredCommit=pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
+                hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
+                hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
+                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit)
+            dirty=false;lastRange=range
+            let probe=OMPGridScrollProbe.current(scroll)
+            let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
+            let dirtyReason=probe != nil && updateExisting ? ompGridDirtyCommitReason(
+                hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
+                hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
+                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit):nil
+            // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
+            // is still reflected in the existing gap metric.
+            func timed<T>(_ phase:String,_ work:()->T)->T{
+                guard let probe else{return work()}
+                return probe.measure(phase,work)
+            }
+            func bindRow(_ host:NSHostingView<AnyView>,_ index:Int){
+                let root=timed("makeRow"){makeRow(index)}
+                timed("rootAssign"){host.rootView=root}
+            }
+            var created=0,reusedCount=0,rebound=0,frameWrites=0
+            defer{
+                if let probe,let probeStart{
+                    probe.recordRefresh(ms:(ProcessInfo.processInfo.systemUptime-probeStart)*1000,dirty:updateExisting,
+                        dirtyReason:dirtyReason,created:created,reused:reusedCount,rebound:rebound,frameWrites:frameWrites)
+                }
+            }
+            let finishTransaction=ompGridTransactionEnd(deferred:deferredCommit,
+                begin:{CATransaction.begin()},commit:{CATransaction.commit()},
+                read:{CATransaction.disableActions()},set:{CATransaction.setDisableActions($0)})
+            defer{
+                // An implicit scope is not a measured commit; end-to-end
+                // wake gaps still include the run-loop's eventual CA flush.
+                timed(deferredCommit ? "implicitScopeRestore":"transactionCommit"){finishTransaction()}
+            }
+            // For pure scrolling, exchange outgoing and incoming rows on
+            // the same document surface without a window detach/attach cycle.
+            // Keep the original detached pool path for configuration updates
+            // and rows containing the current first responder.
+            if !pureScroll{timed("clearParked"){clearParked()}}
+            var attachedReuse:[NSHostingView<AnyView>]=[]
+            for index in Array(active.keys) where !range.contains(index){
+                if let host=active.removeValue(forKey:index){
+                    if !updateExisting,host.superview === self,
+                       responder !== host,responder?.isDescendant(of:host) != true{
+                        attachedReuse.append(host)
+                    }else{
+                        timed("detach"){host.removeFromSuperview()}
+                        if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
+                    }
+                }
+            }
+            for index in range{
+                let target=NSRect(x:0,y:CGFloat(index)*pitch,width:rowWidth,height:rowHeight)
+                if let host=active[index]{
+                    if updateExisting{bindRow(host,index);if probe != nil{rebound+=1}}
+                    if host.frame != target{timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}}
+                }else{
+                    let host:NSHostingView<AnyView>
+                    var wasParked=false
+                    if let reused=attachedReuse.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else if let reused=parked.popLast(){host=reused;wasParked=true;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else if let reused=pool.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
+                    else{
+                        let root=timed("makeRow"){makeRow(index)}
+                        host=timed("hostCreate"){let view=NSHostingView(rootView:root);view.sizingOptions=[];return view}
+                        if probe != nil{created+=1}
+                    }
+                    timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}
+                    if host.superview !== self{timed("attach"){self.addSubview(host)}}
+                    if wasParked{timed("unpark"){host.isHidden=false}}
+                    active[index]=host
+                }
+            }
+            // Shrinking the visible range still retires surplus rows and
+            // respects the original memory ceiling.
+            for host in attachedReuse{
+                // A small hidden pool avoids repeated window attach on range
+                // oscillation. Never park focused rows or configuration work.
+                let currentResponder=window?.firstResponder as? NSView
+                if ompGridCanPark(deferred:pureScroll,legacy:ompLegacyGridParkedPool,parked:parked.count,detached:pool.count,limit:ompRecycledGridPoolLimit),
+                   host.superview === self,currentResponder !== host,currentResponder?.isDescendant(of:host) != true{
+                    timed("park"){host.isHidden=true};parked.append(host)
+                }else{
+                    timed("detach"){host.removeFromSuperview()}
+                    if pool.count+parked.count<ompRecycledGridPoolLimit{pool.append(host)}
+                }
+            }
+        }
+    }
+    func makeNSView(context:Context)->Surface{let view=Surface(frame:.zero);view.configure(self,context);return view}
+    func updateNSView(_ view:Surface,context:Context){view.configure(self,context)}
+    static func dismantleNSView(_ view:Surface,coordinator:()){view.stop()}
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:Surface,context:Context)->CGSize?{CGSize(width:rowWidth,height:total)}
+}
+enum OMPLibraryGridEngine{
+    // The launch-only override is invariant; avoid rebuilding the process
+    // environment dictionary during repeated SwiftUI grid evaluations.
+    private static let requestedEngine=ProcessInfo.processInfo.environment["OMP_GRID_ENGINE"]
+    static var recycledEnabled:Bool{
+        viewportEnabled && requestedEngine != "viewport" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyRecycledGrid")
+    }
+    static var viewportEnabled:Bool{
+        nativeFixed && requestedEngine != "columns" &&
+        !UserDefaults.standard.bool(forKey:"media.library.useLegacyViewportGrid") &&
+        !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
+    }
+    static let nativeFixed=requestedEngine != "rows"
+        && !UserDefaults.standard.bool(forKey:"media.library.useLegacyGridRows")
+}
+final class OMPFileFacts {
+    let normalizedSearchIndex=OMPNormalizedSearchIndex()
+    private var channelBase:(key:OMPChannelBaseKey,rows:[MediaEntry])?
+    private var channelBaseGroups:(key:OMPChannelBaseGroupsKey,groups:[OMPChannelFolder])?
+    func baseChannels(key:OMPChannelBaseKey,build:()->[MediaEntry])->[MediaEntry]{
+        if let cached=channelBase,cached.key==key{return cached.rows}
+        let rows=build()
+        channelBase=(key,rows);channelBaseGroups=nil
+        return rows
+    }
+    func baseChannelGroups(key:OMPChannelBaseGroupsKey,build:()->[OMPChannelFolder])->[OMPChannelFolder]{
+        if let cached=channelBaseGroups,cached.key==key{return cached.groups}
+        let groups=build()
+        channelBaseGroups=(key,groups)
+        return groups
+    }
+    var channelPresentation:(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],rows:[MediaEntry])?
+    private var channelListKey:OMPChannelPresentationKey?
+    private var channelListOpen:Set<String>=[]
+    private var channelListForced=false
+    private var channelList:[OMPChannelListRow]=[]
+    func rowsForChannels(key:OMPChannelPresentationKey,folders:[OMPChannelFolder],open:Set<String>,forceOpen:Bool)->[OMPChannelListRow]{
+        if channelListKey==key,channelListOpen==open,channelListForced==forceOpen{return channelList}
+        var rows:[OMPChannelListRow]=[]
+        for folder in folders{
+            let expanded=open.contains(folder.id) || forceOpen
+            rows.append(.header(folder,expanded))
+            if expanded{for item in folder.entries{rows.append(.channel(item))}}
+        }
+        channelListKey=key;channelListOpen=open;channelListForced=forceOpen;channelList=rows
+        return rows
+    }
+    var visibleKey:OMPVisibleLibraryKey?
+    var visible:[MediaEntry]=[]
+    private var views:[OMPVisibleLibraryKey:[MediaEntry]]=[:]
+    private var viewOrder:[OMPVisibleLibraryKey]=[]
+    private var cachedRevision:UInt64?
+    // Reuse stable grid slices across tab changes as well as repeated layout.
+    // Keep a small bounded LRU of immutable rosters, cleared on revision change.
+    private struct GridKey:Hashable{
+        let roster:OMPVisibleLibraryKey
+        let columns:Int
+    }
+    private var gridViews:[GridKey:[OMPLibraryGridRow]]=[:]
+    private var gridOrder:[GridKey]=[]
+    private func clearGridViews(){gridViews.removeAll();gridOrder.removeAll()}
+    func rowsForGrid(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int)->[OMPLibraryGridRow]{
+        guard let key else{return OMPLibraryGridRow.make(entries,columns:columns)}
+        let index=GridKey(roster:key,columns:columns)
+        if let cached=gridViews[index]{
+            if gridOrder.last != index{gridOrder.removeAll{$0==index};gridOrder.append(index)}
+            return cached
+        }
+        let rows=OMPLibraryGridRow.make(entries,columns:columns)
+        gridViews[index]=rows;gridOrder.append(index)
+        while gridOrder.count>6{gridViews.removeValue(forKey:gridOrder.removeFirst())}
+        return rows
+    }
+    // Share the deduplicated, visibility-checked base library across tabs.
+    // The revision already covers library/queue membership, hidden folders
+    // and source masks. Preserve the first occurrence in the original order.
+    private var baseRevision:UInt64?
+    private var baseRows:[MediaEntry]=[]
+    private var baseKinds:[String:[MediaEntry]]=[:]
+    private var cachedLibraryPlaylists:(revision:UInt64,rows:[MediaEntry])?
+    func libraryPlaylists(revision:UInt64,build:()->[MediaEntry])->[MediaEntry]{
+        if let cached=cachedLibraryPlaylists,cached.revision==revision{return cached.rows}
+        let rows=build()
+        cachedLibraryPlaylists=(revision,rows)
+        return rows
+    }
+    private var directoryCacheRevision:UInt64?
+    private var directoryPaths:[String:String]=[:]
+    func directoryPath(for item:MediaEntry,revision:UInt64)->String{
+        if directoryCacheRevision != revision{
+            directoryPaths.removeAll(keepingCapacity:true)
+            directoryCacheRevision=revision
+        }
+        if let cached=directoryPaths[item.id]{return cached}
+        let path=item.url.deletingLastPathComponent().path
+        if directoryPaths.count>=8192{directoryPaths.removeAll(keepingCapacity:true)}
+        directoryPaths[item.id]=path
+        return path
+    }
+    func baseLibrary(revision:UInt64,filter:String,build:()->[MediaEntry],allows:(MediaEntry)->Bool)->[MediaEntry]{
+        if baseRevision != revision{
+            var seen=Set<String>(),rows=[MediaEntry](),kinds=[String:[MediaEntry]]()
+            let source=build()
+            let useRust=LibraryTools.rustDedupEnabled
+            let candidates=useRust ? OMPPlaylistTools.unique(source):source
+            // A cold Home roster rebuild grows both collections repeatedly.
+            // Bound the reservation so duplicate/hidden-heavy huge libraries
+            // do not retain capacity proportional to the unfiltered input.
+            let capacity=min(candidates.count,4096)
+            if !useRust{seen.reserveCapacity(capacity)}
+            rows.reserveCapacity(capacity)
+            for item in candidates{
+                guard (useRust || seen.insert(item.id).inserted),allows(item) else{continue}
+                rows.append(item)
+                kinds[item.kind.rawValue,default:[]].append(item)
+            }
+            baseRows=rows;baseKinds=kinds;baseRevision=revision
+        }
+        return filter=="all" ? baseRows:(baseKinds[filter] ?? [])
+    }
+    // Recent/favorites have a distinct source and deduplication order.
+    // Keep one filtered snapshot per section, independent of display sorting.
+    private var specialRows:[String:(revision:UInt64,history:UInt64,filter:String,rows:[MediaEntry])]=[:]
+    func specialLibrary(section:String,revision:UInt64,history:UInt64,filter:String,build:()->[MediaEntry],allows:(MediaEntry)->Bool)->[MediaEntry]{
+        if let cached=specialRows[section],cached.revision==revision,cached.history==history,cached.filter==filter{return cached.rows}
+        var seen=Set<String>()
+        let rows=build().filter{item in
+            seen.insert(item.id).inserted && (filter=="all" || item.kind.rawValue==filter) && allows(item)
+        }
+        specialRows[section]=(revision,history,filter,rows)
+        return rows
+    }
+    func invalidateViews(){
+        specialRows.removeAll()
+        channelBase=nil;channelBaseGroups=nil
+        channelPresentation=nil;channelListKey=nil;channelList=[];channelListOpen=[]
+        visibleKey=nil;visible=[]
+        clearGridViews()
+        views.removeAll();viewOrder.removeAll();cachedRevision=nil
+        baseRevision=nil;baseRows=[];baseKinds=[:];cachedLibraryPlaylists=nil
+        directoryCacheRevision=nil;directoryPaths.removeAll(keepingCapacity:true)
+    }
+    func cachedView(_ key:OMPVisibleLibraryKey)->[MediaEntry]?{
+        // Old revisions cannot match any future lookup. Retain the LRU
+        // across navigation within the same revision, not across mutations.
+        if cachedRevision != key.revision{
+            views.removeAll();viewOrder.removeAll();cachedRevision=key.revision
+            if visibleKey?.revision != key.revision{visibleKey=nil;visible=[]}
+            clearGridViews()
+        }
+        guard let rows=views[key] else{return nil}
+        if viewOrder.last != key{viewOrder.removeAll{$0==key};viewOrder.append(key)}
+        return rows
+    }
+    func rememberView(_ key:OMPVisibleLibraryKey,_ rows:[MediaEntry]){
+        views[key]=rows;viewOrder.removeAll{$0==key};viewOrder.append(key)
+        while viewOrder.count>16{views.removeValue(forKey:viewOrder.removeFirst())}
+    }
+    var sizes:[String:Int64]=[:]
+    var dates:[String:Date]=[:]
+    private var sizeLabels:[Int64:String]=[:]
+    func sizeLabel(_ size:Int64)->String{
+        if let cached=sizeLabels[size]{return cached}
+        let label=ByteCountFormatter.string(fromByteCount:size,countStyle:.file)
+        if sizeLabels.count>=4096{sizeLabels.removeAll(keepingCapacity:true)}
+        sizeLabels[size]=label
+        return label
+    }
+}
+
+
+
+// Stable presentation-only labels: keep live Button actions in PlayerView.
+struct OMPWindowIconLabel:View,Equatable{
+    static let side:CGFloat=40
+    let symbol:String
+    var body:some View{
+        Image(systemName:symbol).font(.system(size:17,weight:.medium))
+            .frame(width:Self.side,height:Self.side).contentShape(Rectangle())
+    }
+}
+struct OMPLibraryFilterLabel:View,Equatable{
+    let title:String
+    let symbol:String
+    let selected:Bool
+    let accent:Color
+    var body:some View{
+        Label(title,systemImage:symbol).font(.system(size:12,weight:.medium))
+            .padding(.horizontal,9).frame(height:34)
+            .background(selected ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
+            .contentShape(Rectangle())
+    }
+}
