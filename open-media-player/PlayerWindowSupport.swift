@@ -265,6 +265,12 @@ enum OMPFullscreenDeferredPhases{
     }
     static func finish()->[String:Double]{token=nil;return values}
 }
+private func ompMusicGeometryIsolationEnabled(engine:String?,legacy:Bool)->Bool{
+    !legacy && (engine==nil || engine=="geometry")
+}
+private func ompMusicGeometryIsolationEligible(enabled:Bool,styleChanged:Bool,frameChanged:Bool,active:Bool,key:Bool,visible:Bool,blocked:Bool,liveResize:Bool,animated:Bool,ownsRoot:Bool)->Bool{
+    enabled && styleChanged && frameChanged && active && key && visible && !blocked && !liveResize && !animated && ownsRoot
+}
 final class OMPPhotoWindowSnapshot{
     // Only populated by opt-in local benchmarking; no file I/O or logging
     // inside the native window transaction. Keep measured work synchronous.
@@ -359,6 +365,61 @@ final class OMPPhotoWindowSnapshot{
     // Preserve for explicit A/B only; use the original transaction by default.
     static let isolatedMusicStyle=ProcessInfo.processInfo.environment["OMP_FULLSCREEN_ENGINE"] == "isolated" &&
         !UserDefaults.standard.bool(forKey:"media.fullscreen.useLegacyStyle")
+    // .61: fifteen valid rounds show both style and frame mutation dominating
+    // music fullscreen. Unlike .124, keep the lightweight root through both
+    // geometry changes, then reattach the same live host once at the final frame.
+    // Music only. Keep legacy and style-only paths for direct A/B and rollback.
+    static let musicGeometryIsolation=ompMusicGeometryIsolationEnabled(engine:ProcessInfo.processInfo.environment["OMP_FULLSCREEN_ENGINE"],
+        legacy:UserDefaults.standard.bool(forKey:"media.fullscreen.useLegacyStyle"))
+    func beginMusicGeometryIsolation(entering:Bool)->(()->Void)?{
+        guard Self.musicGeometryIsolation,let window,let content=window.contentView,
+              let screen=window.screen ?? NSScreen.main,content.bounds.width>1,content.bounds.height>1 else{return nil}
+        let targetStyle:NSWindow.StyleMask=entering ? [.resizable]:style
+        let targetFrame=entering ? screen.frame:frame
+        let controller=window.contentViewController
+        let responder=window.firstResponder as? NSView
+        let blocked=window.attachedSheet != nil || !(window.childWindows?.isEmpty ?? true) ||
+            NSApp.modalWindow != nil || window.ompBlockingModalChild != nil || window.isMiniaturized ||
+            window.styleMask.contains(.fullScreen) || (responder as? NSTextView)?.isFieldEditor == true
+        guard ompMusicGeometryIsolationEligible(enabled:Self.musicGeometryIsolation,styleChanged:window.styleMask != targetStyle,
+            frameChanged:window.frame != targetFrame,active:NSApp.isActive,key:window.isKeyWindow,visible:window.isVisible,
+            blocked:blocked,liveResize:content.inLiveResize,animated:Self.legacyAnimatedFrame,
+            ownsRoot:controller==nil || controller?.view === content) else{return nil}
+        func mutate(_ work:()->Void){
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration=0
+            NSAnimationContext.current.allowsImplicitAnimation=false
+            let previous=CATransaction.disableActions()
+            CATransaction.setDisableActions(true)
+            defer{CATransaction.setDisableActions(previous);NSAnimationContext.endGrouping()}
+            work()
+        }
+        var start=ProcessInfo.processInfo.systemUptime
+        let placeholder=NSView(frame:content.bounds)
+        placeholder.wantsLayer=true
+        placeholder.layer?.backgroundColor=NSColor.black.cgColor
+        mutate{
+            if controller != nil{window.contentViewController=nil}
+            window.contentView=placeholder
+        }
+        markPhase("isolateHost",&start)
+        return {
+            let finalFrame=window.frame
+            var start=ProcessInfo.processInfo.systemUptime
+            mutate{
+                if let controller{window.contentViewController=controller}
+                else{window.contentView=content}
+                self.markPhase("restoreHost",&start)
+                if window.frame != finalFrame{
+                    window.setFrame(finalFrame,display:false,animate:false)
+                    self.markPhase("isolationFrameCorrection",&start)
+                }
+                if let responder,window.isKeyWindow,responder.window === window{window.makeFirstResponder(responder)}
+                content.needsDisplay=true
+                self.markPhase("isolationRestoreResponder",&start)
+            }
+        }
+    }
     // AppKit can rebuild the view hierarchy when styleMask changes. For
     // music only, try performing that operation with a lightweight temporary
     // root. Retain the *same* live controller/view, window and responder.
@@ -477,7 +538,10 @@ final class OMPPhotoWindowSnapshot{
         window.ompSyncUtilityLevels()
         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
         markPhase("windowLevel", &phaseStart)
-        changeStyle(style,in:window,isolate:isolateContent)
+        var finishGeometryIsolation=isolateContent ? beginMusicGeometryIsolation(entering:false):nil
+        defer{finishGeometryIsolation?()}
+        phaseStart=ProcessInfo.processInfo.systemUptime
+        changeStyle(style,in:window,isolate:isolateContent && finishGeometryIsolation==nil)
         recordRestoreFocus("afterStyle",window)
         phaseStart=ProcessInfo.processInfo.systemUptime
         if window.titleVisibility != titleVisibility{window.titleVisibility=titleVisibility}
@@ -492,6 +556,10 @@ final class OMPPhotoWindowSnapshot{
         markPhase("windowChrome", &phaseStart)
         transitionFrame(frame,in:window,animated:animated)
         markPhase("frame", &phaseStart)
+        if let finish=finishGeometryIsolation{
+            finish();finishGeometryIsolation=nil
+            phaseStart=ProcessInfo.processInfo.systemUptime
+        }
         if !frameChanged{window.contentView?.needsLayout=true}
         func restoreWindowOwnershipIfNeeded(){
             guard NSApp.isActive,window.isVisible,!window.isMiniaturized,

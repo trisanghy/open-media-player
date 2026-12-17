@@ -192,7 +192,9 @@ extension PlayerView{
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         guard let window=candidate?.ompModalParent ?? candidate,window.ompBlockingModalChild==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
-        snapshot?.prepareBorderlessStyle(isolateContent:true)
+        var finishGeometryIsolation=snapshot?.beginMusicGeometryIsolation(entering:true)
+        defer{finishGeometryIsolation?()}
+        snapshot?.prepareBorderlessStyle(isolateContent:finishGeometryIsolation==nil)
         if showSleepTimer{showSleepTimer=false}
         if showCastPicker{showCastPicker=false}
         if showTransportOptions{showTransportOptions=false}
@@ -211,6 +213,7 @@ extension PlayerView{
         guard let snapshot else{return}
         musicFullscreenSnapshot=snapshot
         snapshot.fillScreen(borderless:true,hideSystemChrome:true,animated:!reduceMotion)
+        if let finish=finishGeometryIsolation{finish();finishGeometryIsolation=nil}
         refreshNotchInset()
         DispatchQueue.main.asyncAfter(deadline:.now()+(reduceMotion ? 0.25:0.35)){
             guard musicFullscreen,musicFullscreenRequest==request,musicFullscreenWindow === window else{return}

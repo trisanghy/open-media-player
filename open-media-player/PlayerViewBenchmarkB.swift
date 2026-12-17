@@ -310,7 +310,7 @@ extension PlayerView{
                     "libraryEngine":OMPFixedLibraryHost.enabled ? "appkit_fixed_host":"swiftui_inline",
                     "libraryGridEngine":OMPLibraryGridEngine.nativeFixed && libraryLayoutDirection == .leftToRight ? (OMPLibraryGridEngine.recycledEnabled ? "appkit_recycled_rows":OMPLibraryGridEngine.viewportEnabled ? "fixed_viewport_rows":"lazy_fixed_columns"):"lazy_rows",
                     "thumbnailLayoutEngine":OMPMediaThumbnail.flatLayers ? "fixed_flat_layers":"legacy_overlays",
-                    "musicFullscreenEngine":OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style",
+                    "musicFullscreenEngine":OMPPhotoWindowSnapshot.musicGeometryIsolation ? "geometry_isolation_candidate":(OMPPhotoWindowSnapshot.isolatedMusicStyle ? "isolated_style_candidate":"legacy_style"),
                     "playerShellEngine":OMPPlayerShellEngine.fixed && libraryLayoutDirection == .leftToRight ? "fixed_proposal":"stack",
                     "startupVariantTiming":Self.startupVariantTiming,
                     "startupVariantEligible": !Self.legacyEagerStartupTransport && !Self.legacyEagerStartupLibrary && !Self.legacyEagerStartupModalHosts && state.startupCriticalVariantEligible && !OMPLaunchFlags.ci && OMPLaunchFlags.layoutReport == nil,
