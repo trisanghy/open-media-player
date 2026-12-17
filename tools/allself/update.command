@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.46. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.47. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.46.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.47.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.46')
+    return w.replace('4.57','5.47')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.46: the transcript that the native app already mirrors is also a
+# 5.47: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6632,7 +6632,7 @@ edit('main.swift',mirror_receipt_swift558)
 
 
 
-# 5.46: explicit CI/test modes only; normal installation never runs suites.
+# 5.47: explicit CI/test modes only; normal installation never runs suites.
 s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
 s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
 # Runtime preparation is optional, never part of the normal build.
@@ -6667,7 +6667,7 @@ if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.onc
 
 
 
-# 5.46: one shared configurable manual-chat limit. Count confirmed NEW
+# 5.47: one shared configurable manual-chat limit. Count confirmed NEW
 # sends on this conversation, not historical messages, and never clamp the
 # stored count when the user lowers or raises the limit.
 def chat_limit_web559(w):
@@ -6728,7 +6728,7 @@ edit('main.swift',chat_limit_swift559)
 
 
 
-# 5.46: static composed-DOM projection. Preserve card/grid layout without
+# 5.47: static composed-DOM projection. Preserve card/grid layout without
 # executing page code inside the native viewer or bypassing frame boundaries.
 RICH_LAYOUT560=r"""
  const layoutRich560=()=>{
@@ -6858,7 +6858,7 @@ edit('main.swift',rich_label560)
 
 
 
-# 5.46: use Chrome's observed current message attributes rather than
+# 5.47: use Chrome's observed current message attributes rather than
 # guessing roles from old test IDs or localized page headings.
 MODERN_TURNS561=r"""
  const modernTurns561=()=>{
@@ -6919,13 +6919,91 @@ def modern_swift561(w):
 edit('main.swift',modern_swift561)
 
 
+
+# 5.47: selection belongs to the visible Chrome window, not a previous
+# receipt, old cached conversation or a window exposed by auto-minimize.
+def selection562(w):
+    w=once(w,"if not front and not prefer_visible and cached and cached[1] and list(t) in background:","if not front and not prefer_visible and cached and cached[1]:")
+    w=once(w,"    if rows and valid(rows[0][0]):","    if len(rows)==1 and valid(rows[0][0]):")
+    w=once(w,"            t,next_selection=choose_visible553(front,rows,previous,prefer_visible=show_lease474())",r'''            lease=show_lease474()
+            # A background/minimized window may change its active tab during
+            # a probe. Keep the exact selected tab if it still exists.
+            ids=previous.get('ids') or []
+            if not front and not lease and len(ids)==2:
+                row=next(((t,mini) for t,mini in rows if t[0]==ids[0]),None)
+                if row and row[1] and list(row[0][:2])!=ids:
+                    try:
+                        old=exact_tab(snapshot_retry(seconds=3),*ids)
+                        if old and (visible_route551(old[2]) or visible_home551(old[2])):
+                            rows=[(old,mini) if t[0]==ids[0] else (t,mini) for t,mini in rows]
+                    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError):pass
+            t,next_selection=choose_visible553(front,rows,previous,prefer_visible=lease)
+            next_selection=dict(next_selection,front=front)''')
+    w=once(w,"            if t and next_selection!=previous:save(path,next_selection)","            if next_selection!=previous:save(path,next_selection)")
+    w=once(w,r'''    targets=visibility_targets(snapshot,[p for p in pins if isinstance(p,dict) and not p.get('external_tab')])
+    # Preserve auto-hide, but capture the actual active tab first and keep its
+    # identity for the mirror after the Chrome window is minimized.
+    selected=visible_chat_tab551()
+    if selected and selected in snapshot and selected not in targets:targets.append(selected)''',r'''    # Never minimize Chrome while the user is actively selecting a chat.
+    # Only hide the same window selected for the mirror, after focus leaves.
+    selected=visible_chat_tab551()
+    selection=load(ROOT/'mirror-selection-553.json',{})
+    if not selected or selection.get('front') is True:return 0
+    targets=[selected] if selected in snapshot and list(selected[:2])==selection.get('ids') else []''')
+    # Use the same selection for the composer. When an unsupported visible
+    # page was explicitly selected, don't redirect a send to a historic tab.
+    w=once(w,"    if selected and (manual_home(selected[2]) or manual_route_key(selected[2])):return selected\n    snap=snapshot_retry()",r'''    if selected and (manual_home(selected[2]) or manual_route_key(selected[2])):return selected
+    if load(ROOT/'mirror-selection-553.json',{}).get('front') is True:return None
+    snap=snapshot_retry()''')
+    w=once(w,"            assert keep_hidden()==1\n            assert a.call_args_list==[call(VISIBLE_WINDOWS553,timeout=4),call(HIDE_BATCH,*good,timeout=8)]",r'''            assert keep_hidden()==0
+            a.assert_called_once_with(VISIBLE_WINDOWS553,timeout=4)
+        # Leaving Chrome hides only the selected window.
+        background_wire='0\n'+'\t'.join((*good,'0'))+'\n'+'\t'.join((*other,'0'))
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'tabs',return_value=[good,other]),patch.object(me,'apple',side_effect=lambda script,*args,**kwargs: background_wire if script==VISIBLE_WINDOWS553 else '1') as a:
+            assert keep_hidden()==1
+            assert a.call_args_list==[call(VISIBLE_WINDOWS553,timeout=4),call(HIDE_BATCH,*good,timeout=8)]''')
+    w=once(w,"    print('ALLSELF_ACTIVE_TAB_SWITCH_557_SELFTEST_OK')",r'''    # A newly exposed background window not in the old cache must not steal
+    # the mirror. An explicit foreground selection still switches normally.
+    assert choose_visible553(False,[(other,False),(b,True)],cache)[0]==b
+    assert choose_visible553(False,[(a,True),(b,True)],{})[0] is None
+    assert choose_visible553(True,[(a,False),(b,True)],cache)[0]==a
+    print('ALLSELF_SELECTION_562_SELFTEST_OK')
+    print('ALLSELF_ACTIVE_TAB_SWITCH_557_SELFTEST_OK')''')
+    # A fresh cache avoids inheriting a wrong conversation from 5.47.
+    w=w.replace('mirror-selection-553.json','mirror-selection-562.json')
+    return w
+edit('web.py',selection562)
+
+def mirror_title562(w):
+    w=once(w,"return out('chat',{html:rich,rich_source:richSource,mode,",r'''if(!sameRoute(location.href,route))return out('route_changed');
+ return out('chat',{source_url:location.href,source_title:document.title,html:rich,rich_source:richSource,mode,''')
+    w=once(w,"    if live_manual and isinstance(data,dict) and data.get('state')=='route_changed':",r'''    if live_manual and isinstance(data,dict) and isinstance(data.get('source_url'),str):
+        from urllib.parse import urlsplit
+        actual=urlsplit(data['source_url']);expected=urlsplit(t[2])
+        if (actual.scheme,actual.netloc,actual.path.rstrip('/'))!=(expected.scheme,expected.netloc,expected.path.rstrip('/')):
+            return route_recovery479('URL DOM khác với hội thoại đã chọn')
+    if live_manual and isinstance(data,dict) and data.get('state')=='route_changed':''')
+    w=once(w,"'rich_source':data.get('rich_source',''),","'rich_source':data.get('rich_source',''),'source_title':str(data.get('source_title',''))[:180],")
+    return w
+edit('mirror.py',mirror_title562)
+
+def swift_title562(w):
+    w=once(w,'                if self.mirrorReadOnly552 {self.chatStatus.stringValue += " · Chỉ đồng bộ"}',r'''                if self.mirrorReadOnly552 {self.chatStatus.stringValue += " · Chỉ đồng bộ"}
+                if let title=data["source_title"] as? String,!title.isEmpty {
+                    self.chatStatus.stringValue += " · "+title
+                }
+                self.chatStatus.toolTip=route''')
+    return w
+edit('main.swift',swift_title562)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.46').replace('allself-457.','allself-546.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_546_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_546_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'546'")
-fd,tmp=tempfile.mkstemp(prefix='.allself546-',dir=out.parent)
+s=s.replace('4.57','5.47').replace('allself-457.','allself-547.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_547_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_547_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'547'")
+fd,tmp=tempfile.mkstemp(prefix='.allself547-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
