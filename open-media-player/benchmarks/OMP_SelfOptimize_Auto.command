@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.365: resolve installed signing identity without certificate extraction.
+# Unified supervisor V13.366: preserve interrupted UI evidence and defer loginwindow retries.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8139,7 +8139,7 @@ wait_ui_input_quiet(){
 # Retry only interrupted/invalid focus-related measurements. Never replace
 # a valid PENDING result, merge partial samples, or reinstall during retries.
 retry_ui_focus(){
-  local action="$1" valid_key="$2" reason_key="$3" stage="$4" attempt reason
+  local action="$1" valid_key="$2" reason_key="$3" stage="$4" attempt reason last_invalid=""
   for attempt in 1 2 3; do
     [ "$IPC_FAILED" = 0 ] || return 1
     if [ "$attempt" -gt 1 ]; then
@@ -8176,9 +8176,17 @@ retry_ui_focus(){
         sleep 1
       done
       log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
-      if [ "$ready" = 0 ] && [ "$attempt" -lt 3 ]; then
+      if [ "$ready" = 0 ]; then
         log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
-        continue
+        if [ "$attempt" -lt 3 ]; then continue; fi
+        # Status/show replies are not benchmark results. Keep the last actual
+        # invalid measurement instead of replacing it with an empty attempt.
+        if [ -n "$last_invalid" ] && [ -s "$last_invalid" ]; then
+          cp "$last_invalid" "$DIR/response.json" || return 1
+          log "UI_RECOVERY_RETAIN action=$action reason=window_not_ready"
+          return 0
+        fi
+        return 1
       fi
       # Retain the app's own validity check as the final authority.
     fi
@@ -8231,8 +8239,15 @@ retry_ui_focus(){
     esac
     [ "$attempt" -lt 3 ] || return 0
     log "UI_RETRY action=$action attempt=$attempt reason=${reason:-invalid}"
-    cp "$DIR/response.json" "$DIR/$action-retry-$attempt.json"
+    last_invalid="$DIR/$action-retry-$attempt.json"
+    cp "$DIR/response.json" "$last_invalid" || return 1
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
+    # loginwindow is a system-session interruption, not a recoverable
+    # player focus transition. Do not try to activate across that boundary.
+    if [ "$(json fullFocusFailure.frontmostBundleID)" = com.apple.loginwindow ]; then
+      log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=loginwindow_foreground"
+      return 0
+    fi
     if [ "$reason" = user_input_detected ]; then
       echo "OMP_PROGRESS $stage Tạm dừng kiểm thử khi đang có thao tác"
       # Keep the invalid response intact on deferral. The caller reports
