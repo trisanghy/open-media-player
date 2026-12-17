@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.364: restore pre-foreground-recovery benchmark checkpoint.
+# Unified supervisor V13.365: resolve installed signing identity without certificate extraction.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -181,29 +181,26 @@ REF='refs/heads/experiment/open-media-player-self-optimize'
 RUNNER_PATH='open-media-player/benchmarks/self-optimize-runner.sh'
 STATE_DIR="$HOME/Library/Application Support/Open Media Player/BenchmarkSelfOptimize"
 if [ "$(uname -s)" != Darwin ]; then echo 'Launcher dành cho macOS.' >&2; exit 1; fi
-# Preserve the exact installed leaf certificate. codesign takes its optional
-# certificate prefix with an equals sign, not a separate positional argument.
+# Match the actual installed leaf against usable Keychain identities.
+# Do not depend on extraction filenames or silently downgrade the signature.
 mkdir -p "$STATE_DIR" || exit 1
 SIGN_LOG="$STATE_DIR/launcher-signing.log"
 resolve_installed_identity(){
-  local app="$HOME/Applications/Open Media Player.app" cert_dir fingerprint
+  local app="$HOME/Applications/Open Media Player.app" fingerprint identities requirement
   [ -d "$app" ] && [ ! -L "$app" ] || { echo 'Installed app missing or unexpected path' >> "$SIGN_LOG"; return 1; }
-  (
-    umask 077
-    cert_dir=$(mktemp -d) || exit 1
-    trap 'rm -rf "$cert_dir"' EXIT
-    # Record diagnostic output privately; never dump identities into Terminal.
-    printf '\n%s certificate extraction\n' "$(date +%FT%T)" >> "$SIGN_LOG"
-    /usr/bin/codesign -d --extract-certificates="$cert_dir/cert" "$app" >> "$SIGN_LOG" 2>&1 || true
-    if [ ! -s "$cert_dir/cert0" ]; then
-      # Compatible alternative: default cert0 in an isolated directory.
-      (cd "$cert_dir" && /usr/bin/codesign -d --extract-certificates "$app") >> "$SIGN_LOG" 2>&1 || true
+  /usr/bin/codesign --verify --deep --strict "$app" >> "$SIGN_LOG" 2>&1 || return 1
+  identities=$(/usr/bin/security find-identity -v -p codesigning 2>> "$SIGN_LOG") || return 1
+  while IFS= read -r fingerprint; do
+    [[ "$fingerprint" =~ ^[A-Fa-f0-9]{40}$ ]] || continue
+    requirement="identifier \"org.openprojects.mediaplayer.preview\" and anchor apple generic and certificate leaf = H\"$fingerprint\""
+    if /usr/bin/codesign --verify --strict -R="$requirement" "$app" >/dev/null 2>&1; then
+      printf '%s installed Apple Development leaf matched to Keychain\n' "$(date +%FT%T)" >> "$SIGN_LOG"
+      printf '%s\n' "$fingerprint" | tr '[:lower:]' '[:upper:]'
+      return 0
     fi
-    [ -s "$cert_dir/cert0" ] || { echo 'No leaf certificate extracted' >> "$SIGN_LOG"; exit 1; }
-    fingerprint=$(/usr/bin/shasum -a 1 "$cert_dir/cert0" | /usr/bin/awk '{print toupper($1)}')
-    [[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]] || exit 1
-    printf '%s\n' "$fingerprint"
-  )
+  done < <(printf '%s\n' "$identities" | awk '/"Apple Development:/ {print $2}')
+  echo 'No usable Apple Development identity matches installed app; no permission or signature changes attempted.' >> "$SIGN_LOG"
+  return 1
 }
 if [ -z "${OMP_SIGN_IDENTITY:-}" ]; then
   case "${1:-}" in --resend|--resend-latest|--check|--status|--delivery-test|--delivery-reconcile) ;; *)
