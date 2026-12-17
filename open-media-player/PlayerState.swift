@@ -367,6 +367,11 @@ final class PlayerState: ObservableObject {
     var volumePersistWork:DispatchWorkItem?
     var systemVolumeLink:OMPSystemVolumeLink?
     var systemVolumeActive=false
+    // Cast gain is scoped to the active renderer, not the Mac output device.
+    var latestSystemVolume:Double?
+    var castVolume=0.8
+    var localLastAudibleBeforeCast=0.8
+    var castVolumeReadAfter:TimeInterval=0
     var localVolume=UserDefaults.standard.object(forKey:"media.volume") as? Double ?? 0.8
     var lastAudibleVolume=0.8
     @Published var speed: Float = 1 { didSet { if playing { player.rate = speed } } }

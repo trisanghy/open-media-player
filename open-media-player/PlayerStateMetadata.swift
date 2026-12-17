@@ -47,13 +47,28 @@ extension PlayerState{
         if player.currentVideoSubTitleDelay != delay{player.currentVideoSubTitleDelay=delay}
     }
     func applyVolume(){
-        let baseGain=systemVolumeActive ? 1.0 : max(0,min(1,volume))
-        let target:Int32=startupPausePending ? 0:Int32((baseGain*seekGain*trackGain*100).rounded())
+        let remote=casting && !castPhotoMode
+        let baseGain=remote ? castVolume:(systemVolumeActive ? 1.0 : max(0,min(1,volume)))
+        // Do not drive renderer volume with transient local fade ramps.
+        let target:Int32=remote ? Int32((baseGain*100).rounded()):(startupPausePending ? 0:Int32((baseGain*seekGain*trackGain*100).rounded()))
         guard let audio=player.audio else{return}
         if lastAppliedAudio === audio && lastAppliedAudioVolume == target{return}
         audio.volume=target
         lastAppliedAudio=audio
         lastAppliedAudioVolume=target
+        if remote{castVolumeReadAfter=ProcessInfo.processInfo.systemUptime+1.0}
+    }
+    // VLC reports session gain; some renderers do not expose hardware volume.
+    // Read only when connected and stable, and never echo it back to the device.
+    func refreshCastVolume(){
+        guard casting,!castPhotoMode,!castConnecting,!pendingVideo,player.isPlaying,
+              ProcessInfo.processInfo.systemUptime>=castVolumeReadAfter,let audio=player.audio,
+              lastAppliedAudio === audio else{return}
+        castVolumeReadAfter=ProcessInfo.processInfo.systemUptime+1.0
+        let reported=audio.volume
+        guard reported>=0,reported<=100 else{return}
+        let value=Double(reported)/100
+        if abs(value-castVolume)>=0.011{castVolume=value;lastAppliedAudioVolume=reported;publishVolume(value)}
     }
     func cancelTrackTransition(){trackTimer?.invalidate();trackTimer=nil;pendingTrack=nil;trackPhase=0;trackGain=1;applyVolume()}
     func finishEffectsImmediately(){
@@ -249,7 +264,9 @@ extension PlayerState{
         if volumeState.value != value{volumeState.value=value}
     }
     func systemVolumeChanged(_ actual:Double?){
+        latestSystemVolume=actual
         systemVolumeActive=actual != nil
+        guard !casting || castPhotoMode else{return}
         publishVolume(actual ?? localVolume)
         // VLC must remain at unity when the hardware is controlling volume.
         // Track/seek fades and startup silence still work independently.
@@ -263,6 +280,9 @@ extension PlayerState{
         set{
             guard newValue.isFinite else{return}
             let desired=max(0,min(1,newValue))
+            if casting && !castPhotoMode{
+                castVolume=desired;publishVolume(desired);applyVolume();return
+            }
             if systemVolumeLink?.request(desired)==true{return}
             if localVolume != desired{
                 localVolume=desired

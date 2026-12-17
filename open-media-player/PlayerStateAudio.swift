@@ -286,6 +286,7 @@ extension PlayerState{
         let position=castConnecting ? max(elapsed,castStartPosition):elapsed
         let switching=casting
         if switching{disconnectCast(resumeLocal:false)}
+        let initialVolume=volume
         guard castDiscovery.select(device.id) else{
             if switching,item.kind != .photos{restoreLocalAfterCast(item,position:position)}
             castStatus="Cast device unavailable";return
@@ -298,6 +299,9 @@ extension PlayerState{
             cancelTrackTransition();cancelSeekFade();resetEndDetection();player.stop()
             guard castDiscovery.apply(to:player) else{_ = castDiscovery.clear(player);castDiscovery.clearSelection();restoreLocalAfterCast(item,position:position);castStatus="Cannot start Cast";return}
             castName=device.name;castDeviceID=device.id;castConnecting=true;castStartPosition=position;castConnectionDeadline=Date().addingTimeInterval(25);castStatus="Connecting to Cast device"
+            localLastAudibleBeforeCast=lastAudibleVolume;castVolume=initialVolume
+            castVolumeReadAfter=ProcessInfo.processInfo.systemUptime+2
+            lastAppliedAudioVolume=nil;publishVolume(castVolume)
             loadNow(item,restartFromBeginning:true)
             if item.url.isFileURL && position>0{castResume=position}
         }
@@ -311,6 +315,8 @@ extension PlayerState{
             if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};castPhotoURL=nil
         }else{
             resetEndDetection();player.stop();_ = castDiscovery.clear(player)
+            lastAudibleVolume=localLastAudibleBeforeCast
+            lastAppliedAudioVolume=nil;publishVolume(latestSystemVolume ?? localVolume)
             if resumeLocal,let item,item.kind != .photos{
                 restoreLocalAfterCast(item,position:position)
             }

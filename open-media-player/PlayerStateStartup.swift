@@ -332,6 +332,7 @@ extension PlayerState{
         if casting && !castPhotoMode{
             updateCastConnection(running:running,failed:player.state == .error,photo:false)
             if !casting{return} // local player was reloaded; do not reuse remote clock state
+            refreshCastVolume()
         }
         let videoKind=current?.kind == .video || current?.kind == .streams
         let videoRecoveryAllowed=videoKind && localVideoDemand && suspendedVideo==nil && ProcessInfo.processInfo.systemUptime>=videoRestoreGraceUntil
