@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.37. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.38. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.37.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.38.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.37')
+    return w.replace('4.57','5.38')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6263,13 +6263,60 @@ def swift555(w):
     return w
 edit('main.swift',swift555)
 
+# The active ChatGPT conversation can belong to another project. Allow the
+# explicit manual send there, while retaining the strict OMP-only delete gate.
+def manual_project556(w):
+    old="""    project_id=urlsplit(PREFIX).path.split('/')[-1].removesuffix('-omp')
+    match=re.fullmatch(r'/g/'+re.escape(project_id)+r'(?:-[A-Za-z0-9_-]+)?/c/([A-Za-z0-9_-]+)',u.path.rstrip('/'))"""
+    new="""    match=re.fullmatch(r'/g/[A-Za-z0-9_-]+/c/([A-Za-z0-9_-]+)',u.path.rstrip('/'))"""
+    w=once(w,old,new)
+    w=once(w,"    return bool(manual_route_key(url) and urlsplit(url).path.startswith('/g/'))","    return bool(ROUTE.fullmatch(url))")
+    w=once(w,"    snap=snapshot_retry()\n    active=active_chat_tab(snap)\n    if active:return active","    selected=visible_chat_tab551()\n    if selected and (manual_home(selected[2]) or manual_route_key(selected[2])):return selected\n    snap=snapshot_retry()\n    active=active_chat_tab(snap)\n    if active:return active")
+    w=once(w,"        assert manual_route_key('https://chatgpt.com/g/g-p-unrelated/c/manual-id') is None","        assert manual_route_key('https://chatgpt.com/g/g-p-unrelated/c/manual-id')=='manual-id'\n        assert not explicit_omp_chat('https://chatgpt.com/g/g-p-unrelated/c/manual-id')")
+    w=once(w,"    assert visible_route551(routes[1]) and manual_route_key(routes[1]) is None","    assert visible_route551(routes[1]) and manual_route_key(routes[1])=='old-chat'")
+    w=once(w,"    print('ALLSELF_VISIBLE_551_SELFTEST_OK')",'''    # Sending must target the same selected (possibly minimized) project tab
+    # shown by the mirror, never a different foreground Chrome window.
+    foreign=('12','22','https://chatgpt.com/g/g-p-other/c/current')
+    with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'visible_chat_tab551',return_value=foreign),patch.object(me,'snapshot_retry',side_effect=AssertionError('wrong selection')):
+        assert manual_target()==foreign
+    # A manual send stages and submits only on the selected foreign chat;
+    # it must not open another conversation or invoke OMP deletion.
+    import tempfile
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)/'app'),patch.object(Path,'home',return_value=Path(d)),patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'visible_chat_tab551',return_value=foreign),patch.object(me,'snapshot_retry',return_value=[foreign]),patch.object(me,'minimize_owned'),patch.object(me,'enforce_manual_single'),patch.object(time,'sleep'):
+        with patch.object(me,'manual_js',side_effect=['STAGED','SUBMIT_REQUESTED']) as send,patch.object(me,'manual_status',side_effect=['0','SENT_PLAIN']),patch.object(me,'open_window') as opened,patch.object(me,'delete_before_new') as delete:
+            assert 'Đã gửi' in manual_action('manual-send','hello')
+            assert [call.args[0] for call in send.call_args_list]==[foreign,foreign]
+            opened.assert_not_called();delete.assert_not_called()
+            assert manual_count(foreign)==1
+    print('ALLSELF_MANUAL_PROJECT_556_SELFTEST_OK')
+    print('ALLSELF_VISIBLE_551_SELFTEST_OK')''')
+    return w
+edit('web.py',manual_project556)
+
+def mirror_project556(w):
+    w=once(w,"        assert d['read_only'] and d['confirmed_turns']==0","        assert not d['read_only'] and d['confirmed_turns']==7")
+    return w
+edit('mirror.py',mirror_project556)
+
+# A minimized Chrome window reports visibility:hidden for its entire tree.
+# Preserve computed styles while continuing to exclude explicitly hidden nodes.
+def rich_minimized556(w):
+    w=once(w," const richSnapshot=()=>{\n const root=scope();if(!root)return '';",""" const richSnapshot=()=>{
+ const root=scope();if(!root)return '';
+ const richReadable556=e=>!!e&&!e.closest('nav,aside,[hidden],[inert],[aria-hidden=true]')&&getComputedStyle(e).display!=='none';""")
+    w=once(w,"if(n.nodeType===1&&n.namespaceURI===svgNS&&n.localName==='svg')return readable(n)?safeSvg(n):null;","if(n.nodeType===1&&n.namespaceURI===svgNS&&n.localName==='svg')return richReadable556(n)?safeSvg(n):null;")
+    w=once(w,"if(n.nodeType!==1||n.matches(skip)||!readable(n))return null;","if(n.nodeType!==1||n.matches(skip)||!richReadable556(n))return null;")
+    w=once(w,"const selected=[...root.querySelectorAll(roleSel+', [data-testid^=\"conversation-turn-\"]')].filter(readable);","const selected=[...root.querySelectorAll(roleSel+', [data-testid^=\"conversation-turn-\"]')].filter(richReadable556);")
+    return w
+edit('mirror.py',rich_minimized556)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.37').replace('allself-457.','allself-537.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_537_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_537_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'537'")
-fd,tmp=tempfile.mkstemp(prefix='.allself537-',dir=out.parent)
+s=s.replace('4.57','5.38').replace('allself-457.','allself-538.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_538_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_538_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'538'")
+fd,tmp=tempfile.mkstemp(prefix='.allself538-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
