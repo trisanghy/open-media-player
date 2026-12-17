@@ -103,6 +103,9 @@ extension PlayerView{
         let topShift=min(10*s,max(0,remaining>2*s ? min(rowGap*0.82,remaining-2*s-rowGap):0))
         let betweenGap=max(2*s,rowGap-topShift)
         let titleGap=(4+min(4,max(0,height-106)*0.05))*s
+        // The top action row varies by media type and TV availability; the
+        // volume control must keep the same logical width and trailing edge.
+        let volumeControlWidth=174*s
         return HStack(spacing:12*s){
             HStack(spacing:9*s){
                 clickableTransportArtwork(48*s)
@@ -202,7 +205,9 @@ extension PlayerView{
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
                 }.frame(height:topRowHeight).padding(.top,topShift)
                 OMPWindowedVolumeControl(state:state,accent:accent,effectsEnabled:effectsEnabled,muteTitle:I18n.text("Mute"))
-                    .equatable().environment(\.ompTransportButtonScale,min(s,bottomRowHeight/34)).frame(height:bottomRowHeight)
+                    .equatable().environment(\.ompTransportButtonScale,min(s,bottomRowHeight/34))
+                    .frame(width:volumeControlWidth,height:bottomRowHeight)
+                    .frame(maxWidth:.infinity,alignment:.trailing)
             }.frame(width:((state.current?.kind == .photos ? 267:(isVideo ? 288:174))+(hasTVShortcut ? 36:0))*s)
         }.padding(.horizontal,12*s).frame(height:innerHeight).ompLayoutProbe("transportContent")
             .background{
