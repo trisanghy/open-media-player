@@ -98,6 +98,12 @@ import Foundation
     for (haystack,needle,rank) in typoCases{
         precondition(LibraryTools.matchRankCandidate(haystack,LibraryTools.prepareSearch(needle),useRust:false)==rank)
     }
+    // ASCII initial windows retain literal precedence and exactly one typo.
+    // Force Swift to cover the fallback even when Rust is available.
+    let initialCases:[(String,Int?)]=[("abgd",0),("abdg",1),("abxd",1),("abgdx",1),("axyd",nil),("agd",nil)]
+    for (needle,expected) in initialCases{
+        precondition(LibraryTools.matchRankCandidate("alpha beta gamma delta",LibraryTools.prepareSearch(needle),useRust:false)==expected)
+    }
     // Prepared searches are reused across every candidate in the UI.
     let preparedCases:[(String,Int?)]=[("nbtm",0),("N B T M",0),("nbmt",1),("nhugn buc",1),("ntm",nil),("zzzz",nil),("   ",0),("!",nil)]
     for (query,rank) in preparedCases{

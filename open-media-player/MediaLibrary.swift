@@ -738,6 +738,25 @@ enum LibraryTools {
         #endif
         return texts.map{matchRankCandidate($0,query,useRust:scalarRust)}
     }
+    // Only used for ASCII initials; compare a window without building a String.
+    private static func oneASCIIInitialTypo(_ haystack:[UInt8],start:Int,length:Int,_ needle:[UInt8])->Bool{
+        let n=needle.count
+        guard abs(length-n)<=1 else{return false}
+        var i=0,j=0
+        while i<length && j<n && haystack[start+i]==needle[j]{i+=1;j+=1}
+        if i==length || j==n{return true}
+        if length==n{
+            if i+1<length && haystack[start+i+1] != needle[j+1]{
+                guard haystack[start+i]==needle[j+1],haystack[start+i+1]==needle[j] else{return false}
+                i+=2;j+=2
+            }else{i+=1;j+=1}
+        }else if length>n{i+=1}else{j+=1}
+        while i<length && j<n{
+            guard haystack[start+i]==needle[j] else{return false}
+            i+=1;j+=1
+        }
+        return i==length && j==n
+    }
     private static func matchRankReference(_ haystack:String,_ query:PreparedSearch)->Int? {
         if haystack.contains(query.needle){return 0}
         let parts=query.parts
@@ -750,10 +769,19 @@ enum LibraryTools {
             if query.abbreviationLength>=2 && initials.contains(abbreviation){return 0}
             // Short acronyms are too ambiguous for fuzzy matching.
             if query.abbreviationLength>=4 && query.abbreviationLength<=32{
-                for length in (query.abbreviationLength-1)...(query.abbreviationLength+1) where length<=words.count{
-                    for start in 0...(words.count-length){
-                        let candidate=String(words[start..<(start+length)].compactMap{$0.first})
-                        if oneTypo(candidate,abbreviation){return 1}
+                if initials.utf8.allSatisfy({$0<128}),abbreviation.utf8.allSatisfy({$0<128}){
+                    let bytes=Array(initials.utf8),needle=Array(abbreviation.utf8)
+                    for length in (needle.count-1)...(needle.count+1) where length<=bytes.count{
+                        for start in 0...(bytes.count-length){
+                            if oneASCIIInitialTypo(bytes,start:start,length:length,needle){return 1}
+                        }
+                    }
+                }else{
+                    for length in (query.abbreviationLength-1)...(query.abbreviationLength+1) where length<=words.count{
+                        for start in 0...(words.count-length){
+                            let candidate=String(words[start..<(start+length)].compactMap{$0.first})
+                            if oneTypo(candidate,abbreviation){return 1}
+                        }
                     }
                 }
             }
