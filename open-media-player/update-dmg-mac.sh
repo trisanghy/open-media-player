@@ -94,6 +94,15 @@ IFS=$'\t' read -r version sha date dmg_url checksum_url dmg_name tag <<< "$recor
 [[ -n "$version" && "$sha" =~ ^[0-9a-f]{40}$ && -n "$tag" && -n "$dmg_url" && -n "$checksum_url" ]] || exit 1
 if [[ "$mode" == list ]]; then
   printf 'OMP_VERSION\t%s\t%s\t%s\t%s DMG\n' "$version" "$sha" "${date:0:10}" "$channel"
+  # Equal-version automatic upgrades require confirmed ancestry.
+  current_sha="${OMP_CURRENT_SHA:-}"; current_version="${OMP_CURRENT_VERSION:-}"
+  if [[ "$current_sha" =~ ^[0-9a-f]{40}$ && "$current_sha" != "$sha" && "$version" == "$current_version" ]]; then
+    compare_url="https://api.github.com/repos/$repo/compare/$current_sha...$sha?omp_scan=$scan_nonce"
+    if fetch_metadata "$compare_url" "$work/compare.json"; then
+      compare_status="$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.import("Foundation");return JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],4,null))).status;}' "$work/compare.json" 2>/dev/null || true)"
+      if [[ "$compare_status" == ahead ]]; then printf 'OMP_FORWARD_SHA\t%s\n' "$sha"; fi
+    fi
+  fi
   if [[ "$channel" == nightly ]]; then
     case "$prefix" in
       nightly-lab-) source_branch=experiment/open-media-player-lab ;;

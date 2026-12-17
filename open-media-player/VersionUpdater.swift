@@ -39,16 +39,28 @@ final class OMPVersionUpdater:ObservableObject{
         didSet {UserDefaults.standard.set(automaticUpdates,forKey:"media.automaticCIUpdates")}
     }
     private var lastAutomaticCheck=Date.distantPast
+    private var lastAutomaticInstallAttempt=Date.distantPast
+    private var forwardSHA:String?
     static let automaticChannel="nightly"
-    func automaticCheck(canInstall:@escaping()->Bool,beforeQuit:@escaping()->Void) {
-        guard automaticUpdates,worker==nil,canInstall(),Date().timeIntervalSince(lastAutomaticCheck)>=900 else{return}
-        lastAutomaticCheck=Date()
+    private func isAutomaticUpgrade(_ candidate:OMPSourceVersion)->Bool{
+        guard candidate.sha != currentSHA else{return false}
+        let order=candidate.version.compare(currentVersion,options:.numeric)
+        return order == .orderedDescending || (order == .orderedSame && forwardSHA==candidate.sha)
+    }
+    func automaticCheck(canInstall:@escaping()->Bool,beforeQuit:@escaping()->Void){
+        guard automaticUpdates,worker==nil else{return}
         let channel=Self.automaticChannel
-        start(arguments:["list",channel],listing:true,channel:channel,afterList:{[weak self] in
-            guard let self,self.automaticUpdates,canInstall(),let version=self.results[channel],
-                  version.version.compare(self.currentVersion,options:.numeric) == .orderedDescending else{return}
+        func installIfIdle(){
+            guard self.automaticUpdates,self.worker==nil,canInstall(),
+                  let candidate=self.results[channel],self.isAutomaticUpgrade(candidate),
+                  Date().timeIntervalSince(self.lastAutomaticInstallAttempt)>=900 else{return}
+            self.lastAutomaticInstallAttempt=Date()
             self.install(channel,beforeQuit:beforeQuit,canQuit:{[weak self] in self?.automaticUpdates==true && canInstall()})
-        })
+        }
+        if Date().timeIntervalSince(lastAutomaticCheck)>=900{
+            lastAutomaticCheck=Date()
+            start(arguments:["list",channel],listing:true,channel:channel,afterList:installIfIdle)
+        }else{installIfIdle()}
     }
     @Published private(set) var results:[String:OMPSourceVersion]=[:]
     private var worker:Process?
@@ -63,7 +75,7 @@ final class OMPVersionUpdater:ObservableObject{
     private func start(arguments:[String],listing:Bool,channel:String,beforeQuit:(()->Void)?=nil,canQuit:(()->Bool)?=nil,afterList:(()->Void)?=nil){
         guard worker==nil else{return}
         error=""
-        if listing{results.removeValue(forKey:channel)}
+        if listing{results.removeValue(forKey:channel);if channel==Self.automaticChannel{forwardSHA=nil}}
         let fm=FileManager.default
         guard let resource=Bundle.main.url(forResource:"omp-updater",withExtension:"sh") else{
             error="Updater is unavailable in this build";return
@@ -89,6 +101,8 @@ final class OMPVersionUpdater:ObservableObject{
             var env=ProcessInfo.processInfo.environment
             env["OMP_GUI_PID"]=String(ProcessInfo.processInfo.processIdentifier)
             env["OMP_UPDATE_READY"]=ready.path
+            env["OMP_CURRENT_SHA"]=currentSHA
+            env["OMP_CURRENT_VERSION"]=currentVersion
             env.removeValue(forKey:"OMP_ALLOW_IDENTITY_MIGRATION")
             process.environment=env
             process.terminationHandler={[weak self] p in
@@ -108,6 +122,13 @@ final class OMPVersionUpdater:ObservableObject{
                             let fields=line.split(separator:"\t",maxSplits:4,omittingEmptySubsequences:false).map(String.init)
                             guard fields.count==5,fields[0]=="OMP_VERSION",fields[2].count==40,seen.insert(fields[2]).inserted else{return nil}
                             return OMPSourceVersion(version:fields[1],sha:fields[2],date:fields[3],summary:fields[4])
+                        }
+                        if channel==Self.automaticChannel{
+                            self.forwardSHA=result.split(separator:"\n").compactMap{line -> String? in
+                                let fields=line.split(separator:"\t")
+                                guard fields.count==2,fields[0]=="OMP_FORWARD_SHA" else{return nil}
+                                return String(fields[1])
+                            }.first
                         }
                         self.selection=self.latest?.sha ?? ""
                         if let latest=self.latest{self.results[channel]=latest}
@@ -185,7 +206,7 @@ struct OMPUpdateSettings:View{
             if !updater.error.isEmpty{Text(updater.error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}
             Button(I18n.text("Open update log")){NSWorkspace.shared.open(updater.logURL)}.disabled(!FileManager.default.fileExists(atPath:updater.logURL.path))
         }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
-        .onAppear{if updater.results[OMPVersionUpdater.automaticChannel]==nil && !busy {updater.check(OMPVersionUpdater.automaticChannel)}}
+        .onAppear{if !busy {updater.check(OMPVersionUpdater.automaticChannel)}}
         .alert(I18n.text("Install DMG"),isPresented:$confirm){
             Button(I18n.text("Cancel"),role:.cancel){}
             Button(I18n.text("Install DMG")){beforeUpdate();updater.install(channel,beforeQuit:beforeUpdate)}
