@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.44. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.45. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.44.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.45.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.44')
+    return w.replace('4.57','5.45')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.44: the transcript that the native app already mirrors is also a
+# 5.45: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6632,7 +6632,7 @@ edit('main.swift',mirror_receipt_swift558)
 
 
 
-# 5.44: explicit CI/test modes only; normal installation never runs suites.
+# 5.45: explicit CI/test modes only; normal installation never runs suites.
 s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
 s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
 # Runtime preparation is optional, never part of the normal build.
@@ -6667,7 +6667,7 @@ if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.onc
 
 
 
-# 5.44: one shared configurable manual-chat limit. Count confirmed NEW
+# 5.45: one shared configurable manual-chat limit. Count confirmed NEW
 # sends on this conversation, not historical messages, and never clamp the
 # stored count when the user lowers or raises the limit.
 def chat_limit_web559(w):
@@ -6727,13 +6727,142 @@ def chat_limit_swift559(w):
 edit('main.swift',chat_limit_swift559)
 
 
+
+# 5.45: static composed-DOM projection. Preserve card/grid layout without
+# executing page code inside the native viewer or bypassing frame boundaries.
+RICH_LAYOUT560=r"""
+ const layoutRich560=()=>{
+   const root=document.querySelector('#thread')||scope()||document.querySelector('main,[role=main]');
+   if(!root)return '';
+   const tags=new Set('DIV SPAN P ARTICLE SECTION H1 H2 H3 H4 H5 H6 UL OL LI PRE CODE BLOCKQUOTE TABLE THEAD TBODY TFOOT TR TD TH STRONG B EM I U S DEL HR BR A IMG DETAILS SUMMARY DL DT DD SUP SUB FIGURE FIGCAPTION'.split(' '));
+   const svgNS='http://www.w3.org/2000/svg';
+   const svgTags=new Set('svg g path circle ellipse line polyline polygon rect text tspan title desc'.split(' '));
+   const svgAttrs=new Set('viewBox width height x y x1 y1 x2 y2 cx cy r rx ry d points fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset opacity transform preserveAspectRatio font-size font-weight text-anchor dominant-baseline'.split(' '));
+   const skip='nav,aside,header,footer,form,textarea,input,select,script,style,object,embed,link,meta,base,[contenteditable=true],[hidden],[inert],[role=dialog],[role=menu],#prompt-textarea,[data-testid*="composer"],[data-testid="copy-turn-action-button"]';
+   const props=['color','background-color','font-size','font-weight','font-style','line-height','white-space','text-align','text-decoration-line','border-top-width','border-bottom-width','border-left-width','border-right-width','border-top-style','border-bottom-style','border-left-style','border-right-style','border-top-color','border-bottom-color','border-left-color','border-right-color','border-radius','padding-top','padding-bottom','padding-left','padding-right','margin-top','margin-bottom','margin-left','margin-right','display','flex-direction','flex-wrap','flex-grow','flex-shrink','align-items','justify-content','align-self','gap','row-gap','column-gap','grid-template-columns','grid-column','vertical-align','list-style-type','overflow-wrap'];
+   const holder=document.createElement('div');holder.style.padding='12px';holder.style.maxWidth='100%';
+   const fg=getComputedStyle(root).color;holder.style.color=fg;
+   const rgb=fg.match(/\d+(?:\.\d+)?/g)||[];
+   holder.style.backgroundColor=rgb.length>=3&&(+rgb[0]+ +rgb[1]+ +rgb[2])/3>150?'#212121':'#fff';
+   let nodes=0,budget=400000,clipped=false,widgets=0;const deadline=performance.now()+2200;
+   const good=v=>v&&v.length<=180&&!/[;{}<>]|url\s*\(|var\s*\(|expression\s*\(/i.test(v);
+   const children=n=>n.localName==='slot'&&n.assignedNodes({flatten:true}).length?n.assignedNodes({flatten:true}):n.shadowRoot?[...n.shadowRoot.childNodes]:[...n.childNodes];
+   function copy(n,depth=0){
+     if(!n||depth>70||nodes++>15000||budget<0||performance.now()>deadline){clipped=true;return null}
+     if(n.nodeType===3){const v=n.nodeValue||'';if(!v)return null;budget-=v.length*3;return document.createTextNode(v)}
+     if(n.nodeType!==1||n.matches(skip))return null;
+     const st=n.ownerDocument.defaultView.getComputedStyle(n);
+     if(st.display==='none'||st.contentVisibility==='hidden')return null;
+     if(n.namespaceURI===svgNS){
+       if(!svgTags.has(n.localName))return null;
+       const e=document.createElementNS(svgNS,n.localName);
+       for(const a of n.attributes)if(svgAttrs.has(a.name)&&a.value.length<=5000&&!/[<>;]|url\s*\(|javascript:|data:/i.test(a.value)){e.setAttribute(a.name,a.value);budget-=a.value.length+20}
+       if(n.localName==='svg'){
+         widgets++;
+         for(const k of ['width','height','fill','stroke']){
+           const v=st.getPropertyValue(k);
+           if(!e.hasAttribute(k)&&good(v)&&v!=='auto')e.setAttribute(k,v==='currentcolor'?st.color:v);
+         }
+       }
+       for(const k of ['fill','stroke'])if((e.getAttribute(k)||'').toLowerCase()==='currentcolor')e.setAttribute(k,st.color);
+       for(const ch of children(n)){const v=copy(ch,depth+1);if(v)e.append(v)}
+       return e;
+     }
+     if(n.getAttribute('aria-hidden')==='true')return null;
+     if(n.localName==='iframe'){
+       try{
+         const body=n.contentDocument?.body;
+         if(body&&body.childNodes.length){const e=copy(body,depth+1);if(e){widgets++;return e}}
+       }catch(_){}
+       return null;
+     }
+     if(n.localName==='canvas'||n.localName==='video'||n.localName==='audio')return null;
+     if(n.shadowRoot)widgets++;
+     const tag=tags.has(n.tagName)?n.tagName.toLowerCase():'div';
+     const e=document.createElement(tag);
+     if(tag==='img'){
+       const src=n.currentSrc||n.getAttribute('src')||'';
+       if(!/^https:\/\//i.test(src)&&!/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(src))return null;
+       if(src.length>60000||src.length>budget)return null;
+       e.setAttribute('src',src);e.setAttribute('alt',(n.getAttribute('alt')||'').slice(0,300));e.setAttribute('referrerpolicy','no-referrer');budget-=src.length;return e;
+     }
+     if(tag==='td'||tag==='th')for(const a of ['colspan','rowspan']){const v=n.getAttribute(a);if(/^\d{1,2}$/.test(v||''))e.setAttribute(a,v)}
+     for(const k of props){
+       let v=st.getPropertyValue(k);
+       if(!good(v))continue;
+       if(k==='display'){
+         if(!['grid','inline-grid','flex','inline-flex','inline','inline-block','block','table','table-row','table-cell','table-row-group','table-header-group','table-footer-group','list-item','contents'].includes(v))continue;
+         if(v.includes('grid')||v.includes('flex'))widgets++;
+       }
+       if(k==='grid-template-columns'){
+         if(!st.display.includes('grid'))continue;
+         const columns=v.trim().split(/\s+/);
+         if(columns.length<2||columns.length>12||!columns.every(x=>/^\d+(?:\.\d+)?px$/.test(x)))continue;
+         v='repeat('+columns.length+',minmax(0,1fr))';
+       }
+       if(k==='background-color'&&(v==='transparent'||v==='rgba(0, 0, 0, 0)'))continue;
+       if((k.startsWith('margin')||k.startsWith('padding')||k.endsWith('-gap')||k==='gap')&&parseFloat(v)===0)continue;
+       if(k.startsWith('border')&&k!=='border-radius'){
+         const side=k.split('-')[1];if(parseFloat(st.getPropertyValue('border-'+side+'-width'))===0)continue;
+       }
+       if(k==='border-radius'&&parseFloat(v)===0)continue;
+       if(k==='font-size'&&parseFloat(v)>64)v='64px';
+       if((k.startsWith('margin')||k.startsWith('padding'))&&parseFloat(v)>48)v='48px';
+       if((k.startsWith('margin')||k.startsWith('padding'))&&parseFloat(v)<0)v='0px';
+       if(k==='flex-grow'&&v==='0'||k==='flex-shrink'&&v==='1'||k==='grid-column'&&v==='auto'||k==='align-self'&&v==='auto')continue;
+       e.style.setProperty(k,v);
+     }
+     e.style.minWidth='0';e.style.maxWidth='100%';e.style.boxSizing='border-box';
+     budget-=e.getAttribute('style')?.length||0;
+     for(const ch of children(n)){const v=copy(ch,depth+1);if(v)e.append(v);if(clipped)break}
+     if(!e.textContent.trim()&&!e.querySelector('img,hr,br,svg')&&!['hr','br'].includes(tag)&&parseFloat(st.borderBottomWidth)===0)return null;
+     return e;
+   }
+   const selected=[...root.querySelectorAll('[data-message-author-role],[data-testid^="conversation-turn-"],article[data-turn]')].filter(e=>!e.closest(skip));
+   const outer=selected.filter(e=>!selected.some(p=>p!==e&&p.contains(e)));
+   const sources=outer.length?outer.slice(-16):[root];
+   // Newest complete turn gets the budget first. Never publish a partially
+   // cloned turn as a successful rich snapshot.
+   for(const n of sources.slice().reverse()){
+     const e=copy(n);
+     if(clipped)break;
+     if(e)holder.prepend(e);
+   }
+   const html=holder.outerHTML;
+   return holder.textContent.trim()&&html.length<=480000?{html,widgets}:null;
+ };
+"""
+def rich_layout560(w):
+    w=once(w," const structured=turns();",RICH_LAYOUT560+" const structured=turns();")
+    w=once(w," let rich=tryRich(),richSource=rich?'chrome-rich':'';",r''' let rich='',richSource='';
+ if(manual){try{const layout=layoutRich560();if(layout&&layout.html){rich=layout.html;richSource='chrome-layout'}}catch(_){}}
+ if(!rich){rich=tryRich();richSource=rich?'chrome-rich':'';}''')
+    w=once(w,"len(data['html'].encode('utf-8'))<=220000","len(data['html'].encode('utf-8'))<=650000")
+    w=once(w,"if len(json.dumps(data,ensure_ascii=False).encode('utf-8'))>450000:data['html']=''","if len(json.dumps(data,ensure_ascii=False).encode('utf-8'))>900000:data['html']='';data['rich_source']='text-fallback'")
+    w=once(w,"    print('ALLSELF_MIRROR_FALLBACK_553_SELFTEST_OK')",r'''    # A styled card larger than the previous byte cap must survive transport.
+    card='<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr))">'+('<p style="font-weight:600">Weather</p>'*7000)+'</div>'
+    large=json.dumps(dict(state='chat',marker='',text='Weather',html=card,rich_source='chrome-layout',busy=False))
+    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=large),patch.object(web,'manual_display_count',return_value=2):
+        d=snapshot(manual=True)
+        assert d['html']==card and d['rich_source']=='chrome-layout'
+    print('ALLSELF_RICH_LAYOUT_560_SELFTEST_OK')
+    print('ALLSELF_MIRROR_FALLBACK_553_SELFTEST_OK')''')
+    return w
+edit('mirror.py',rich_layout560)
+
+def rich_label560(w):
+    w=once(w,'((data["html"] as? String ?? "").isEmpty ? " · văn bản Chrome":" · HTML Chrome")',r'''((data["html"] as? String ?? "").isEmpty || data["rich_source"] as? String == "text-fallback" ? " · Văn bản Chrome" : (data["rich_source"] as? String == "chrome-layout" ? " · Rich HTML · bố cục" : (data["rich_source"] as? String == "chrome-semantic" ? " · HTML cơ bản" : " · HTML Chrome")))''')
+    return w
+edit('main.swift',rich_label560)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.44').replace('allself-457.','allself-544.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_544_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_544_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'544'")
-fd,tmp=tempfile.mkstemp(prefix='.allself544-',dir=out.parent)
+s=s.replace('4.57','5.45').replace('allself-457.','allself-545.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_545_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_545_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'545'")
+fd,tmp=tempfile.mkstemp(prefix='.allself545-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
