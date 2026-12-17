@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.362: reuse signed app across SHA-addressed preview evidence archives.
+# Unified supervisor V13.363: record frontmost process after failed benchmark activation.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8178,7 +8178,19 @@ end run
 APPLE
   ); then
     log "UI_EXTERNAL_FOCUS action=$action attempt=$attempt result=$result"
-    case "$result" in REQUESTED|NOT_FRONTMOST) ;; *) UI_EXTERNAL_FOCUS_DISABLED=1;; esac
+    case "$result" in
+      REQUESTED) ;;
+      NOT_FRONTMOST)
+        # Read-only snapshot after failed activation; never a readiness signal.
+        local observed
+        if observed=$(bounded 3 /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); var a=$.NSWorkspace.sharedWorkspace.frontmostApplication; String(a.processIdentifier) + ":" + ObjC.unwrap(a.bundleIdentifier)' 2>/dev/null) &&
+           [[ "$observed" =~ ^[0-9]+:[A-Za-z0-9][A-Za-z0-9._-]{0,199}$ ]]; then
+          log "UI_FOREGROUND_OBSERVED action=$action attempt=$attempt pid=${observed%%:*} bundle=${observed#*:}"
+        else
+          log "UI_FOREGROUND_OBSERVED action=$action attempt=$attempt status=unavailable"
+        fi;;
+      *) UI_EXTERNAL_FOCUS_DISABLED=1;;
+    esac
   else
     UI_EXTERNAL_FOCUS_DISABLED=1
     log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=automation_denied_or_failed"
