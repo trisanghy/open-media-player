@@ -63,14 +63,43 @@ import Foundation
             for q in batchQueries{for rank in LibraryTools.batchRankCandidate(batchTexts,q,useRust:rust,scalarRust:scalarRust){sum &+= rank ?? -3}}
             return sum
         }
-        let similarityPairs=(0..<256).map{i in (texts[i%texts.count],texts[(i*7+3)%texts.count])}+[("abc","axc"),("abc","ab"),("",""),("A\r\nB","AB"),("東京","東京"),(String(repeating:"a",count:161),String(repeating:"a",count:160)+"b")]
+        // Build the same fixture in explicitly typed steps to avoid Swift 6.1
+        // type-checker timeouts on the combined map + tuple-array expression.
+        var similarityPairs: [(String, String)] = []
+        similarityPairs.reserveCapacity(262)
+        for i in 0..<256 {
+            let first = texts[i % texts.count]
+            let second = texts[(i * 7 + 3) % texts.count]
+            similarityPairs.append((first, second))
+        }
+        let longA = String(repeating: "a", count: 161)
+        let longB = String(repeating: "a", count: 160) + "b"
+        similarityPairs.append(contentsOf: [
+            ("abc", "axc"), ("abc", "ab"), ("", ""), ("A\r\nB", "AB"),
+            ("東京", "東京"), (longA, longB)
+        ])
         let thresholds=[0.0,0.5,0.8,0.95,1.0]
         let similarity=assess(similarityPairs.count*thresholds.count,parity:similarityPairs.allSatisfy{a,b in thresholds.allSatisfy{m in EnrichmentTools.similarityCandidate(a,b,minimum:m,useRust:false)==EnrichmentTools.similarityCandidate(a,b,minimum:m,useRust:true)}}){rust in
             var sum=0
             for (a,b) in similarityPairs{for m in thresholds{sum &+= Int(EnrichmentTools.similarityCandidate(a,b,minimum:m,useRust:rust)*1_000_000)}}
             return sum
         }
-        let lyricDocs=["[offset:-500]\n[00:01.23][00:04] Hello\n[00:05] Việt Nam", "[0:02.3]a\n[999:59.999]b\n[01:99] invalid\n[1:02.1234] bad\n[1:2] bad\n[12:34]","[1:00][2:00]東京\n[١:٠٢] unicode","[1:03]a\r\n[1:02]b",String(repeating:"[00:01]",count:65)+"many", (0..<512).map{"[\($0/60):"+String(format:"%02d",$0%60)+".123] Synthetic lyric "+String($0)}.joined(separator:"\n")]
+        var syntheticLyrics: [String] = []
+        syntheticLyrics.reserveCapacity(512)
+        for i in 0..<512 {
+            let minute = i / 60
+            let second = String(format: "%02d", i % 60)
+            syntheticLyrics.append("[\(minute):\(second).123] Synthetic lyric \(i)")
+        }
+        let repeatedTags = String(repeating: "[00:01]", count: 65) + "many"
+        let lyricDocs: [String] = [
+            "[offset:-500]\n[00:01.23][00:04] Hello\n[00:05] Việt Nam",
+            "[0:02.3]a\n[999:59.999]b\n[01:99] invalid\n[1:02.1234] bad\n[1:2] bad\n[12:34]",
+            "[1:00][2:00]東京\n[١:٠٢] unicode",
+            "[1:03]a\r\n[1:02]b",
+            repeatedTags,
+            syntheticLyrics.joined(separator: "\n")
+        ]
         let lrc=assess(lyricDocs.count,parity:lyricDocs.allSatisfy{EnrichmentTools.lrcCandidate($0,useRust:false)==EnrichmentTools.lrcCandidate($0,useRust:true)}){rust in
             var sum=0
             for _ in 0..<8{for doc in lyricDocs{for line in EnrichmentTools.lrcCandidate(doc,useRust:rust){sum &+= Int(line.seconds*1000)+line.text.utf8.count}}}
