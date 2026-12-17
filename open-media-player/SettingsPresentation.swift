@@ -95,10 +95,11 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
         var moveObserver:AnyCancellable?
         var closeObserver:AnyCancellable?
         var retryObserver:AnyCancellable?
-        func schedule(){
+        private var lastMoveAt:TimeInterval = -.infinity
+        func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
             queued=true
-            DispatchQueue.main.async{[weak self] in
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
                 guard let self else{return}
                 self.queued=false;self.reconcile()
             }
@@ -110,6 +111,10 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             if let panel,let host{
                 if panel.title != title{panel.title=title}
                 if refreshKey==nil || mountedKey != refreshKey{
+                    // Avoid replacing the hosting tree while AppKit is dragging.
+                    // Do not advance mountedKey until the newest content is installed.
+                    let remaining=0.12-(ProcessInfo.processInfo.systemUptime-lastMoveAt)
+                    if remaining>0{schedule(after:remaining);return}
                     mountedKey=refreshKey
                     host.rootView=content()
                 }
@@ -139,10 +144,9 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             let fallback=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
             self.owner=owner;self.panel=panel;self.host=host
-            let key=id
-            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel)
-                .debounce(for:.milliseconds(250),scheduler:RunLoop.main).sink{[weak panel] _ in
-                if let panel{OMPPopupWindowPosition.save(panel,id:key)}
+            lastMoveAt = -.infinity
+            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak self] _ in
+                self?.lastMoveAt=ProcessInfo.processInfo.systemUptime
             }
             closeObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner).sink{[weak self] _ in
                 guard let self else{return}
@@ -429,13 +433,15 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         var panelMonitor:Any?
         var dimView:NSView?
         var ownerCloseObserver:AnyCancellable?
+        var panelMoveObserver:AnyCancellable?
         var panelAnimationGeneration=0
         var refreshKey:[AnyHashable]=[]
         var mountedKey:[AnyHashable]?
-        func schedule(){
+        private var lastMoveAt:TimeInterval = -.infinity
+        func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
             queued=true
-            DispatchQueue.main.async{[weak self] in
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
                 guard let self else{return}
                 self.queued=false;self.reconcile()
             }
@@ -468,6 +474,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             guard let owner=anchor?.window,let content else{return}
             if let window,let parent,(parent.attachedSheet === window || (usePanel && window.parent === parent && window.isVisible)){
                 guard mountedKey != refreshKey else{return}
+                // Retain the current host during native dragging. Real preference
+                // changes are reconciled when movement settles.
+                let remaining=0.12-(ProcessInfo.processInfo.systemUptime-lastMoveAt)
+                if remaining>0{schedule(after:remaining);return}
                 mountedKey=refreshKey
                 let phase=OMPSettingsNativePhases.clock()
                 controller?.rootView=content(binding(model))
@@ -588,6 +598,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             let frame=owner.frame
             let target=NSPoint(x:frame.midX-panel.frame.width/2,y:frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored("settings",size:panel.frame.size,fallback:target,screen:owner.screen))
+            lastMoveAt = -.infinity
+            panelMoveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak self] _ in
+                self?.lastMoveAt=ProcessInfo.processInfo.systemUptime
+            }
             panel.alphaValue=1
             OMPSettingsNativePhases.mark("panelPosition",stage)
             stage=OMPSettingsNativePhases.clock()
@@ -637,7 +651,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         }
         private func removePanelGuards(){
             if let panelMonitor{NSEvent.removeMonitor(panelMonitor);self.panelMonitor=nil}
-            ownerCloseObserver=nil
+            ownerCloseObserver=nil;panelMoveObserver=nil
             dimView?.removeFromSuperview();dimView=nil
         }
         private func closePanel(_ panel:NSWindow,owner:NSWindow,animated:Bool){
@@ -668,7 +682,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             active=false;sheetObserver=nil
             panelAnimationGeneration += 1
             removePanelGuards()
-            if let parent,let window,usePanel,window.parent === parent{parent.removeChildWindow(window)}
+            if let parent,let window,usePanel,window.parent === parent{
+                OMPPopupWindowPosition.save(window,id:"settings")
+                parent.removeChildWindow(window)
+            }
             if let parent,let window,parent.attachedSheet === window{ending=true;parent.endSheet(window)}
             window?.orderOut(nil)
             controller?.rootView=AnyView(EmptyView())
