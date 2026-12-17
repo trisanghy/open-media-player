@@ -214,6 +214,8 @@ extension PlayerView{
                                    "frontmostIsOMP":foreground?.processIdentifier==ProcessInfo.processInfo.processIdentifier,
                                    "frontmostBundleID":foreground?.bundleIdentifier ?? "",
                                    "windowKey":window.isKeyWindow,"windowCanBecomeKey":window.canBecomeKey,
+                                   "windowMain":window.isMainWindow,"windowCanBecomeMain":window.canBecomeMain,
+                                   "hasMainWindow":NSApp.mainWindow != nil,
                                    "windowTitled":window.styleMask.contains(.titled)]
             }
             return ok
@@ -315,6 +317,10 @@ extension PlayerView{
                 row["fullscreenIsolatedHostUsed"]=isolatedHostUsed
                 row["fullscreenHostPreserved"]=hostPreserved
                 row["fullscreenWindowTitled"]=window.styleMask.contains(.titled)
+                if !OMPPhotoWindowSnapshot.benchmarkRestoreFocus.isEmpty{
+                    row["fullscreenRestoreFocus"]=OMPPhotoWindowSnapshot.benchmarkRestoreFocus
+                }
+                row["fullscreenWindowMain"]=window.isMainWindow
             }
             if videoSwipe || musicLoad{row[videoSwipe ? "videoSwipePhasesMs":"musicLoadPhasesMs"]=OMPVideoSwipePhases.finish()}
             if settingsAction{row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()}

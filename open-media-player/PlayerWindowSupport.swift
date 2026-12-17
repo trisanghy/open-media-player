@@ -269,7 +269,20 @@ final class OMPPhotoWindowSnapshot{
     // Only populated by opt-in local benchmarking; no file I/O or logging
     // inside the native window transaction. Keep measured work synchronous.
     private(set) static var benchmarkPhases:[String:Double]=[:]
-    static func resetBenchmarkPhases(){benchmarkPhases.removeAll(keepingCapacity:true)}
+    private(set) static var benchmarkRestoreFocus:[[String:Any]]=[]
+    static func resetBenchmarkPhases(){
+        benchmarkPhases.removeAll(keepingCapacity:true)
+        benchmarkRestoreFocus.removeAll(keepingCapacity:true)
+    }
+    private func recordRestoreFocus(_ phase:String,_ window:NSWindow){
+        guard OMPBenchmark.active else{return}
+        Self.benchmarkRestoreFocus.append([
+            "phase":phase,"appActive":NSApp.isActive,"windowKey":window.isKeyWindow,
+            "windowMain":window.isMainWindow,"canBecomeMain":window.canBecomeMain,
+            "hasKeyWindow":NSApp.keyWindow != nil,"hasMainWindow":NSApp.mainWindow != nil,
+            "titled":window.styleMask.contains(.titled)
+        ])
+    }
     private func markPhase(_ name:String,_ start:inout TimeInterval){
         guard OMPBenchmark.active else{return}
         let now=ProcessInfo.processInfo.systemUptime
@@ -289,7 +302,9 @@ final class OMPPhotoWindowSnapshot{
     let backgroundColor:NSColor
     let buttonsHidden:[Bool]
     let presentation:NSApplication.PresentationOptions
+    let wasMainWindow:Bool
     init(_ window:NSWindow){
+        wasMainWindow=window.isMainWindow
         self.window=window;frame=window.frame;style=window.styleMask;level=window.level;behavior=window.collectionBehavior
         titleVisibility=window.titleVisibility;titlebarTransparent=window.titlebarAppearsTransparent;movable=window.isMovable
         // Infer the SDK's separator enum from the property rather than naming a nonexistent nested type.
@@ -450,6 +465,8 @@ final class OMPPhotoWindowSnapshot{
             return
         }
         let preserveKey=NSApp.isActive && (window.isKeyWindow || NSApp.keyWindow==nil)
+        let preserveMain=NSApp.isActive && (window.isMainWindow || (wasMainWindow && NSApp.mainWindow==nil))
+        recordRestoreFocus("beforeRestore",window)
         var phaseStart=ProcessInfo.processInfo.systemUptime
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration=0
@@ -461,6 +478,7 @@ final class OMPPhotoWindowSnapshot{
         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
         markPhase("windowLevel", &phaseStart)
         changeStyle(style,in:window,isolate:isolateContent)
+        recordRestoreFocus("afterStyle",window)
         phaseStart=ProcessInfo.processInfo.systemUptime
         if window.titleVisibility != titleVisibility{window.titleVisibility=titleVisibility}
         if window.titlebarAppearsTransparent != titlebarTransparent{window.titlebarAppearsTransparent=titlebarTransparent}
@@ -475,22 +493,33 @@ final class OMPPhotoWindowSnapshot{
         transitionFrame(frame,in:window,animated:animated)
         markPhase("frame", &phaseStart)
         if !frameChanged{window.contentView?.needsLayout=true}
-        func restoreKeyIfNeeded(){
-            if preserveKey && NSApp.isActive && window.isVisible && !window.isMiniaturized &&
-                window.canBecomeKey && NSApp.keyWindow==nil && NSApp.modalWindow==nil &&
-                window.ompBlockingModalChild==nil{
+        func restoreWindowOwnershipIfNeeded(){
+            guard NSApp.isActive,window.isVisible,!window.isMiniaturized,
+                  NSApp.modalWindow==nil,window.ompBlockingModalChild==nil,
+                  NSApp.keyWindow==nil || NSApp.keyWindow === window else{return}
+            // Restore the former main-window role without replacing another
+            // main/key window or activating an inactive application.
+            if preserveMain && window.canBecomeMain && NSApp.mainWindow==nil{
+                window.makeMain()
+            }
+            if preserveKey && window.canBecomeKey && NSApp.keyWindow==nil{
                 window.makeKeyAndOrderFront(nil)
             }
         }
-        restoreKeyIfNeeded()
+        recordRestoreFocus("afterFrame",window)
+        restoreWindowOwnershipIfNeeded()
+        recordRestoreFocus("afterOwnership",window)
         markPhase("layoutAndFocus", &phaseStart)
         // Complete the window transaction before releasing system chrome.
         // Keep the restored window eligible for focus while presentation changes.
         finishWindowTransaction()
+        recordRestoreFocus("afterTransaction",window)
         phaseStart=ProcessInfo.processInfo.systemUptime
         if NSApp.isActive && NSApp.presentationOptions != presentation{NSApp.presentationOptions=presentation}
         markPhase("presentationOptions", &phaseStart)
-        restoreKeyIfNeeded()
+        recordRestoreFocus("afterPresentation",window)
+        restoreWindowOwnershipIfNeeded()
+        recordRestoreFocus("afterFinalOwnership",window)
         markPhase("restoreKeyAfterPresentation", &phaseStart)
     }
 }
