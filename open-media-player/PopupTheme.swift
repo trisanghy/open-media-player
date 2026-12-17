@@ -151,7 +151,9 @@ struct OMPPopupThemeFallback:View{
 struct OMPNativeSharedBackdrop:NSViewRepresentable{
     let theme:String
     let texture:NSImage?
+    var animate:Bool=true
     final class Surface:NSView{
+        private let composite=CALayer()
         private let imageLayer=CALayer()
         private let shade=CAGradientLayer()
         private var previousTheme:String?
@@ -161,42 +163,55 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
             wantsLayer=true
             imageLayer.contentsGravity = .resize
             imageLayer.magnificationFilter = .linear
-            layer?.addSublayer(imageLayer)
+            layer?.addSublayer(composite)
+            composite.addSublayer(imageLayer)
             shade.startPoint=CGPoint(x:0.5,y:1)
             shade.endPoint=CGPoint(x:0.5,y:0)
-            layer?.addSublayer(shade)
+            composite.addSublayer(shade)
         }
         required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
         override func hitTest(_ point:NSPoint)->NSView?{nil}
         override func layout(){
             super.layout()
             CATransaction.begin();CATransaction.setDisableActions(true)
-            imageLayer.frame=bounds
-            shade.frame=bounds
+            composite.frame=bounds
+            imageLayer.frame=composite.bounds
+            shade.frame=composite.bounds
             CATransaction.commit()
         }
-        func apply(theme:String,texture:NSImage?){
+        func apply(theme:String,texture:NSImage?,animate:Bool){
+            if !animate{composite.removeAnimation(forKey:"ompArtworkFade")}
             guard previousTheme != theme || previousTexture !== texture else{return}
+            let shouldFade=animate && previousTheme==theme && previousTexture !== texture && !bounds.isEmpty
+            // One bounded compositor transition per changed raster.
+            if shouldFade{
+                let fade=CATransition()
+                fade.type = .fade
+                fade.duration=1.2
+                fade.timingFunction=CAMediaTimingFunction(name:.easeInEaseOut)
+                composite.add(fade,forKey:"ompArtworkFade")
+            }else{composite.removeAnimation(forKey:"ompArtworkFade")}
             previousTheme=theme;previousTexture=texture
             let light=theme=="Light Minimal"
             CATransaction.begin();CATransaction.setDisableActions(true)
             imageLayer.backgroundColor=NSColor(OMPMusicPalette(theme:theme).dark).cgColor
             imageLayer.contents=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
-            imageLayer.frame=bounds
+            composite.frame=bounds
+            imageLayer.frame=composite.bounds
             shade.isHidden=texture==nil
             shade.colors=light ?
                 [NSColor.white.withAlphaComponent(0.51).cgColor,NSColor.white.withAlphaComponent(0.55).cgColor]:
                 [NSColor.black.withAlphaComponent(0.38).cgColor,NSColor.black.withAlphaComponent(0.47).cgColor]
-            shade.frame=bounds
+            shade.frame=composite.bounds
             CATransaction.commit()
         }
     }
     func makeNSView(context:Context)->Surface{
         let view=Surface(frame:.zero)
-        view.apply(theme:theme,texture:texture)
+        view.apply(theme:theme,texture:texture,animate:animate)
         return view
     }
-    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture)}
+    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture,animate:animate)}
 }
 
 struct OMPLibraryBackdrop:View,Equatable {

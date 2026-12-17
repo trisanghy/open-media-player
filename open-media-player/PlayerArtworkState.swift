@@ -103,6 +103,8 @@ struct OMPSharedNativeBackdrop:View,Equatable{
     let theme:String
     let music:Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("media.effectsEnabled") private var effectsEnabled=true
     @OMPState private var cover:NSImage?
     @OMPState private var prepared:NSImage?
     @OMPState private var preparedKey:Key?
@@ -120,14 +122,26 @@ struct OMPSharedNativeBackdrop:View,Equatable{
     private var activeCover:NSImage?{music && !reduceTransparency ? cover:nil}
     private var light:Bool{theme=="Light Minimal"}
     private var key:Key{Key(image:activeCover.map{ObjectIdentifier($0)},light:light)}
+    // Retain the last raster while the next cover is being prepared.
+    private var displayedTexture:NSImage?{
+        guard music,!reduceTransparency else{return nil}
+        if preparedKey==key{return prepared}
+        return OMPCoverBackdropTexture.cached(activeCover,light:light) ?? prepared
+    }
     var body:some View{
         let currentKey=key
         let image=activeCover
-        OMPNativeSharedBackdrop(theme:theme,texture:preparedKey==currentKey ? prepared:OMPCoverBackdropTexture.cached(image,light:light))
+        OMPNativeSharedBackdrop(theme:theme,texture:displayedTexture,animate:effectsEnabled && !reduceMotion && !reduceTransparency)
             .allowsHitTesting(false).accessibilityHidden(true)
             .onReceive(model.images){next in if cover !== next{cover=next}}
             .task(id:currentKey){
-                guard let image else{prepared=nil;preparedKey=currentKey;return}
+                guard let image else{
+                    if music && !reduceTransparency && prepared != nil{
+                        try? await Task.sleep(nanoseconds:850_000_000)
+                        guard !Task.isCancelled else{return}
+                    }
+                    prepared=nil;preparedKey=currentKey;return
+                }
                 let next=await OMPCoverBackdropTexture.prepare(image,light:light)
                 guard !Task.isCancelled else{return}
                 prepared=next;preparedKey=currentKey

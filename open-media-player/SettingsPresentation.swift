@@ -251,7 +251,9 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
     func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
         let c=context.coordinator;c.binding=$presented;c.id=id;c.title=title;c.size=size;c.onDismiss=onDismiss
         let locale=context.environment.locale
-        c.content={AnyView(content().environment(\.locale,locale).environment(\.ompOpaqueDialog,true))}
+        c.content={AnyView(content()
+            .ignoresSafeArea(.container,edges:.top)
+            .environment(\.locale,locale).environment(\.ompOpaqueDialog,true))}
         c.refreshKey=refreshKey
         if presented{if c.panel==nil || refreshKey==nil || c.mountedKey != refreshKey{c.schedule()}}
         else if c.panel != nil{c.schedule()}
