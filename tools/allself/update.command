@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.43. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.44. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.43.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.44.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.43')
+    return w.replace('4.57','5.44')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.43: the transcript that the native app already mirrors is also a
+# 5.44: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6632,7 +6632,7 @@ edit('main.swift',mirror_receipt_swift558)
 
 
 
-# 5.43: explicit CI/test modes only; normal installation never runs suites.
+# 5.44: explicit CI/test modes only; normal installation never runs suites.
 s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
 s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
 # Runtime preparation is optional, never part of the normal build.
@@ -6666,13 +6666,74 @@ if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.onc
 ''')
 
 
+
+# 5.44: one shared configurable manual-chat limit. Count confirmed NEW
+# sends on this conversation, not historical messages, and never clamp the
+# stored count when the user lowers or raises the limit.
+def chat_limit_web559(w):
+    w=once(w,"log('Đã kết nối tab ChatGPT hiện tại; bắt đầu 0/5 lượt mới')","log(f'Đã kết nối tab ChatGPT hiện tại; bắt đầu 0/{MANUAL_LIMIT} lượt mới')")
+    w=once(w,"log('Đủ 5 lượt mới; mở chat mới')","log(f'Đủ {MANUAL_LIMIT} lượt mới; mở chat mới')")
+    w=once(w,"return max(0,min(MANUAL_LIMIT,n)) if type(n)==int else 0","return max(0,n) if type(n)==int else 0")
+    w=once(w,"confirmed_turns=min(MANUAL_LIMIT,manual_count(t)+1)","confirmed_turns=manual_count(t)+1")
+    w=w.replace(" · gửi lượt tiếp theo sẽ xóa chat cũ ngay"," · gửi lượt tiếp theo sẽ chuyển chat mới")
+    w=w.replace("raise RuntimeError('Chưa xác minh đủ 5 lượt của chat cũ; không xóa')","raise RuntimeError(f'Chưa xác minh đủ {MANUAL_LIMIT} lượt của chat cũ; không xóa')")
+    w=w.replace("log('AUTO_DELETE UI VERIFIED '+key+' · xóa chat đủ 5 lượt, không chờ phản hồi')","log('AUTO_DELETE UI VERIFIED '+key+f' · xóa chat đủ {MANUAL_LIMIT} lượt, không chờ phản hồi')")
+    w=once(w,"        assert record_manual_receipt(generic,dict(attempt='4',prompt='new'))==5",r'''        assert record_manual_receipt(generic,dict(attempt='4',prompt='new'))==5
+        with patch.object(me,'MANUAL_LIMIT',3):
+            assert manual_count(generic)==5
+        with patch.object(me,'MANUAL_LIMIT',10):
+            assert manual_count(generic)==5
+            assert record_manual_receipt(generic,dict(attempt='5',prompt='new'))==6
+            assert record_manual_receipt(generic,dict(attempt='5',prompt='new'))==6
+        print('ALLSELF_CHAT_LIMIT_559_SELFTEST_OK')''')
+    return w
+edit('web.py',chat_limit_web559)
+
+def chat_limit_swift559(w):
+    w=once(w,'    func syncStartupMenu522(){',r'''    var chatLimitItem559:NSMenuItem?
+    var lastTurns559:Int?
+    @objc func editChatLimit559(){
+        let alert=NSAlert()
+        alert.messageText="Giới hạn lượt chat"
+        alert.informativeText="Nhập số tin nhắn mới đã gửi trong một hội thoại (1–100). Khi đủ lượt, lần gửi kế tiếp sẽ chuyển chat mới. Không tính tin nhắn cũ."
+        alert.addButton(withTitle:"Lưu");alert.addButton(withTitle:"Hủy")
+        let field=NSTextField(frame:NSRect(x:0,y:0,width:220,height:26))
+        field.stringValue=String(chatLimit484)
+        field.placeholderString="1–100"
+        alert.accessoryView=field
+        alert.window.initialFirstResponder=field
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        guard let limit=Int(field.stringValue.trimmingCharacters(in:.whitespacesAndNewlines)),(1...100).contains(limit) else{
+            let error=NSAlert();error.messageText="Nhập số nguyên từ 1 đến 100.";error.runModal();return
+        }
+        do {
+            try telegramWrite(["limit":limit],to:root.appendingPathComponent("chat-limit.json"))
+            syncStartupMenu522();showTurns(lastTurns559);pollChat()
+            append("ALLSELF_CHAT_LIMIT Đã lưu \(limit) lượt/chat; áp dụng từ lượt gửi kế tiếp.\n")
+        }catch{
+            let errorAlert=NSAlert();errorAlert.messageText="Không lưu được giới hạn chat";errorAlert.informativeText=error.localizedDescription;errorAlert.runModal()
+        }
+    }
+    func syncStartupMenu522(){
+        chatLimitItem559?.title="Giới hạn lượt chat: \(chatLimit484)…"''')
+    w=once(w,'sm.addItem(NSMenuItem.separator());sm.addItem(withTitle:"Hiện cửa sổ"',r'''chatLimitItem559=sm.addItem(withTitle:"Giới hạn lượt chat",action:#selector(editChatLimit559),keyEquivalent:"");chatLimitItem559?.target=self
+        sm.addItem(NSMenuItem.separator());sm.addItem(withTitle:"Hiện cửa sổ"''')
+    w=once(w,'func showTurns(_ count:Int?){turnHint.stringValue=','func showTurns(_ count:Int?){lastTurns559=count;turnHint.stringValue=')
+    w=w.replace('Gửi tiếp sẽ xóa chat cũ và chuyển chat','Gửi tiếp sẽ chuyển chat mới')
+    w=w.replace('gửi tiếp sẽ giữ 2 chat đầu và Archive phần còn lại','gửi tiếp sẽ chuyển chat mới')
+    w=once(w,'try telegramWrite(["limit":limit],to:root.appendingPathComponent("chat-limit.json"))\n                reply(', 'try telegramWrite(["limit":limit],to:root.appendingPathComponent("chat-limit.json"))\n                syncStartupMenu522();showTurns(lastTurns559)\n                reply(')
+    w=once(w,'NSApp.mainMenu=menu;syncStartupMenu522()','NSApp.mainMenu=menu;syncStartupMenu522();showTurns(nil)')
+    return w
+edit('main.swift',chat_limit_swift559)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.43').replace('allself-457.','allself-543.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_543_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_543_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'543'")
-fd,tmp=tempfile.mkstemp(prefix='.allself543-',dir=out.parent)
+s=s.replace('4.57','5.44').replace('allself-457.','allself-544.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_544_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_544_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'544'")
+fd,tmp=tempfile.mkstemp(prefix='.allself544-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
