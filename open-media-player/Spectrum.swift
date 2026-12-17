@@ -2262,14 +2262,22 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             return true
         }
     }
-    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeCoordinator()->Coordinator{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:barMetalCoordinator",phase)}
+        return Coordinator(self)
+    }
     func makeNSView(context:Context)->Host{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:barMetalMakeView",phase)}
         let view=Host(device:resources.device)
         let c=context.coordinator
         c.host=view;view.changed={[weak c] in c?.invalidateSettledSubmission();c?.refresh()}
         return view
     }
     func updateNSView(_ view:Host,context:Context){
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:barMetalUpdateView",phase)}
         let c=context.coordinator
         let configurationChanged=c.store !== store || c.style != style || c.requestedRate != refreshRate
         c.store=store;c.style=style;c.requestedRate=refreshRate;c.fallback=fallback

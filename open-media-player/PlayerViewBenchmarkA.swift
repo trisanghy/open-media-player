@@ -285,7 +285,8 @@ extension PlayerView{
             if videoSwipe || musicLoad{OMPVideoSwipePhases.begin()}
             let settingsAction=name.hasPrefix("settings_")
             if settingsAction{OMPSettingsNativePhases.begin()}
-            let libraryAction=name.hasPrefix("tab_") || ["sidebar_toggle","sidebar_restore","list_mode","grid_mode","search","search_clear"].contains(name)
+            // Include post-handler music presentation work in the existing action-scoped collector.
+            let libraryAction=musicLoad || name=="music_spectrum_toggle" || (fullscreenAction && name.hasPrefix("music_")) || name.hasPrefix("tab_") || ["sidebar_toggle","sidebar_restore","list_mode","grid_mode","search","search_clear"].contains(name)
             if libraryAction{OMPLibraryRegionPhases.begin()}
             let start=ProcessInfo.processInfo.systemUptime
             action()

@@ -303,6 +303,8 @@ extension PlayerView{
         state.recordStartupElapsed(row ? "startup_shell_row_fixed_elapsed_ms":"startup_shell_row_stack_elapsed_ms")
     }
     var playerLayout: AnyView {
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("presentation:playerLayoutBuild",phase)}
         let startup=state.startupBuildBegin("startup_graph_layout_build_ms")
         defer{state.startupBuildEnd("startup_graph_layout_build_ms",startup)}
         let _=state.recordStartupElapsed("startup_player_first_layout_elapsed_ms")

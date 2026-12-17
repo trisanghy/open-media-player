@@ -82,8 +82,10 @@ struct OMPMusicPresentationLayout<Artwork:View,Lyrics:View>:View{
     @ViewBuilder var artwork:()->Artwork
     @ViewBuilder var lyrics:()->Lyrics
     var body:some View{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("presentation:musicLayoutBuild",phase)}
         let m=metrics
-        ZStack(alignment:.bottom){
+        return ZStack(alignment:.bottom){
             if m.wide{
                 OMPSpectrumView(state:state,style:m.spectrumStyle,reduceMotion:reduceMotion,refreshRate:refreshRate,snapshot:(songID,playing),benchmarkRenderSuppressed:m.benchmarkRenderSuppressed).equatable()
                     .frame(width:m.size.width,height:m.visualHeight*1.32)

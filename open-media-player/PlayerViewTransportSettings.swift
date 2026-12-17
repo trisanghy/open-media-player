@@ -22,7 +22,9 @@ import Network
 
 extension PlayerView{
     var displayPanel: some View {
-                    ZStack {
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("presentation:displayPanelBuild",phase)}
+                    return ZStack {
                         if !musicBackdropActive{dark}
                         if let photo=state.photo {
                             if state.slideshowRunning{slideshowBackground}
