@@ -227,7 +227,7 @@ final class OMPMainWindowReopen{
         if window.canBecomeKey{window.makeKeyAndOrderFront(nil)}
         DispatchQueue.main.asyncAfter(deadline:.now()+0.30){[weak self,weak window] in
             guard let self,let window,self.generation==request,self.window === window,NSApp.isActive,
-                  NSApp.modalWindow==nil,window.ompModalChild==nil else{return}
+                  NSApp.modalWindow==nil,window.ompBlockingModalChild==nil else{return}
             if !window.isVisible || !window.canBecomeKey || (!window.isKeyWindow && NSApp.keyWindow==nil){
                 NotificationCenter.default.post(name:Self.recover,object:window)
                 window.makeKeyAndOrderFront(nil)

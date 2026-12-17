@@ -293,6 +293,13 @@ extension NSWindow{
             return panel.independentOwner === self && panel.isVisible
         }
     }
+    // Actual modal input barrier only. Independent utility windows retain
+    // logical ownership for positioning/diagnostics, never for input gating.
+    var ompBlockingModalChild:NSWindow?{
+        attachedSheet ?? childWindows?.first{window in
+            window.isVisible && (window is OMPSettingsPanelWindow || window is OMPMovableDialogWindow)
+        }
+    }
     var ompModalChild:NSWindow?{
         attachedSheet ?? ompSettingsPanel ?? NSApp.windows.first{window in
             guard let panel=window as? OMPMovableDialogWindow else{return false}
@@ -327,7 +334,7 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
         func handle(_ event:NSEvent)->NSEvent?{
             guard isPresented(),!dismissalBlocked,NSApp.isActive,
                   let sheet=anchor?.window,let parent=sheet.ompModalParent,
-                  sheet.isVisible,sheet.ompModalChild==nil,
+                  sheet.isVisible,sheet.ompBlockingModalChild==nil,
                   NSApp.modalWindow==nil || NSApp.modalWindow === sheet else{return event}
             let independent=(sheet as? OMPSettingsPanelWindow)?.independentOwner != nil ||
                 (sheet as? OMPMovableDialogWindow)?.independentOwner != nil
@@ -336,7 +343,7 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
             if independent{
                 guard event.type == .keyDown,NSApp.keyWindow === sheet,
                       event.window === sheet || event.window==nil else{return event}
-            }else if parent.ompModalChild !== sheet{return event}
+            }else if parent.ompBlockingModalChild !== sheet{return event}
             if event.type == .keyDown{
                 guard !shortcutRecording,event.keyCode==53,
                       event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,

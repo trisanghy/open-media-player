@@ -41,7 +41,7 @@ extension PlayerView{
         if videoFullscreen{leaveVideoFullscreen();return}
         if pipActive{pipController.close()}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompBlockingModalChild==nil,NSApp.modalWindow==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
         snapshot?.prepareBorderlessStyle()
         if showVideoSizing{showVideoSizing=false}
@@ -374,7 +374,7 @@ extension PlayerView{
         return true
     }
     func handleMusicSwipe(_ event:NSEvent,width:CGFloat)->Bool{
-        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showEditMetadata,!showSpectrumPicker,!showLyricTypography,(!musicControlsHover || !NSApp.isActive || event.window?.isKeyWindow != true),state.current?.kind == .music else{return false}
+        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showSpectrumPicker,(!musicControlsHover || !NSApp.isActive || event.window?.isKeyWindow != true),state.current?.kind == .music else{return false}
         return handleHorizontalMediaSwipe(event,width:width)
     }
     func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,musicActionScale:CGFloat=1,@ViewBuilder content:()->Content)->some View{
@@ -414,7 +414,10 @@ extension PlayerView{
         }
     }
     var viewportModalOpen:Bool{
-        showSpectrumPicker || showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions || showSlideshow || showPhotoMusicPicker || showSavedFilePicker || showMetadata || showSubtitles || showFolders || showURL || showStreamSources || showListEditor
+        // Independent panels do not block the player's visible canvas.
+        // Native popovers retain their short-lived gesture exclusion.
+        playerHostWindow?.ompBlockingModalChild != nil || NSApp.modalWindow != nil ||
+            confirmListDelete || showDefaultResult || showSpectrumPicker || showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions
     }
     func resetMediaViewport(){rotationSession.reset();zoomAnchorSession.reset();mediaViewport=OMPViewportTransform()}
     // The pointer must refer to a real point of the transformed media, not
@@ -446,8 +449,7 @@ extension PlayerView{
     }
     func mouseMediaID(photo:Bool)->String?{
         guard !browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,
-              !showEditMedia,!showEditMetadata,!showLyricTypography,!showIPTVFolders,!showRecommendationsPanel,
-              !defaultPrompt,!showDefaultResult,let item=state.current else{return nil}
+              !showIPTVFolders,!showRecommendationsPanel,let item=state.current else{return nil}
         if photo{return item.kind == .photos && state.photo != nil ? item.id:nil}
         return isVideo && !state.videoStartupFailed ? item.id:nil
     }

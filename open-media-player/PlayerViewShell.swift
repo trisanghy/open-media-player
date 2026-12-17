@@ -229,7 +229,7 @@ extension PlayerView{
                     for _ in 0..<20{
                         guard !Task.isCancelled,state.slideshowRunning else{return}
                         let candidate:NSWindow? = playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-                        if let window=candidate,window.isVisible,window.ompModalParent == nil,window.ompModalChild == nil{
+                        if let window=candidate,window.isVisible,window.ompModalParent == nil,window.ompBlockingModalChild == nil{
                             ownsSlideshowFullscreen=true;enterPhotoFullscreen(window);break
                         }
                         try? await Task.sleep(nanoseconds:100_000_000)

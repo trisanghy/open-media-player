@@ -425,7 +425,7 @@ extension PlayerView{
             // Fast photo browsing is independent of the system key-repeat delay.
             let timer=Timer(timeInterval:0.085,repeats:true){[weak session] timer in
                 guard let session,let press=session.presses[code],press.photo else{timer.invalidate();return}
-                guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.ompModalChild==nil,
+                guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.ompBlockingModalChild==nil,playerHostWindow?.isKeyWindow==true,
                       !browsing,!viewportModalOpen,!showRecommendationsPanel,state.current?.kind == .photos else{_ = session.release(code);state.setPhotoKeyHeld(false);return}
                 state.setPhotoKeyHeld(true);stepHeldPhoto(code,session:session)
             }
@@ -439,7 +439,7 @@ extension PlayerView{
         // Use our own hold timer, independent of macOS keyboard repeat settings.
         let timer=Timer(timeInterval:0.20,repeats:true){[weak session] timer in
             guard let session,var press=session.presses[code] else{timer.invalidate();return}
-            guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.ompModalChild==nil,
+            guard NSApp.isActive,NSApp.modalWindow==nil,playerHostWindow?.ompBlockingModalChild==nil,playerHostWindow?.isKeyWindow==true,
                   !browsing,!viewportModalOpen,state.current?.id==press.mediaID else{
                 _=session.release(code);return
             }
@@ -462,7 +462,7 @@ extension PlayerView{
     // Escape works even when the search field owns keyboard focus.
     // Fullscreen exit and return to the library are separate key presses.
     func navigateEscape()->Bool{
-        guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult,!showSpectrumPicker,!showCastPicker,!showIPTVFolders,!showSleepTimer,!showVideoSizing,!showTransportCC,!showTransportOptions,!showPhotoMusicPicker else{return false}
+        guard !viewportModalOpen,!showIPTVFolders else{return false}
         if exitFullscreenWithEscape(){
             arrowPlayback.cancel()
             return true
@@ -486,7 +486,6 @@ extension PlayerView{
             }
             return true
         }
-        if showEditMetadata{if event.keyCode==53{closeSongEditor();return true};return false}
         if showSpectrumPicker{if event.keyCode==53{showSpectrumPicker=false;return true};return false}
         if showCastPicker{
             if event.keyCode==53{showCastPicker=false;return true}
@@ -500,21 +499,13 @@ extension PlayerView{
             if event.keyCode==53{showSleepTimer=false;showVideoSizing=false;showTransportCC=false;showTransportOptions=false;return true}
             return false
         }
-        if showSavedFilePicker{
-            if event.keyCode==53{closeSavedFilePicker();return true}
-            return false
-        }
-        if showPhotoMusicPicker{
-            if event.keyCode==53{closePhotoMusicPicker();return true}
-            return false
-        }
         // Real sheets/modal windows are excluded by the keyboard bridge.
         // Exit fullscreen before custom shortcuts or navigation can consume Esc.
         if event.keyCode==53 && event.modifierFlags.intersection(OMPKeyBinding.mask).isEmpty{
             if event.isARepeat{return true}
             if navigateEscape(){return true}
         }
-        guard !showSlideshow,!showURL,!showStreamSources,!showSavedFilePicker,!showListEditor,!confirmListDelete,!showMetadata,!showFolders,!showSubtitles,!showEditMetadata,!showEditMedia,!showLyricTypography,!defaultPrompt,!showDefaultResult else{return false}
+        guard !viewportModalOpen else{return false}
         let bindings=OMPKeyBinding.decode(shortcutData)
         // Physical arrows are always player controls when viewing media.
         // Custom shortcuts remain available for all other key combinations.

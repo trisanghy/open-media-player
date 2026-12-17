@@ -139,7 +139,7 @@ final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
 // window-server hit test. Never capture another application's events.
 func ompAcceptsHoveredGesture(_ event:NSEvent,window:NSWindow)->Bool{
     guard event.window === window,window.isVisible,!window.isMiniaturized,
-          window.ompModalChild==nil,NSApp.modalWindow==nil else{return false}
+          window.ompBlockingModalChild==nil,NSApp.modalWindow==nil else{return false}
     if NSApp.isActive && window.isKeyWindow{return true}
     return window.frame.contains(NSEvent.mouseLocation)
 }
@@ -164,9 +164,15 @@ struct OMPMediaMouseProbe:NSViewRepresentable{
         deinit{stop()}
         func handle(_ event:NSEvent)->NSEvent?{
             guard let view,let window=view.window else{pressedID=nil;return event}
+            // A stale media press must never eat a drag or release delivered
+            // by AppKit to Settings, a utility panel or another window.
+            guard event.window === window else{
+                if event.type == .leftMouseDown || event.type == .leftMouseUp || event.type == .leftMouseDragged{pressedID=nil;dragged=false}
+                return event
+            }
             let p=view.convert(event.locationInWindow,from:nil)
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
-            let active=NSApp.isActive && event.window === window && window.ompModalChild==nil && NSApp.modalWindow==nil &&
+            let active=NSApp.isActive && event.window === window && window.ompBlockingModalChild==nil && NSApp.modalWindow==nil &&
                 !view.isHiddenOrHasHiddenAncestor && (window.isKeyWindow || (NSApp.keyWindow==nil && NSApp.mainWindow===window))
             if event.type == .leftMouseUp,let id=pressedID{
                 pressedID=nil
@@ -248,7 +254,7 @@ struct OMPViewportGestureProbe:NSViewRepresentable{
         private var routedWheel=false
         func regionAllows(_ p:NSPoint)->Bool{
             guard enabled,let view,let window=view.window,
-                  window.ompModalChild==nil,NSApp.modalWindow==nil,
+                  window.ompBlockingModalChild==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.contains(p) else{return false}
             // Match the local event monitor's fullscreen fallback while the
             // borderless host is temporarily between key-window notifications.
@@ -354,7 +360,7 @@ struct OMPViewportGestureProbe:NSViewRepresentable{
         view.windowChanged={[weak c] in c?.attachDirect()}
         c.monitor=NSEvent.addLocalMonitorForEvents(matching:[.magnify,.rotate,.smartMagnify,.scrollWheel]){[weak c] event in
             guard let c,c.enabled,let view=c.view,let window=view.window,
-                  window.ompModalChild==nil,NSApp.modalWindow==nil,
+                  window.ompBlockingModalChild==nil,NSApp.modalWindow==nil,
                   !view.isHiddenOrHasHiddenAncestor,view.bounds.width>0,view.bounds.height>0 else{return event}
             let normal=ompAcceptsHoveredGesture(event,window:window)
             let fallback=c.fullscreenFallback && NSApp.isActive && (event.window === window || (event.window == nil && (NSApp.keyWindow === window || (NSApp.keyWindow == nil && NSApp.mainWindow === window))))

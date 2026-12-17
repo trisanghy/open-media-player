@@ -168,7 +168,7 @@ extension PlayerView{
         .toolbarBackground(.hidden,for:.windowToolbar)
         .background(PlayerKeyboardBridge(handler:routeKey,fullscreen:anyFullscreen,playbackVisible:!browsing && state.current != nil,photoActivity:{if state.current?.kind == .photos{state.notePhotoInteraction()}}).allowsHitTesting(false))
         .onExitCommand{
-            if playerHostWindow?.ompModalChild == nil && NSApp.modalWindow == nil{
+            if playerHostWindow?.ompBlockingModalChild == nil && NSApp.modalWindow == nil{
                 _ = navigateEscape()
             }
         })
