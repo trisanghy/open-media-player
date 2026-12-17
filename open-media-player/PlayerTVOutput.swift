@@ -67,7 +67,8 @@ private struct OMPTVTimeline:View{
     let model:OMPCoverState
     let clock:OMPPlaybackClock
     let duration:Double
-    @State private var tint=Color(white:0.65)
+    // Use the existing SDK-compatible SwiftUI.State alias, not the shadowed State name.
+    @OMPState private var tint=Color(white:0.65)
     var body:some View{
         OMPPlaybackClockReader(clock:clock){elapsed in
             GeometryReader{bar in
