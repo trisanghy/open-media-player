@@ -138,9 +138,10 @@ struct PlayerView: View {
         var pendingOrigin:String?
     }
     @OMPState var swipeSession=SwipeSession()
-    // Keep high-frequency drag progress out of PlayerView's state graph.
-    // The session remains stable; only the offset modifiers subscribe.
-    static let legacySwipeMotion=ProcessInfo.processInfo.environment["OMP_SWIPE_MOTION"] == "legacy" ||
+    // .68/.69: fewer layout builds, but music swipe handlers exceed 8.33 ms.
+    // Keep the scalar path as default until the isolated motion A/B is verified.
+    // Explicit OMP_SWIPE_MOTION=isolated opts in; the legacy preference still vetoes it.
+    static let legacySwipeMotion=ProcessInfo.processInfo.environment["OMP_SWIPE_MOTION"] != "isolated" ||
         UserDefaults.standard.bool(forKey:"media.gesture.legacySwipeMotion")
     @OMPState var swipeMotion=OMPSwipeMotion()
     @OMPState var legacySwipeFraction:CGFloat=0
