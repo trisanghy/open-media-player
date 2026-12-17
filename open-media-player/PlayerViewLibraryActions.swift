@@ -483,6 +483,33 @@ extension PlayerView{
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(I18n.text("Background music"))
         }
     }
+    // These controls act exclusively on the background music queue, never
+    // on the displayed photo or the slideshow's navigation.
+    func photoMusicMiniTransport(scale:CGFloat)->some View{
+        let item=state.photoMusic
+        let queue=state.photoMusicQueue
+        let index=queue.firstIndex(where:{$0.id==item?.id})
+        let hasOther=item.map{song in queue.contains{ $0.id != song.id && $0.kind == .music }} ?? false
+        let canPrevious=hasOther && ((index ?? 0)>0 || state.repeatMode == .all)
+        let canNext=hasOther && (state.shuffle || state.repeatMode == .all || (index.map{$0+1<queue.count} ?? true))
+        return HStack(spacing:2*scale){
+            photoMusicMiniButton("backward.end.fill","Previous song",scale:scale,enabled:canPrevious){state.previousPhotoMusic()}
+            photoMusicMiniButton(state.photoMusicPlaying ? "pause.fill":"play.fill",
+                state.photoMusicPlaying ? "Pause music":"Play music",scale:scale,enabled:item != nil){state.togglePhotoMusic()}
+            photoMusicMiniButton("forward.end.fill","Next song",scale:scale,enabled:canNext){state.nextPhotoMusic()}
+        }.fixedSize(horizontal:true,vertical:false)
+    }
+    func photoMusicMiniButton(_ symbol:String,_ label:String,scale:CGFloat,enabled:Bool,action:@escaping()->Void)->some View{
+        let title=I18n.text(label)
+        return Button{wakePhotoControls();action()}label:{
+            Image(systemName:symbol)
+                .font(.system(size:12*scale,weight:.semibold))
+                .foregroundStyle(Color.primary.opacity(enabled ? 1:0.28))
+                .frame(width:24*scale,height:22*scale)
+                .contentShape(Rectangle())
+        }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+            .disabled(!enabled).help(title).accessibilityLabel(title)
+    }
     var photoFullscreenToolbar:some View{
         let buttonScale=fullscreenToolbarScale(photo:true)
         return HStack(spacing:6){
@@ -496,7 +523,7 @@ extension PlayerView{
             Spacer(minLength:8)
             if let song=state.photoMusic{
                 Text(state.songDisplay(song)).font(.caption).lineLimit(1)
-                transportIcon(state.photoMusicPlaying ? "pause.fill":"play.fill","Background music",action:state.togglePhotoMusic)
+                photoMusicMiniTransport(scale:buttonScale)
             }
             OMPMediaViewportReader(model:state.viewportState){shared in
                 if !shared.transform.isDefault{transportIcon("arrow.counterclockwise","Reset view",action:resetMediaViewport)}

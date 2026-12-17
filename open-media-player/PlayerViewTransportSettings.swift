@@ -129,13 +129,7 @@ extension PlayerView{
                     if state.current?.kind == .photos{
                         HStack(spacing:5*s){
                             if let song=state.photoMusic{
-                                Button(action:state.togglePhotoMusic){
-                                    Image(systemName:state.photoMusicPlaying ? "pause.fill":"play.fill")
-                                        .font(.system(size:12*s,weight:.semibold))
-                                        .frame(width:24*s,height:20*s)
-                                        .contentShape(Rectangle())
-                                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
-                                    .help(I18n.text("Background music")).accessibilityLabel(I18n.text("Background music"))
+                                photoMusicMiniTransport(scale:s)
                                 Text(state.songDisplay(song)).lineLimit(1)
                                 Slider(value:Binding(get:{min(state.photoMusicElapsed,max(1,state.photoMusicDuration))},set:{state.seekPhotoMusic($0)}),in:0...max(1,state.photoMusicDuration)).tint(accent).disabled(state.photoMusicDuration<=0)
                             }else{Spacer(minLength:0)}
