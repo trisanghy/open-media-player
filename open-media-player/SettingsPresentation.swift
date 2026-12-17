@@ -846,7 +846,12 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
         var ownerClose:AnyCancellable?
         var queued=false,active=true
         func schedule(){
-            guard active,!queued else{return}
+            guard active,!queued,let model=presentation else{return}
+            // Anchor window moves can arrive while Settings is closed or unchanged.
+            // In those cases reconcile would do nothing; do not enqueue a main turn.
+            if model.presented{
+                guard panel==nil || root==nil || mountedKey != key else{return}
+            }else{guard panel != nil else{return}}
             queued=true
             DispatchQueue.main.async{[weak self] in
                 guard let self else{return}
