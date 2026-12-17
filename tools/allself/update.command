@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.35. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.36. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.35.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.36.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.35')
+    return w.replace('4.57','5.36')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5856,7 +5856,7 @@ def telegram_supervisor549(w):
     return w
 edit('telegram_bot.py',telegram_supervisor549)
 
-# 5.35: remove ASO's private local AI diagnostic and its packaged runtime client.
+# 5.36: remove ASO's private local AI diagnostic and its packaged runtime client.
 # Preserve ChatGPT report transport, OMP, Telegram, and the immutable legacy base.
 def remove_local_ai550(w):
     w=once(w,'am.addItem(withTitle:"AI Local · Chẩn đoán",action:#selector(localAI),keyEquivalent:"").target=self;','')
@@ -5878,7 +5878,7 @@ s=s.replace(ai_resource,'')
 if 'local_ai.py' in s:raise SystemExit('Bộ cài vẫn tham chiếu AI Local.')
 
 
-# 5.35: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
+# 5.36: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
 def follow_visible551(w):
     w=once(w,'def active_chat_tab(snap):',r'''def visible_home551(url):
     u=urlsplit(url)
@@ -5957,7 +5957,7 @@ def swift_scope552(w):
 edit('main.swift',swift_scope552)
 
 
-# 5.35: track the selected Chrome window before minimization changes its order.
+# 5.36: track the selected Chrome window before minimization changes its order.
 def stable_visible553(w):
     a=w.index('def visible_chat_tab551():')
     b=w.index('def active_chat_tab(snap):',a)
@@ -6120,13 +6120,46 @@ def mirror_fallback553(w):
     return w
 edit('mirror.py',mirror_fallback553)
 
+
+# 5.36: exercise the complete pre-hide selection + hide transaction.
+def visibility_contract554(w):
+    old="""        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'tabs',return_value=[good,other]),patch.object(me,'apple',return_value='1') as a:
+            assert keep_hidden()==1;a.assert_called_once_with(HIDE_BATCH,*good,timeout=8)"""
+    new=r'''        from unittest.mock import call
+        # The old test provided a hide count even for the selection query.
+        # Supply the actual selection wire format, and verify the exact two
+        # calls, their ordering, and the persisted selection before hiding.
+        wire='1\n'+'\t'.join((*good,'0'))+'\n'+'\t'.join((*other,'0'))
+        def hide_probe(script,*args,**kwargs):
+            if script==VISIBLE_WINDOWS553:return wire
+            assert script==HIDE_BATCH and args==good
+            assert load(ROOT/'mirror-selection-553.json',{})['ids']==list(good[:2])
+            return '1'
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'tabs',return_value=[good,other]),patch.object(me,'apple',side_effect=hide_probe) as a:
+            assert keep_hidden()==1
+            assert a.call_args_list==[call(VISIBLE_WINDOWS553,timeout=4),call(HIDE_BATCH,*good,timeout=8)]
+        # A minimized selected window must remain the mirror target even
+        # when Chrome moves another background window to index one.
+        minimized='0\n'+'\t'.join((*other,'0'))+'\n'+'\t'.join((*good,'1'))
+        with patch.object(me,'apple',return_value=minimized) as a:
+            assert visible_chat_tab551()==good
+            a.assert_called_once_with(VISIBLE_WINDOWS553,timeout=4)
+        # Unsupported active pages must not be adopted as hide targets.
+        unrelated=('7','8','https://example.com/')
+        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'tabs',return_value=[unrelated]),patch.object(me,'apple',return_value='1\n'+'\t'.join((*unrelated,'0'))) as a:
+            assert keep_hidden()==0
+            a.assert_called_once_with(VISIBLE_WINDOWS553,timeout=4)
+        print('ALLSELF_VISIBILITY_CONTRACT_554_SELFTEST_OK')'''
+    return once(w,old,new)
+edit('web.py',visibility_contract554)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.35').replace('allself-457.','allself-535.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_535_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_535_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'535'")
-fd,tmp=tempfile.mkstemp(prefix='.allself535-',dir=out.parent)
+s=s.replace('4.57','5.36').replace('allself-457.','allself-536.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_536_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_536_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'536'")
+fd,tmp=tempfile.mkstemp(prefix='.allself536-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
