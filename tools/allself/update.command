@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.38')
+    return w.replace('4.57','5.39')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6310,13 +6310,125 @@ def rich_minimized556(w):
     return w
 edit('mirror.py',rich_minimized556)
 
+
+# 5.39: separate passive/manual chat from the old destructive single-tab policy.
+def manual_continuity557(w):
+    old="""    try:
+        prune_other_tabs(t)
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError) as e:
+        log('SINGLE_TAB chưa hoàn tất; sẽ thử lại: '+str(e)[:150])
+    minimize_owned(t)"""
+    new="""    # Manual send/reveal must never close another browser tab. The
+    # dedicated benchmark launcher retains its own isolation policy.
+    minimize_owned(t)"""
+    w=once(w,old,new)
+    w=once(w,"""            enforce_manual_single(t);assert live==[t] and ap.call_count==2
+            hide.assert_called_once_with(t)
+            enforce_manual_single(t);assert ap.call_count==2""","""            enforce_manual_single(t);assert live==[t,a,b]
+            hide.assert_called_once_with(t);ap.assert_not_called()
+            enforce_manual_single(t);assert hide.call_count==2;ap.assert_not_called()""")
+    w=once(w,"    cached=next(((t,mini) for t,mini in rows if list(t[:2])==previous.get('ids') and valid(t)),None)","""    # Follow the CURRENT active tab in the last selected window, not
+    # a tab ID saved before the user switched tabs in that window.
+    previous_ids=previous.get('ids') or []
+    cached=next(((t,mini) for t,mini in rows if previous_ids and t[0]==previous_ids[0] and valid(t)),None)""")
+    w=once(w,"            return cached[0],previous\n        if not valid(t):return None,previous","            return cached[0],dict(ids=list(cached[0][:2]),background=background)\n        if not valid(t):return None,previous")
+    w=once(w,"    if cached:return cached[0],previous","    if cached:return cached[0],dict(ids=list(cached[0][:2]),background=background)")
+    # The show lease means the user intentionally exposed a Chrome window.
+    # Do not let an old minimized cache overrule the current visible tab.
+    w=once(w,"def choose_visible553(front,rows,previous):","def choose_visible553(front,rows,previous,prefer_visible=False):")
+    w=once(w,"if not front and cached and cached[1] and list(t) in background:","if not front and not prefer_visible and cached and cached[1] and list(t) in background:")
+    w=once(w,"t,next_selection=choose_visible553(front,rows,previous)","t,next_selection=choose_visible553(front,rows,previous,prefer_visible=show_lease474())")
+    w=once(w,"    print('ALLSELF_MINIMIZED_SELECTION_553_SELFTEST_OK')",'''    switched=('12','99','https://chatgpt.com/c/selected-new-tab')
+    selected,updated=choose_visible553(False,[(a,False),(switched,True)],cache)
+    assert selected==switched and updated['ids']==['12','99']
+    assert choose_visible553(False,[(a,True),(switched,True)],cache)[0]==switched
+    assert choose_visible553(False,[(a,False),(b,True)],cache,prefer_visible=True)[0]==a
+    print('ALLSELF_ACTIVE_TAB_SWITCH_557_SELFTEST_OK')
+    print('ALLSELF_MINIMIZED_SELECTION_553_SELFTEST_OK')''')
+    # A receipt is tied to its original window/tab/route. Do not abandon
+    # that journal merely because the user is viewing another conversation.
+    w=once(w,"def rebind_manual(t):",'''def receipt_target557(rec,current=None):
+    if current and same_manual_chat(current,rec):return current
+    try:
+        target=exact_tab(snapshot_retry(),str(rec.get('wid','')),str(rec.get('tid','')))
+        return target if same_manual_chat(target,rec) else None
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError,TypeError):return None
+
+def rebind_manual(t):''')
+    w=once(w,"""                if rec and not same_manual_chat(current,rec):
+                    defer_manual_pending(rec);rec={}
+                if not rec:t=rebind_manual(current)
+                elif t is None and same_manual_chat(current,rec):t=current""","""                if rec and not same_manual_chat(current,rec):
+                    if action=='manual-check':
+                        # Read the original receipt even if a different chat
+                        # is visible. An unverified check is not a discard.
+                        t=receipt_target557(rec,t)
+                        if not t:raise RuntimeError('Chat đã gửi không còn xác minh được; giữ journal.')
+                    else:defer_manual_pending(rec);rec={}
+                if not rec:t=rebind_manual(current)
+                elif t is None and same_manual_chat(current,rec):t=current
+            elif action=='manual-check' and rec:
+                t=receipt_target557(rec,t)""")
+    w=once(w,"if current and same_manual_chat(current,rec) and manual_route_key(current[2]) and reconcile_manual(current,rec):","if (current:=receipt_target557(rec,current)) and manual_route_key(current[2]) and reconcile_manual(current,rec):")
+    # New regression test uses two chats in the same window and verifies
+    # that checking the original receipt does not switch the mirror.
+    w=once(w,"    print('ALLSELF_MANUAL_PROJECT_556_SELFTEST_OK')",'''    original=('12','22','https://chatgpt.com/c/sent')
+    switched=('12','99','https://chatgpt.com/c/now-visible')
+    pending=dict(wid='12',tid='22',route=original[2],prompt='alo',baseline=2)
+    with patch.object(me,'snapshot_retry',return_value=[original,switched]):
+        assert receipt_target557(pending,switched)==original
+        assert receipt_target557(pending,original)==original
+        assert receipt_target557(dict(pending,route='https://chatgpt.com/c/different'),switched) is None
+    with tempfile.TemporaryDirectory() as d,patch.object(me,'ROOT',Path(d)/'app'),patch.object(Path,'home',return_value=Path(d)),patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'manual_target',return_value=switched),patch.object(me,'snapshot_retry',return_value=[original,switched]),patch.object(me,'manual_tab',return_value=original),patch.object(me,'reconcile_manual',return_value=True) as receipt,patch.object(me,'record_manual_receipt',return_value=3),patch.object(me,'defer_manual_pending') as defer:
+        save(ROOT/MANUAL_PENDING,pending)
+        assert manual_action('manual-check')=='Đã xác minh tin nhắn trước đó.'
+        receipt.assert_called_once_with(original,pending)
+        defer.assert_not_called()
+        assert not (ROOT/MANUAL_PENDING).exists()
+    print('ALLSELF_RECEIPT_ROUTE_557_SELFTEST_OK')
+    print('ALLSELF_MANUAL_PROJECT_556_SELFTEST_OK')''')
+    return w
+edit('web.py',manual_continuity557)
+
+# The observer used the old readability predicate and plainThread(), both
+# shown failing on minimized/role-less conversations. Reuse the independent
+# DOM walker for the before/after reply comparison, not for benchmark ACK.
+def watch_dom557(w):
+    a=w.index('WATCH477_JS=r"""');b=w.index('def watch477(',a)
+    part=w[a:b]
+    part=once(part," const key='__allselfReceipt477';",MIRROR_FALLBACK553+"\n const key='__allselfReceipt477';")
+    part=once(part," const primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(readable);"," const editorVisible557=e=>!e.closest('[hidden],[inert],nav,aside')&&getComputedStyle(e).display!=='none';\n const primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(editorVisible557);")
+    part=once(part,".filter(e=>readable(e)&&!e.parentElement?.closest('[contenteditable=true]'));return a.length===1?a[0]:null}",".filter(e=>editorVisible557(e)&&!e.parentElement?.closest('[contenteditable=true]'));return a.length===1?a[0]:null}")
+    part=once(part,"const raw=plainThread().split(/\\r?\\n/).map(clean).filter(Boolean);","const raw=(fallbackText553()||plainThread()).split(/\\r?\\n/).map(clean).filter(Boolean);")
+    # Explicit click plus a cleared composer and a newly appended reply
+    # must be proven; a vanished input or a changed URL is not success.
+    part=once(part,"   const ed=editor();state.empty=!!ed&&!value(ed);","   if(!sameRoute(location.href,route))return;\n   const ed=editor();state.empty=!!ed&&!value(ed);")
+    w=w[:a]+part+w[b:]
+    return w
+edit('web.py',watch_dom557)
+
+# 5.39: HTML fallback must not be advertised as source rich HTML.
+# Preserve actual semantic tags from the current DOM while minimizing the
+# expensive computed-style copy; omit empty containers, never copy raw HTML.
+def rich_current557(w):
+    w=once(w," let rich=tryRich();\n if(manual&&!rich){try{rich=semanticRich555()}catch(_){}}",""" let rich=tryRich(),richSource=rich?'chrome-rich':'';
+ if(manual&&!rich){try{rich=semanticRich555();if(rich)richSource='chrome-semantic'}catch(_){}}""")
+    w=once(w,"return out('chat',{html:rich,mode,","return out('chat',{html:rich,rich_source:richSource,mode,")
+    w=once(w,"data['html']='<div>'+''.join(parts)+'</div>'","data['html']='<div>'+''.join(parts)+'</div>';data['rich_source']='text-fallback'")
+    # Detect semantic output from a role-less DOM. Keep the actual rich
+    # source marker distinct from plain text wrapped in an HTML div.
+    w=once(w,"'html':data.get('html','') if isinstance(data.get('html'),str) and len(data['html'].encode('utf-8'))<=220000 else '',","'html':data.get('html','') if isinstance(data.get('html'),str) and len(data['html'].encode('utf-8'))<=220000 else '','rich_source':data.get('rich_source',''),")
+    w=once(w,"        assert '<b>literal</b>' not in d['html']","        assert '<b>literal</b>' not in d['html'] and d['rich_source']=='text-fallback'")
+    return w
+edit('mirror.py',rich_current557)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.38').replace('allself-457.','allself-538.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_538_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_538_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'538'")
-fd,tmp=tempfile.mkstemp(prefix='.allself538-',dir=out.parent)
+s=s.replace('4.57','5.39').replace('allself-457.','allself-539.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_539_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_539_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'539'")
+fd,tmp=tempfile.mkstemp(prefix='.allself539-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
