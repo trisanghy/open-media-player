@@ -398,14 +398,14 @@ extension PlayerView{
                     Divider().opacity(0.55)
                     slideshowStartupOptions
                 }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
-                    .background(panel,in:RoundedRectangle(cornerRadius:12))
+                    .background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
                     
             }.frame(maxHeight:440)
             HStack(spacing:10){
                 Button(I18n.text("Cancel")){showSlideshow=false}
                     .buttonStyle(.plain)
                     .padding(.horizontal,14).frame(height:34)
-                    .background(panel,in:RoundedRectangle(cornerRadius:8))
+                    .background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:8))
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button{startSlideshow()}label:{

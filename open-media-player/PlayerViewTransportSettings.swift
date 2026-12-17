@@ -327,7 +327,7 @@ extension PlayerView{
             transportSizeSetting("Fullscreen control bar height",value:$fullscreenTransportHeightScale,range:0.9...2.0)
             Text(I18n.text("Adjust the two modes independently. Small windows may limit enlargement to keep every control visible."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
     }
     func settingsAction<Control:View>(@ViewBuilder control:()->Control)->some View{
         HStack{Spacer(minLength:0);AnyView(control())}.frame(maxWidth:.infinity,alignment:.trailing)
@@ -375,7 +375,7 @@ extension PlayerView{
         }.disabled(!state.debugEnabled)
         OMPScrollView([.vertical,.horizontal]){
             Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-        }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
+        }.frame(height:250).padding(8).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:8))
             .onAppear{refreshDebugText()}
             .onChange(of:state.debugEnabled){_ in refreshDebugText()}
     }
@@ -400,7 +400,7 @@ extension PlayerView{
             settingsToggle("Album artwork background","Use the blurred album cover as the background while playing music.",value:$albumArtworkBackground,strings:strings)
             Divider()
             settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled,strings:strings)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
         transportSizeSettings
     }
     @ViewBuilder var settingsPlaybackPage:some View{
@@ -431,7 +431,7 @@ extension PlayerView{
                     Button(strings.text("Remove startup video")){state.setStartupVideo(nil)}
                 }.padding(.vertical,8)
             }
-        }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
+        }.padding(18).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:14))
     }
     @ViewBuilder var settingsSlideshowPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -450,7 +450,7 @@ extension PlayerView{
             slideshowEffectOptions
             Divider()
             slideshowAppearanceOptions
-        }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.toggleStyle(.switch).padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder var settingsSubtitlesPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -465,15 +465,15 @@ extension PlayerView{
                 }.labelsHidden().pickerStyle(.menu)
             }
             Text(strings.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
         DisclosureGroup(strings.text("Advanced providers"),isExpanded:$advancedProviders){
             VStack(alignment:.leading,spacing:8){
                 settingsControl("OpenSubtitles API key",strings:strings){SecureField("",text:$state.subtitleKey).accessibilityLabel(strings.text("OpenSubtitles API key"))}
                 settingsControl("OpenSubtitles access token (if required)",strings:strings){SecureField("",text:$state.subtitleToken).accessibilityLabel(strings.text("OpenSubtitles access token (if required)"))}
                 settingsControl("SubDL API key",strings:strings){SecureField("",text:$state.subdlKey).accessibilityLabel(strings.text("SubDL API key"))}
                 Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
-            }.textFieldStyle(.roundedBorder).padding(.top,8)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+            }.textFieldStyle(OMPSoftTextFieldStyle()).padding(.top,8)
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder var settingsMetadataPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -485,11 +485,11 @@ extension PlayerView{
             Divider()
             settingsAction{Button(strings.text("Refresh current media")){if let item=state.current,item.url.isFileURL{state.enrich(item)}}}
             DisclosureGroup(strings.text("Advanced providers")){
-                settingsControl("TMDB API read access token",strings:strings){SecureField("",text:$state.tmdbKey).accessibilityLabel(strings.text("TMDB API read access token"))}.textFieldStyle(.roundedBorder)
+                settingsControl("TMDB API read access token",strings:strings){SecureField("",text:$state.tmdbKey).accessibilityLabel(strings.text("TMDB API read access token"))}.textFieldStyle(OMPSoftTextFieldStyle())
                 Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
                 Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder var settingsGeneralPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -508,7 +508,7 @@ extension PlayerView{
             settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations,strings:strings)
             Divider()
             settingsAction{Button(strings.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
     }
     func sourceChildren(_ source:OMPStreamSource)->some View{
         VStack(alignment:.leading,spacing:5){
@@ -577,7 +577,7 @@ extension PlayerView{
                         if openManagedSources.contains(source.id){sourceChildren(source)}
                     }
                     HStack{
-                        TextField("https://…",text:$sourceURL).textFieldStyle(.roundedBorder)
+                        TextField("https://…",text:$sourceURL).textFieldStyle(OMPSoftTextFieldStyle())
                         Button(I18n.text("Add URL")){state.addURL(sourceURL,playFirst:false)}.disabled(sourceURL.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || state.importingStream)
                         Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}.disabled(state.importingStream)
                     }

@@ -446,7 +446,7 @@ extension PlayerView{
         .ompMovablePanel(isPresented:$showEditMedia,id:"media-editor",title:I18n.text("Edit media information"),width:440,height:230){
             VStack(alignment:.leading,spacing:12){
                 Text(strings.text("Edit media information")).font(.headline)
-                TextField(strings.text("Name"),text:$mediaDisplayTitle).textFieldStyle(.roundedBorder)
+                TextField(strings.text("Name"),text:$mediaDisplayTitle).textFieldStyle(OMPSoftTextFieldStyle())
                 if let item=editingMedia{Text(item.url.isFileURL ? item.url.path:item.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)}
                 Text(strings.text("Display name only; original file is unchanged.")).font(.caption).foregroundStyle(.secondary)
                 HStack{

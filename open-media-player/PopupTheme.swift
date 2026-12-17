@@ -73,6 +73,21 @@ struct OMPMusicPalette {
     }
 
 }
+// Shared translucent UI surfaces take their color from the already-rendered
+// artwork underneath. No material, extra blur, or artwork observer is needed.
+enum OMPControlSurface{
+    static var card:Color{Color.primary.opacity(0.085)}
+    static var field:Color{Color.primary.opacity(0.075)}
+    static var border:Color{Color.primary.opacity(0.12)}
+}
+struct OMPSoftTextFieldStyle:TextFieldStyle{
+    func _body(configuration:TextField<Self._Label>)->some View{
+        configuration.textFieldStyle(.plain)
+            .padding(.horizontal,10).padding(.vertical,6)
+            .background(OMPControlSurface.field,in:RoundedRectangle(cornerRadius:8))
+            .overlay{RoundedRectangle(cornerRadius:8).strokeBorder(OMPControlSurface.border,lineWidth:1).allowsHitTesting(false)}
+    }
+}
 // Keep one stable gradient across library tabs. The .114 drawingGroup
 // experiment coincided with higher RSS and no new passing interactions.
 // Avoid allocating a separate full-size offscreen render surface; preserve

@@ -173,7 +173,7 @@ extension PlayerView{
         let title=I18n.text(label)
         return Button(action:action){
             OMPTransportModeSymbol(name:name,active:active).equatable()
-                .foregroundStyle(active ? accent:Color.secondary)
+                .foregroundStyle(active ? accent:Color.primary.opacity(0.28))
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
             .help(title).accessibilityLabel(title)
             .accessibilityAddTraits(active ? .isSelected:[])
@@ -476,7 +476,7 @@ extension PlayerView{
                     else{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)}
                 }else{Image(systemName:"chevron.right").font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)}
             }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
-                .background(selected ? accent.opacity(0.15):panel,in:RoundedRectangle(cornerRadius:8))
+                .background(selected ? accent.opacity(0.15):OMPControlSurface.card,in:RoundedRectangle(cornerRadius:8))
                 .contentShape(Rectangle()).opacity(enabled ? 1:0.45)
         }.buttonStyle(.plain).disabled(!enabled)
     }
@@ -520,7 +520,7 @@ extension PlayerView{
                 if state.castDevices.isEmpty{
                     Text(I18n.text(state.castScanning ? "Searching for Cast devices":"No Cast devices found"))
                         .font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading).padding(10)
-                        .background(panel,in:RoundedRectangle(cornerRadius:8))
+                        .background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:8))
                 }else{
                     OMPScrollView{
                         VStack(spacing:5){

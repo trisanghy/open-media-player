@@ -477,7 +477,7 @@ extension PlayerView{
     var listEditorSheet:some View{
         VStack(alignment:.leading,spacing:12){
             Text(I18n.text(listEditor=="url" ? "Import playlist URL":listEditor=="channel" ? "Add URL":listEditor=="rename" ? "Rename playlist":"New collection")).font(.headline)
-            TextField(listEditor=="url" || listEditor=="channel" ? "https://…":I18n.text("Name"),text:$listName).textFieldStyle(.roundedBorder)
+            TextField(listEditor=="url" || listEditor=="channel" ? "https://…":I18n.text("Name"),text:$listName).textFieldStyle(OMPSoftTextFieldStyle())
             HStack{Button(I18n.text("Cancel")){showListEditor=false};Spacer();Button(I18n.text("Save")){
                 let value=listName.trimmingCharacters(in:.whitespacesAndNewlines)
                 switch listEditor{

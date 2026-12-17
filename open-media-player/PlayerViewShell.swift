@@ -64,6 +64,7 @@ extension PlayerView{
                 }
             }
             .foregroundStyle(Color.primary)
+            .accentColor(accent)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)
     }
@@ -99,7 +100,7 @@ extension PlayerView{
     var subtitleSheet: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(I18n.text("Subtitles")).font(.title2.bold())
-            TextField(I18n.text("Search subtitles by title"),text:$subtitleQuery).textFieldStyle(.roundedBorder).onSubmit{if !state.onlineMetadata{state.onlineMetadata=true};state.searchSubtitles(query:subtitleQuery)}
+            TextField(I18n.text("Search subtitles by title"),text:$subtitleQuery).textFieldStyle(OMPSoftTextFieldStyle()).onSubmit{if !state.onlineMetadata{state.onlineMetadata=true};state.searchSubtitles(query:subtitleQuery)}
             subtitleToolbar
             Button(action:copySubtitleAIPrompt){Label(I18n.text(copiedSubtitlePrompt ? "Prompt copied":"Copy AI subtitle prompt"),systemImage:copiedSubtitlePrompt ? "checkmark":"sparkles")}
             if copiedSubtitlePrompt{Text((uiLanguage == "vi" ? "Dán prompt vào AI để tìm trên Internet; chỉ tải tệp gốc nếu tìm không thành công. Sau đó nhập kết quả." : "Paste the prompt into your AI to search online; attach the original only if searching fails, then import the result.")).font(.caption).foregroundStyle(.secondary)}

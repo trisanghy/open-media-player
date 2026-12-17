@@ -477,6 +477,7 @@ struct PlayerView: View {
             guard !Task.isCancelled,artworkTintCover === cover else{return}
             if artworkTint != next{artworkTint=next}
         }
+        .accentColor(accent)
         .tint(accent)
         // Start a process-owned IPC session, not a task that SwiftUI may
         // cancel when the presentation subtree is replaced or hidden.

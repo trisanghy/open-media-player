@@ -184,7 +184,7 @@ struct OMPUpdateSettings:View{
             if busy{HStack{ProgressView().controlSize(.small);Text(I18n.text(updater.updating ? "Downloading and verifying DMG…":"Check for updates")).font(.caption)}}
             if !updater.error.isEmpty{Text(updater.error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)}
             Button(I18n.text("Open update log")){NSWorkspace.shared.open(updater.logURL)}.disabled(!FileManager.default.fileExists(atPath:updater.logURL.path))
-        }.padding(14).background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(OMPControlSurface.card,in:RoundedRectangle(cornerRadius:12))
         .onAppear{if updater.results[OMPVersionUpdater.automaticChannel]==nil && !busy {updater.check(OMPVersionUpdater.automaticChannel)}}
         .alert(I18n.text("Install DMG"),isPresented:$confirm){
             Button(I18n.text("Cancel"),role:.cancel){}

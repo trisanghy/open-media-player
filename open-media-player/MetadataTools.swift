@@ -354,14 +354,14 @@ struct OMPAdvancedPhotoMetadata:View{
             Group{
                 Text(I18n.text("Capture location (GPS)")).font(.headline)
                 HStack{
-                    TextField(I18n.text("Latitude"),text:$latitude).textFieldStyle(.roundedBorder)
-                    TextField(I18n.text("Longitude"),text:$longitude).textFieldStyle(.roundedBorder)
+                    TextField(I18n.text("Latitude"),text:$latitude).textFieldStyle(OMPSoftTextFieldStyle())
+                    TextField(I18n.text("Longitude"),text:$longitude).textFieldStyle(OMPSoftTextFieldStyle())
                     Button(I18n.text("Set GPS")){stageLocation()}
                     Button(I18n.text("Remove EXIF GPS")){clearLocation()}
                 }
                 Text(I18n.text("Decimal degrees; negative latitude is south, negative longitude is west.")).font(.caption).foregroundStyle(.secondary)
                 Divider()
-                TextField(I18n.text("Search metadata tags"),text:$search).textFieldStyle(.roundedBorder)
+                TextField(I18n.text("Search metadata tags"),text:$search).textFieldStyle(OMPSoftTextFieldStyle())
                 OMPScrollView{
                     LazyVStack(alignment:.leading,spacing:1){
                         ForEach(keys,id:\.self){key in
@@ -375,7 +375,7 @@ struct OMPAdvancedPhotoMetadata:View{
                         }
                     }
                 }.frame(minHeight:210,maxHeight:330).border(Color.secondary.opacity(0.25))
-                HStack{TextField("IFD0:Make",text:$tag);TextField(I18n.text("Metadata value"),text:$value)}.textFieldStyle(.roundedBorder)
+                HStack{TextField("IFD0:Make",text:$tag);TextField(I18n.text("Metadata value"),text:$value)}.textFieldStyle(OMPSoftTextFieldStyle())
                 HStack{Button(I18n.text("Stage tag change")){stage()};Button(I18n.text("Remove tag")){stage(true)};Spacer();Text(I18n.text("Pending changes: {0}",String(changes.count))).font(.caption)}
                 Text(I18n.text("Writable tags only; binary and protected tags may be read-only. Separate list values with |.")).font(.caption).foregroundStyle(.secondary)
                 Text(I18n.text("Writes metadata to the original file without recompressing image pixels. ExifTool keeps an _original backup.")).font(.caption).foregroundStyle(.secondary)
