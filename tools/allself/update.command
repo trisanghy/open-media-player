@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.47. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.48. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.47.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.48.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.47')
+    return w.replace('4.57','5.48')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.47: the transcript that the native app already mirrors is also a
+# 5.48: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6632,7 +6632,7 @@ edit('main.swift',mirror_receipt_swift558)
 
 
 
-# 5.47: explicit CI/test modes only; normal installation never runs suites.
+# 5.48: explicit CI/test modes only; normal installation never runs suites.
 s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
 s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
 # Runtime preparation is optional, never part of the normal build.
@@ -6667,7 +6667,7 @@ if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.onc
 
 
 
-# 5.47: one shared configurable manual-chat limit. Count confirmed NEW
+# 5.48: one shared configurable manual-chat limit. Count confirmed NEW
 # sends on this conversation, not historical messages, and never clamp the
 # stored count when the user lowers or raises the limit.
 def chat_limit_web559(w):
@@ -6728,11 +6728,11 @@ edit('main.swift',chat_limit_swift559)
 
 
 
-# 5.47: static composed-DOM projection. Preserve card/grid layout without
+# 5.48: static composed-DOM projection. Preserve card/grid layout without
 # executing page code inside the native viewer or bypassing frame boundaries.
 RICH_LAYOUT560=r"""
  const layoutRich560=()=>{
-   const root=document.querySelector('main,[role=main]')||document.querySelector('#thread')||scope();
+   const root=manual&&conversationRoots563().length?modernRoot563():(document.querySelector('main,[role=main]')||document.querySelector('#thread')||scope());
    if(!root)return '';
    const tags=new Set('DIV SPAN P ARTICLE SECTION H1 H2 H3 H4 H5 H6 UL OL LI PRE CODE BLOCKQUOTE TABLE THEAD TBODY TFOOT TR TD TH STRONG B EM I U S DEL HR BR A IMG DETAILS SUMMARY DL DT DD SUP SUB FIGURE FIGCAPTION'.split(' '));
    const svgNS='http://www.w3.org/2000/svg';
@@ -6818,7 +6818,7 @@ RICH_LAYOUT560=r"""
      if(!e.textContent.trim()&&!e.querySelector('img,hr,br,svg')&&!['hr','br'].includes(tag)&&parseFloat(st.borderBottomWidth)===0)return null;
      return e;
    }
-   const modern=[...document.querySelectorAll('[data-user-message-bubble],[data-chatgpt-assistant-response]')].filter(e=>!e.closest('nav,aside,form,[hidden],[inert]')&&getComputedStyle(e).display!=='none');
+   const modern=manual?modernNodes563():[];
    const selected=modern.length?modern:[...root.querySelectorAll('[data-turn-key],[data-message-author-role],[data-testid^="conversation-turn-"],article[data-turn]')].filter(e=>!e.closest(skip));
    const outer=selected.filter(e=>!selected.some(p=>p!==e&&p.contains(e)));
    const sources=outer.length?outer.slice(-16):[root];
@@ -6837,7 +6837,7 @@ def rich_layout560(w):
     w=once(w," const structured=turns();",RICH_LAYOUT560+" const structured=turns();")
     w=once(w," let rich=tryRich(),richSource=rich?'chrome-rich':'';",r''' let rich='',richSource='';
  if(manual){try{const layout=layoutRich560();if(layout&&layout.html){rich=layout.html;richSource='chrome-layout'}}catch(_){}}
- if(!rich){rich=tryRich();richSource=rich?'chrome-rich':'';}''')
+ if(!rich&&!(manual&&conversationRoots563().length)){rich=tryRich();richSource=rich?'chrome-rich':'';}''')
     w=once(w,"len(data['html'].encode('utf-8'))<=220000","len(data['html'].encode('utf-8'))<=650000")
     w=once(w,"if len(json.dumps(data,ensure_ascii=False).encode('utf-8'))>450000:data['html']=''","if len(json.dumps(data,ensure_ascii=False).encode('utf-8'))>900000:data['html']='';data['rich_source']='text-fallback'")
     w=once(w,"    print('ALLSELF_MIRROR_FALLBACK_553_SELFTEST_OK')",r'''    # A styled card larger than the previous byte cap must survive transport.
@@ -6858,12 +6858,25 @@ edit('main.swift',rich_label560)
 
 
 
-# 5.47: use Chrome's observed current message attributes rather than
+# 5.48: use Chrome's observed current message attributes rather than
 # guessing roles from old test IDs or localized page headings.
 MODERN_TURNS561=r"""
+ const conversationRoots563=()=>[...document.querySelectorAll('[data-chatgpt-conversation-selection-target]')];
+ const conversationId563=()=>{try{return new URL(route,location.href).pathname.match(/\/c\/([^/]+)\/?$/)?.[1]||''}catch(_){return ''}};
+ const modernRoot563=()=>{
+   const id=conversationId563();if(!id)return null;
+   const matching=conversationRoots563().filter(e=>e.getAttribute('data-chatgpt-conversation-selection-target')===id);
+   if(matching.length===1)return matching[0];
+   const visible=matching.filter(e=>!e.closest('[hidden],[inert],[aria-hidden=true]')&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none');
+   return visible.length===1?visible[0]:null;
+ };
+ const modernNodes563=()=>{
+   const root=modernRoot563();if(!root)return [];
+   return [...root.querySelectorAll('[data-user-message-bubble],[data-chatgpt-assistant-response]')].filter(e=>e.closest('[data-chatgpt-conversation-selection-target]')===root&&!e.closest('nav,aside,form,[hidden],[inert],[data-open="false"]')&&getComputedStyle(e).display!=='none');
+ };
  const modernTurns561=()=>{
-   const all=[...document.querySelectorAll('[data-user-message-bubble],[data-chatgpt-assistant-response]')];
-   const usable=all.filter(e=>!e.closest('nav,aside,form,[hidden],[inert]')&&getComputedStyle(e).display!=='none');
+   const all=modernNodes563();
+   const usable=all;
    return usable.filter(e=>!usable.some(p=>p!==e&&p.contains(e))).map(e=>{
      const user=e.hasAttribute('data-user-message-bubble');
      const parent=e.closest('[data-turn-key]');
@@ -6882,6 +6895,8 @@ const root=scope()||document.querySelector('main,[role=main]');if(!root)return '
  const norm561=x=>String(x??'').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\s+/g,' ').trim();
  const matches561=x=>!names.length&&norm561(prompt)!==''&&norm561(x.text)===norm561(prompt);
  const modern={users:modernUsers.length,count:modernUsers.filter(matches561).length,latest:!!modernUsers.length&&matches561(modernUsers.at(-1))};
+ if(conversationRoots563().length)return JSON.stringify({empty,modern});
+ if(document.querySelector('[data-user-message-bubble],[data-chatgpt-assistant-response]'))return '{}';
  return JSON.stringify({empty,roleless,modern,rendered:''')
     w=w[:a]+part+w[b:]
     w=once(w,"for source in ('rendered','walked','fallback'):\n        x=data.get(source,{})","for source in ('rendered','walked','fallback','modern'):\n        x=data.get(source,{})")
@@ -6900,12 +6915,14 @@ edit('web.py',modern_web561)
 
 def modern_mirror561(w):
     w=once(w," const structured=turns();",MODERN_TURNS561+" const structured=turns();")
-    w=once(w," let rich='',richSource='';",r''' if(manual){
-   const modern=modernTurns561();
-   if(modern.length){
-     text=modern.slice(-24).map(p=>(p.role==='user'?'Bạn đã nói':'ChatGPT đã nói')+'\n'+p.text).join('\n\n');
-     mode='modern-turns';
-   }
+    w=once(w," let rich='',richSource='';",r''' const scoped563=manual&&conversationRoots563().length>0;
+ if(scoped563){
+   const root563=modernRoot563(),modern=modernTurns561();
+   if(!root563||!modern.length)return out('route_changed',{reason:'conversation-dom-not-ready'});
+   text=modern.slice(-24).map(p=>(p.role==='user'?'Bạn đã nói':'ChatGPT đã nói')+'\n'+p.text).join('\n\n');
+   mode='modern-turns';
+ }else if(manual&&document.querySelector('[data-user-message-bubble],[data-chatgpt-assistant-response]')){
+   return out('route_changed',{reason:'conversation-dom-unbound'});
  }
  let rich='',richSource='';''')
     return w
@@ -6920,7 +6937,7 @@ edit('main.swift',modern_swift561)
 
 
 
-# 5.47: selection belongs to the visible Chrome window, not a previous
+# 5.48: selection belongs to the visible Chrome window, not a previous
 # receipt, old cached conversation or a window exposed by auto-minimize.
 def selection562(w):
     w=once(w,"if not front and not prefer_visible and cached and cached[1] and list(t) in background:","if not front and not prefer_visible and cached and cached[1]:")
@@ -6969,7 +6986,7 @@ def selection562(w):
     assert choose_visible553(True,[(a,False),(b,True)],cache)[0]==a
     print('ALLSELF_SELECTION_562_SELFTEST_OK')
     print('ALLSELF_ACTIVE_TAB_SWITCH_557_SELFTEST_OK')''')
-    # A fresh cache avoids inheriting a wrong conversation from 5.47.
+    # A fresh cache avoids inheriting a wrong conversation from 5.48.
     w=w.replace('mirror-selection-553.json','mirror-selection-562.json')
     return w
 edit('web.py',selection562)
@@ -6997,13 +7014,50 @@ def swift_title562(w):
 edit('main.swift',swift_title562)
 
 
+
+# 5.48: no global HTML fallback once the page uses conversation-keyed roots.
+# Source URL and title alone cannot prove that cached sibling DOM belongs
+# to the active chat.
+def conversation_bound563(w):
+    w=once(w,"if(manual&&!rich){try{rich=semanticRich555();if(rich)richSource='chrome-semantic'}catch(_){}}","if(manual&&!rich&&!scoped563){try{rich=semanticRich555();if(rich)richSource='chrome-semantic'}catch(_){}}")
+    w=once(w,"return out('chat',{source_url:location.href,source_title:document.title,html:rich,", "return out('chat',{source_url:location.href,source_title:document.title,source_conversation:scoped563?conversationId563():'',html:rich,")
+    w=once(w,"    if live_manual and isinstance(data,dict) and isinstance(data.get('source_url'),str):",r'''    if live_manual and isinstance(data,dict) and data.get('source_conversation'):
+        if data['source_conversation']!=web.manual_route_key(t[2]):
+            return route_recovery479('DOM conversation ID khác URL')
+    if live_manual and isinstance(data,dict) and isinstance(data.get('source_url'),str):''')
+    w=once(w,"    print('ALLSELF_RICH_LAYOUT_560_SELFTEST_OK')",r'''    # Two conversation roots in one Chrome document: title and URL alone
+    # are insufficient. The actual JS selector must pick only the right ID.
+    import shutil
+    if shutil.which('node'):
+        js_fixture=r"""const assert=require('assert');
+const route='https://chatgpt.com/g/g-p-demo/c/right';
+const location={href:route};
+const root=id=>({getAttribute:()=>id,closest:()=>null,getClientRects:()=>[1]});
+const wrong=root('wrong'),right=root('right');
+let roots=[wrong,right];
+const document={querySelectorAll:()=>roots};
+const getComputedStyle=()=>({display:'block'});
+"""
+        js_fixture+= '''+repr(MODERN_TURNS561)+r'''
+        js_fixture+=r"""
+assert.strictEqual(modernRoot563(),right);
+roots=[wrong];assert.strictEqual(modernRoot563(),null);
+roots=[wrong,right,right];assert.strictEqual(modernRoot563(),null);
+"""
+        sp.run(['node','-e',js_fixture],check=True,capture_output=True,text=True,timeout=15)
+    print('ALLSELF_CONVERSATION_BOUND_563_SELFTEST_OK')
+    print('ALLSELF_RICH_LAYOUT_560_SELFTEST_OK')''')
+    return w
+edit('mirror.py',conversation_bound563)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.47').replace('allself-457.','allself-547.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_547_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_547_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'547'")
-fd,tmp=tempfile.mkstemp(prefix='.allself547-',dir=out.parent)
+s=s.replace('4.57','5.48').replace('allself-457.','allself-548.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_548_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_548_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'548'")
+fd,tmp=tempfile.mkstemp(prefix='.allself548-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
