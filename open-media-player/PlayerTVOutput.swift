@@ -227,9 +227,9 @@ enum OMPSystemRoutePicker{
             var bytes:UInt32=0
             guard AudioObjectGetPropertyDataSize(device,&stream,0,nil,&bytes)==noErr,bytes>0 else{return nil}
             var property=AudioObjectPropertyAddress(mSelector:kAudioObjectPropertyName,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
-            var name:Unmanaged<CFString>?
+            var nameReference:Unmanaged<CFString>?
             var nameSize=UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            guard AudioObjectGetPropertyData(device,&property,0,nil,&nameSize,&name)==noErr,let reference=name else{return nil}
+            guard AudioObjectGetPropertyData(device,&property,0,nil,&nameSize,&nameReference)==noErr,let reference=nameReference else{return nil}
             let name=reference.takeRetainedValue()
             property.mSelector=kAudioDevicePropertyTransportType
             var transport:UInt32=0;var transportSize=UInt32(MemoryLayout<UInt32>.size)
