@@ -1581,6 +1581,8 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
         override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
         @discardableResult func syncSize()->Bool{
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectSyncSize",phase)}
             // Preserve the notification for empty bounds and invalid pixels.
             // Recovery to the old drawable size must notify as well: the
             // coordinator may have cached zero bounds while it was hidden.
@@ -1651,6 +1653,8 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             }
         }
         func refresh(){
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectRefresh",phase)}
             guard let host,let window=host.window else{stop();return}
             observeWindow(window)
             updatePresentation()
@@ -1691,6 +1695,10 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         }
         func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
             guard self.link === link else{return}
+            // This display link is registered on the main run loop. Measure only
+            // during an active action; keep drawable acquisition/render unchanged.
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectCallback",phase)}
             OMPSpectrumBenchmarkCounters.callback()
             if legacyVisibilityPolling{updatePresentation()}
             guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
@@ -1703,14 +1711,22 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             if renderer.render(size:presentationSize,direct:true,acquire:{(pass,drawable)}){submitted=true}
         }
     }
-    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeCoordinator()->Coordinator{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectCoordinator",phase)}
+        return Coordinator(self)
+    }
     func makeNSView(context:Context)->Host{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectMakeView",phase)}
         let view=Host(device:resources.device)
         let c=context.coordinator
         c.host=view;view.changed={[weak c] in c?.refresh()}
         return view
     }
     func updateNSView(_ view:Host,context:Context){
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectUpdateView",phase)}
         let c=context.coordinator
         c.renderer.store=store;c.requestedRate=refreshRate;c.fallback=fallback
         view.syncSize();c.refresh()
