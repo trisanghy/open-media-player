@@ -266,7 +266,7 @@ enum OMPFullscreenDeferredPhases{
     static func finish()->[String:Double]{token=nil;return values}
 }
 private func ompMusicGeometryIsolationEnabled(engine:String?,legacy:Bool)->Bool{
-    !legacy && (engine==nil || engine=="geometry")
+    !legacy && engine=="geometry"
 }
 private func ompMusicGeometryIsolationEligible(enabled:Bool,styleChanged:Bool,frameChanged:Bool,active:Bool,key:Bool,visible:Bool,blocked:Bool,liveResize:Bool,animated:Bool,ownsRoot:Bool)->Bool{
     enabled && styleChanged && frameChanged && active && key && visible && !blocked && !liveResize && !animated && ownsRoot
@@ -368,7 +368,8 @@ final class OMPPhotoWindowSnapshot{
     // .61: fifteen valid rounds show both style and frame mutation dominating
     // music fullscreen. Unlike .124, keep the lightweight root through both
     // geometry changes, then reattach the same live host once at the final frame.
-    // Music only. Keep legacy and style-only paths for direct A/B and rollback.
+    // .68: reattachment and frame correction outweighed style/frame savings.
+    // Music only. Geometry isolation is now explicit opt-in; legacy is default.
     static let musicGeometryIsolation=ompMusicGeometryIsolationEnabled(engine:ProcessInfo.processInfo.environment["OMP_FULLSCREEN_ENGINE"],
         legacy:UserDefaults.standard.bool(forKey:"media.fullscreen.useLegacyStyle"))
     func beginMusicGeometryIsolation(entering:Bool)->(()->Void)?{
