@@ -389,6 +389,12 @@ final class PlayerState: ObservableObject {
     var streamOpeningDeadline:Date?
     var streamStartupTimedOut=false
     var streamStartupRetries=0
+    var streamFaultSince:TimeInterval?
+    var streamHealthySince:TimeInterval?
+    var streamRuntimeRetries=0
+    var streamClockPosition:Double?
+    var streamClockProgressAt:TimeInterval?
+    var streamClockHasAdvanced=false
     var pendingVideo = false
     var videoPendingSince:Date?
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.

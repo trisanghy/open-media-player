@@ -74,15 +74,17 @@ struct OMPSettingsTitleDrag:NSViewRepresentable{
             guard let window,window is OMPSettingsPanelWindow || window is OMPMovableDialogWindow else{return}
             window.performDrag(with:event)
             if window is OMPSettingsPanelWindow{OMPPopupWindowPosition.save(window,id:"settings")}
-            else{OMPPopupWindowPosition.save(window,id:"song-editor")}
+            else if let dialog=window as? OMPMovableDialogWindow{OMPPopupWindowPosition.save(window,id:dialog.dialogID)}
         }
     }
     func makeNSView(context:Context)->Surface{Surface(frame:.zero)}
     func updateNSView(_ view:Surface,context:Context){}
 }
-// Movable child dialogs keep the existing modal ownership and dismissal
-// contract. The real AppKit titlebar handles dragging without stealing clicks.
+// Independent AppKit utility windows use the same opaque chrome and
+// stable hosting surface as settings. Logical ownership preserves routing.
 private final class OMPMovableDialogWindow:NSPanel{
+    weak var independentOwner:NSWindow?
+    var dialogID=""
     override var canBecomeKey:Bool{true}
 }
 private struct OMPMovableDialogAnchor:NSViewRepresentable{
@@ -93,11 +95,11 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
     let refreshKey:[AnyHashable]?
     let onDismiss:()->Void
     let content:()->AnyView
-    final class Coordinator{
+    final class Coordinator:NSObject,NSWindowDelegate{
         weak var anchor:OMPSettingsNativeAnchorView?
         weak var owner:NSWindow?
         var panel:OMPMovableDialogWindow?
-        var host:NSHostingController<AnyView>?
+        var root:OMPIndependentSettingsContent?
         var binding:Binding<Bool>?
         var content:(()->AnyView)?
         var onDismiss:()->Void={}
@@ -111,6 +113,12 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
         var closeObserver:AnyCancellable?
         var retryObserver:AnyCancellable?
         private var lastMoveAt:TimeInterval = -.infinity
+        private func applyTheme(_ panel:NSWindow){
+            let theme=UserDefaults.standard.string(forKey:"media.theme") ?? "Graphite Purple"
+            panel.appearance=NSAppearance(named:theme=="Light Minimal" ? .aqua:.darkAqua)
+            let background=NSColor(OMPMusicPalette(theme:theme).dark)
+            if panel.backgroundColor != background{panel.backgroundColor=background}
+        }
         func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
             queued=true
@@ -123,7 +131,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             guard active,let binding else{return}
             guard binding.wrappedValue else{dismiss(notify:true);return}
             guard let owner=anchor?.window,let content else{return}
-            if let panel,let host{
+            if let panel,let root{
                 if panel.title != title{panel.title=title}
                 if refreshKey==nil || mountedKey != refreshKey{
                     // Avoid replacing the hosting tree while AppKit is dragging.
@@ -131,34 +139,44 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                     let remaining=0.12-(ProcessInfo.processInfo.systemUptime-lastMoveAt)
                     if remaining>0{schedule(after:remaining);return}
                     mountedKey=refreshKey
-                    host.rootView=content()
+                    applyTheme(panel)
+                    root.refresh(content())
                 }
                 return
             }
             if owner.ompModalChild != nil || NSApp.modalWindow != nil{
                 if retryObserver==nil{
-                    retryObserver=NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification,object:owner).sink{[weak self] _ in self?.schedule()}
+                    retryObserver=NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification,object:owner)
+                        .merge(with:NotificationCenter.default.publisher(for:NSWindow.didEndSheetNotification,object:owner))
+                        .merge(with:NotificationCenter.default.publisher(for:Notification.Name("OMPUtilityPanelDidClose"),object:owner))
+                        .sink{[weak self] _ in self?.schedule()}
                 }
                 return
             }
             retryObserver=nil
-            let host=NSHostingController(rootView:content())
+            let root=OMPIndependentSettingsContent(content())
+            let host=OMPIndependentSettingsHosting(rootView:OMPIndependentSettingsRoot(model:root))
             if #available(macOS 13.0,*){host.sizingOptions=[]}
-            if #available(macOS 14.0,*){host.safeAreaRegions=[]}
             let work=(owner.screen ?? NSScreen.main)?.visibleFrame.size ?? size
             let bounds=NSSize(width:min(size.width,max(1,work.width-24)),height:min(size.height,max(1,work.height-56)))
-            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.independentOwner=owner;panel.dialogID=id;panel.delegate=self
             panel.title=title;panel.titleVisibility = .hidden;panel.isReleasedWhenClosed=false
-            panel.isOpaque=false;panel.backgroundColor = .clear
+            panel.isOpaque=true;applyTheme(panel)
             panel.isMovable=true;panel.isMovableByWindowBackground=id != "song-editor"
             panel.hidesOnDeactivate=false;panel.isFloatingPanel=false
+            panel.becomesKeyOnlyIfNeeded=false;panel.isRestorable=false
             panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
             panel.animationBehavior = .none
-            panel.contentViewController=host
+            panel.collectionBehavior.insert(.fullScreenAuxiliary)
+            panel.standardWindowButton(.closeButton)?.isHidden=true
+            panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
+            panel.standardWindowButton(.zoomButton)?.isHidden=true
+            panel.contentView=host
             panel.setContentSize(bounds)
             let fallback=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
-            self.owner=owner;self.panel=panel;self.host=host
+            self.owner=owner;self.panel=panel;self.root=root
             lastMoveAt = -.infinity
             moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak self] _ in
                 self?.lastMoveAt=ProcessInfo.processInfo.systemUptime
@@ -175,9 +193,14 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 if event.type == .keyDown && event.keyCode==53{return event}
                 return nil
             }
-            owner.addChildWindow(panel,ordered:.above)
             mountedKey=refreshKey
             panel.makeKeyAndOrderFront(nil)
+        }
+        func windowShouldClose(_ sender:NSWindow)->Bool{
+            guard sender === panel else{return true}
+            binding?.wrappedValue=false
+            schedule()
+            return false
         }
         func dismiss(notify:Bool){
             retryObserver=nil
@@ -186,13 +209,14 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             if let monitor{NSEvent.removeMonitor(monitor);self.monitor=nil}
             moveObserver=nil;closeObserver=nil
             let parent=owner
-            self.panel=nil;owner=nil;mountedKey=nil
-            parent?.removeChildWindow(panel)
+            self.panel=nil;owner=nil;mountedKey=nil;root=nil
+            panel.delegate=nil;panel.independentOwner=nil
             panel.orderOut(nil)
-            host?.rootView=AnyView(EmptyView());host=nil
-            panel.contentViewController=nil
+            panel.contentView=nil
+            panel.close()
             if parent?.isVisible==true && NSApp.isActive{parent?.makeKey()}
             if notify{onDismiss()}
+            if let parent{NotificationCenter.default.post(name:Notification.Name("OMPUtilityPanelDidClose"),object:parent)}
         }
         func stop(){
             active=false;dismiss(notify:false)
@@ -210,7 +234,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
     func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
         let c=context.coordinator;c.binding=$presented;c.id=id;c.title=title;c.size=size;c.onDismiss=onDismiss
         let locale=context.environment.locale
-        c.content={AnyView(content().environment(\.locale,locale))}
+        c.content={AnyView(content().environment(\.locale,locale).environment(\.ompOpaqueDialog,true))}
         c.refreshKey=refreshKey
         if presented{if c.panel==nil || refreshKey==nil || c.mountedKey != refreshKey{c.schedule()}}
         else if c.panel != nil{c.schedule()}
@@ -233,9 +257,15 @@ extension NSWindow{
             return panel.independentOwner === self && panel.isVisible
         }
     }
-    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel ?? childWindows?.first{$0 is OMPMovableDialogWindow && $0.isVisible}}
+    var ompModalChild:NSWindow?{
+        attachedSheet ?? ompSettingsPanel ?? NSApp.windows.first{window in
+            guard let panel=window as? OMPMovableDialogWindow else{return false}
+            return panel.independentOwner === self && panel.isVisible
+        }
+    }
     var ompModalParent:NSWindow?{
         sheetParent ?? (self as? OMPSettingsPanelWindow)?.independentOwner ??
+            (self as? OMPMovableDialogWindow)?.independentOwner ??
             ((self is OMPSettingsPanelWindow || self is OMPMovableDialogWindow) ? parent:nil)
     }
 }
@@ -847,10 +877,12 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             OMPPopupWindowPosition.save(panel,id:"settings")
             ownerClose=nil
             self.panel=nil;root=nil;mountedKey=nil
+            let owner=panel.independentOwner
             panel.delegate=nil;panel.independentOwner=nil
             panel.orderOut(nil)
             panel.contentView=nil
             panel.close()
+            if let owner{NotificationCenter.default.post(name:Notification.Name("OMPUtilityPanelDidClose"),object:owner)}
         }
         func stop(){
             active=false;close()

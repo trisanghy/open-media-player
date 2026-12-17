@@ -367,13 +367,56 @@ extension PlayerState{
                 streamOpeningDeadline=nil
                 if streamStartupRetries<1,videoSurfaceVisible{
                     debugEvent("IPTV startup timeout; retry with fresh session")
+                    let retries=streamRuntimeRetries
                     loadNow(item,restartFromBeginning:true)
-                    streamStartupRetries=1
+                    streamStartupRetries=1;streamRuntimeRetries=retries
                     return
                 }
                 streamStartupTimedOut=true;playing=false
                 debugEvent("IPTV startup timeout; manual retry available")
             }
+        }
+        // Recover established local IPTV only. A stream clock is evidence of
+        // a stall only after it has actually advanced in this session.
+        if let item=current,item.kind == .streams,!casting,!userPausedPlayback,
+           !pendingVideo,!startupPausePending,!streamStartupTimedOut,streamOpeningDeadline==nil,
+           videoRecoveryAllowed,videoSurfaceVisible,!backgroundVideoAudioOnly,
+           !videoHostAway,tvPresentationWindow==nil,seekTarget==nil,pendingResume==nil{
+            let now=ProcessInfo.processInfo.systemUptime
+            if actual.isFinite,actual>0{
+                if let last=streamClockPosition,abs(actual-last)>0.05{
+                    if actual>last{streamClockHasAdvanced=true}
+                    streamClockProgressAt=now
+                }else if streamClockProgressAt==nil{streamClockProgressAt=now}
+                streamClockPosition=actual
+            }else{
+                streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
+            }
+            let clockStalled=streamClockHasAdvanced && (streamClockProgressAt.map{now-$0>=8} ?? false)
+            let healthy=state == .playing && running && videoOutputReady && !clockStalled
+            if healthy{
+                streamFaultSince=nil
+                if streamHealthySince==nil{streamHealthySince=now}
+                if let since=streamHealthySince,now-since>=15{streamRuntimeRetries=0}
+            }else{
+                streamHealthySince=nil
+                if streamFaultSince==nil{streamFaultSince=now}
+                if let since=streamFaultSince,now-since>=6{
+                    streamFaultSince=nil
+                    if streamRuntimeRetries<1{
+                        debugEvent("IPTV runtime stall; reconnect with fresh session")
+                        loadNow(item,restartFromBeginning:true)
+                        streamRuntimeRetries=1;streamStartupRetries=1
+                        return
+                    }
+                    // Let VLC recover naturally if it can; do not restart
+                    // repeatedly. A terminal state is still manually retryable.
+                    streamFaultSince=now
+                }
+            }
+        }else{
+            streamFaultSince=nil;streamHealthySince=nil
+            streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
         }
         if current?.kind == .video,localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
         if OMPLaunchFlags.smokeReport != nil, !smokeRecorded {

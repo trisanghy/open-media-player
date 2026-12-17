@@ -60,13 +60,23 @@ private struct OMPNativePopupBlur:NSViewRepresentable{
         if view.appearance?.name != appearance{view.appearance=NSAppearance(named:appearance)}
     }
 }
+private struct OMPOpaqueDialogKey:EnvironmentKey{
+    static let defaultValue=false
+}
+extension EnvironmentValues{
+    var ompOpaqueDialog:Bool{
+        get{self[OMPOpaqueDialogKey.self]}
+        set{self[OMPOpaqueDialogKey.self]=newValue}
+    }
+}
 private struct OMPGlassPopupSurface:View,Equatable{
     let theme:String
+    @Environment(\.ompOpaqueDialog) private var opaqueDialog
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     static func ==(lhs:Self,rhs:Self)->Bool{lhs.theme==rhs.theme}
     var body:some View{
         Group{
-            if reduceTransparency{OMPMusicPalette(theme:theme).dark}
+            if opaqueDialog || reduceTransparency{OMPMusicPalette(theme:theme).dark}
             else{
                 ZStack{
                     OMPNativePopupBlur(light:theme=="Light Minimal")

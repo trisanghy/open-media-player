@@ -215,6 +215,8 @@ extension PlayerState{
         var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
         streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0
+        streamFaultSince=nil;streamHealthySince=nil;streamRuntimeRetries=0
+        streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
         cancelKeyboardPhotos()
         musicSwipePresentationID=visualSwipe && item.kind == .music ? item.id:nil
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
@@ -460,6 +462,10 @@ extension PlayerState{
             return prepared
         }
         let media = VLCMedia(url:item.url)
+        if item.kind == .streams,!casting,
+           let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
+            media.addOption(":network-caching=2500")
+        }
         if item.kind != .music {
             // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
             if !useFrameOutput && !casting {
