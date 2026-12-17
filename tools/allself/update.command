@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.40. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.41. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.40.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.41.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.40')
+    return w.replace('4.57','5.41')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6513,13 +6513,150 @@ def swift_route557(w):
     return w
 edit('main.swift',swift_route557)
 
+
+# 5.41: the transcript that the native app already mirrors is also a
+# positive manual-send receipt. Never wait for an assistant response.
+# The durable journal remains the authority for the original tab and attempt.
+def mirror_receipt_web558(w):
+    w=once(w,"def reconcile_manual(t,rec):",r'''def mirror_user_count558(text,prompt,names):
+    def clean(s):return ' '.join(re.sub(r'[\u200b-\u200d\ufeff]','',s).split())
+    needle=clean(prompt)
+    if not needle or not isinstance(text,str):return (0,False)
+    roles=re.compile(r'^(Bạn đã nói|Bạn nói|You said|BẠN / BÁO CÁO|ChatGPT đã nói|ChatGPT trả lời|ChatGPT said|CHATGPT)(?:\s*:\s*(.*)|\s*)
+with zipfile.ZipFile(packed,'w') as z:
+    for i,data in entries.values():z.writestr(i,data)
+b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
+s=once(s,digest,hashlib.sha256(b).hexdigest())
+s=s.replace('4.57','5.41').replace('allself-457.','allself-541.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_541_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_541_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'541'")
+fd,tmp=tempfile.mkstemp(prefix='.allself541-',dir=out.parent)
+try:
+    with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
+    os.chmod(tmp,0o700);os.replace(tmp,out)
+finally:
+    if os.path.exists(tmp):os.unlink(tmp)
+print('Đã tạo:',out)
+PY
+/bin/bash -n "$out"
+/bin/bash "$out" --selftest
+if [ "${2:-}" = --build-only ]; then exit 0; fi
+if [ "$(uname -s)" != Darwin ]; then exit 0; fi
+exec /bin/bash "$out"
+,re.I)
+    footer=re.compile(r'^(?:ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response|Hỏi ChatGPT|Ask ChatGPT)(?:[ .:!]|$)',re.I)
+    users=[];section=None
+    for raw in text.splitlines():
+        line=clean(raw)
+        if not line:continue
+        match=roles.fullmatch(line)
+        if match:
+            section=[] if match[1].casefold().startswith(('bạn','you')) else None
+            if section is not None:
+                users.append(section)
+                if match[2]:section.append(clean(match[2]))
+        elif footer.match(line):section=None
+        elif section is not None:section.append(line)
+    files=[clean(n) for n in names]
+    def matches(lines):
+        return all(n in lines for n in files) and clean(' '.join(x for x in lines if x not in files))==needle
+    return sum(matches(x) for x in users),bool(users and matches(users[-1]))
+
+def mirror_proof558(t,rec,data):
+    if not isinstance(rec,dict) or not isinstance(data,dict) or not t:return None
+    attempt=rec.get('attempt')
+    if not isinstance(attempt,str) or not attempt or rec.get('submit_requested477') is not True:return None
+    if not same_manual_chat(t,rec) or not manual_route_key(t[2]) or data.get('state')!='chat' or data.get('route')!=t[2]:return None
+    base=rec.get('label_baseline478')
+    prompt=rec.get('prompt');names=rec.get('files',[])
+    if not isinstance(prompt,str) or not isinstance(names,list) or not all(isinstance(n,str) for n in names):return None
+    if not isinstance(base,dict):return None
+    # A real pre-click baseline is mandatory. Comparing against the largest
+    # observed count also prevents an old repeated prompt from clearing a draft.
+    counts=[base[k] for k in ('rendered','walked','fallback','roleless') if type(base.get(k)) is int and base[k]>=0]
+    if not counts:return None
+    count,latest=mirror_user_count558(data.get('text',''),prompt,names)
+    if not latest or count<=max(counts):return None
+    return dict(attempt=attempt,wid=str(t[0]),tid=str(t[1]),route=t[2],prompt=prompt,files=names,submitted_at=rec.get('submitted_at558',0))
+
+def mirror_publish558(t,data):
+    rec=load(ROOT/MANUAL_PENDING,{})
+    proof=mirror_proof558(t,rec,data)
+    if proof:
+        # Separate receipt, not a second journal writer. The send helper
+        # consumes it under its existing exclusive lock.
+        save(ROOT/'manual-mirror-receipt-558.json',proof)
+    return proof
+
+def mirror_verified558(t,rec):
+    if not isinstance(rec,dict) or not rec.get('attempt') or rec.get('submit_requested477') is not True or not same_manual_chat(t,rec):return False
+    proof=load(ROOT/'manual-mirror-receipt-558.json',{})
+    return isinstance(proof,dict) and proof.get('attempt')==rec['attempt'] and proof.get('wid')==str(t[0]) and proof.get('tid')==str(t[1]) and proof.get('route')==t[2] and proof.get('prompt')==rec.get('prompt') and proof.get('files')==rec.get('files',[])
+
+def reconcile_manual(t,rec):''')
+    w=once(w,"    if label_receipt478(t,rec):return True","    if mirror_verified558(t,rec):return True\n    if label_receipt478(t,rec):return True")
+    w=once(w,"            rec['submit_requested477']=True\n            save(pending,rec)","            rec['submit_requested477']=True;rec['submitted_at558']=time.time()\n            save(pending,rec)")
+    w=once(w,"    print('ALLSELF_ROLELESS_RECEIPT_557_SELFTEST_OK')",r'''    # Regression: the exact user section already visible in the mirror
+    # verifies the send even if the assistant is streaming or no editor exists.
+    sent=dict(attempt='fresh',wid='1',tid='2',route=t[2],prompt='ok chưa',files=[],label_baseline478={'fallback':1},submit_requested477=True,submitted_at558=1)
+    visible=dict(state='chat',route=t[2],busy=True,text='Bạn đã nói\nok chưa\nChatGPT đã nói\nold\nBạn đã nói\nok chưa')
+    assert mirror_proof558(t,sent,visible)
+    assert not mirror_proof558(t,sent,dict(visible,text='Bạn đã nói\nok chưa\nChatGPT đã nói\nold'))
+    assert not mirror_proof558(t,sent,dict(visible,text='Bạn đã nói\nok chưa\nChatGPT đã nói\nok chưa'))
+    assert not mirror_proof558(t,sent,dict(visible,route=PREFIX+'/c/other'))
+    assert not mirror_proof558(('1','9',t[2]),sent,visible)
+    assert not mirror_proof558(t,dict(sent,submit_requested477=False),visible)
+    assert not mirror_proof558(t,dict(sent,label_baseline478={}),visible)
+    with tempfile.TemporaryDirectory() as temp,patch.object(me,'ROOT',Path(temp)):
+        save(ROOT/MANUAL_PENDING,sent)
+        assert mirror_publish558(t,visible)
+        assert mirror_verified558(t,sent)
+        assert not mirror_verified558(t,dict(sent,attempt='different'))
+    print('ALLSELF_MIRROR_RECEIPT_558_SELFTEST_OK')
+    print('ALLSELF_ROLELESS_RECEIPT_557_SELFTEST_OK')''')
+    # This selftest already imports patch and the module under test.
+    w=once(w,"    with tempfile.TemporaryDirectory() as temp,patch.object(me,'ROOT',Path(temp)):", "    import tempfile\n    with tempfile.TemporaryDirectory() as temp,patch.object(me,'ROOT',Path(temp)):")
+    return w
+edit('web.py',mirror_receipt_web558)
+
+def mirror_receipt_snapshot558(w):
+    w=once(w,"    # Snapshot never alters Chrome window visibility or ordering.\n    return data",r'''    if live_manual and data.get('state')=='chat':
+        try:
+            proof=web.mirror_publish558(t,data)
+            if proof:data['manual_receipt558']=proof
+        except (OSError,ValueError,TypeError):pass
+    # Snapshot never alters Chrome window visibility or ordering.
+    return data''')
+    return w
+edit('mirror.py',mirror_receipt_snapshot558)
+
+def mirror_receipt_swift558(w):
+    w=once(w,'    var receiptChecks477=0','    var receiptChecks477=0\n    var pendingStarted558:TimeInterval=0')
+    w=once(w,'pendingDraft458=(text,files);receiptChecks477=0;', 'pendingDraft458=(text,files);pendingStarted558=Date().timeIntervalSince1970;receiptChecks477=0;')
+    w=once(w,'    func finishDraft458(_ text:String,_ files:[URL]){',r'''    func finishDraft458(_ text:String,_ files:[URL]){
+        // A late helper callback must not clear a newly typed draft after
+        // the live mirror already released the original one.
+        guard let pending=pendingDraft458,pending.text==text,pending.files==files else{return}''')
+    w=once(w,'                self.setChat(text,route:route,html:data["html"] as? String ?? "")',r'''                self.setChat(text,route:route,html:data["html"] as? String ?? "")
+                if let receipt=data["manual_receipt558"] as? [String:Any],
+                   let pending=self.pendingDraft458,
+                   let submitted=receipt["submitted_at"] as? Double,
+                   submitted>=self.pendingStarted558,self.pendingStarted558>0,
+                   receipt["route"] as? String==route,
+                   receipt["prompt"] as? String==pending.text,
+                   let names=receipt["files"] as? [String],
+                   names==pending.files.map({$0.lastPathComponent}) {
+                    self.finishDraft458(pending.text,pending.files)
+                }''')
+    return w
+edit('main.swift',mirror_receipt_swift558)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.40').replace('allself-457.','allself-540.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_540_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_540_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'540'")
-fd,tmp=tempfile.mkstemp(prefix='.allself540-',dir=out.parent)
+s=s.replace('4.57','5.41').replace('allself-457.','allself-541.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_541_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_541_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'541'")
+fd,tmp=tempfile.mkstemp(prefix='.allself541-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
