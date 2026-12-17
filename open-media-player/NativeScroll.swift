@@ -487,6 +487,8 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
             guard restorationArmed,!restored,ready,let view=scroll,let doc=view.documentView else{return}
             let clip=view.contentView
             guard clip.bounds.height>0,doc.frame.height>0 else{return}
+            let started=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince(allowClamp ? "scrollMemory:restoreClamp":"scrollMemory:restoreImmediate",started)}
             // A reused native scroller can retain the preceding tab's offset.
             // A context without a stored offset must start at its own top.
             var requested=clip.bounds
@@ -499,7 +501,9 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
             guard allowClamp || abs(constrained.origin.y-requested.origin.y)<1 else{return}
             pending=nil;restored=true;lastOffset=Double(constrained.origin.y)
             if clip.bounds.origin != constrained.origin{
+                let applyStarted=OMPLibraryRegionPhases.clock()
                 clip.scroll(to:constrained.origin);view.reflectScrolledClipView(clip)
+                OMPLibraryRegionPhases.recordSince("scrollMemory:apply",applyStarted)
             }
         }
         private func boundsChanged(){
@@ -534,6 +538,8 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
         private func flushOffset(){
             saveWork?.cancel();saveWork=nil
             guard dirty,!key.isEmpty,let offset=lastOffset else{return}
+            let started=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("scrollMemory:flushOffset",started)}
             dirty=false
             // Preserve the existing 100-context eviction order and
             // persistence timing. Avoid rewriting an unchanged offset.

@@ -133,19 +133,36 @@ struct OMPMusicPresentationReader<Content:View>:View{
 // Action-scoped synchronous view construction only; not AppKit layout or FPS.
 enum OMPLibraryRegionPhases{
     private static var active=false
+    private static var actionStart=0.0
     private static var totals:[String:Double]=[:]
     private static var counts:[String:Int]=[:]
     private static var maxima:[String:Double]=[:]
-    static func begin(){totals.removeAll(keepingCapacity:true);counts.removeAll(keepingCapacity:true);maxima.removeAll(keepingCapacity:true);active=true}
+    private static var timedPeaks:[String:[String:Double]]=[:]
+    static func begin(){
+        totals.removeAll(keepingCapacity:true);counts.removeAll(keepingCapacity:true);maxima.removeAll(keepingCapacity:true)
+        timedPeaks.removeAll(keepingCapacity:true);actionStart=ProcessInfo.processInfo.systemUptime;active=true
+    }
     static func record(_ key:String,_ ms:Double){
         guard active else{return}
         totals[key,default:0]+=ms
         counts[key,default:0]+=1
         maxima[key]=max(maxima[key] ?? 0,ms)
     }
+    // Bounded, action-relative diagnostics for synchronous scroll-memory work.
+    // Keep the clock and allocations off the ordinary, unmeasured UI path.
+    static func clock()->Double?{active ? ProcessInfo.processInfo.systemUptime:nil}
+    static func recordSince(_ key:String,_ started:Double?){
+        guard active,let started,started>=actionStart else{return}
+        let end=ProcessInfo.processInfo.systemUptime
+        let ms=(end-started)*1000
+        if ms>(timedPeaks[key]?["durationMs"] ?? -1){
+            timedPeaks[key]=["durationMs":ms,"startOffsetMs":(started-actionStart)*1000,"endOffsetMs":(end-actionStart)*1000]
+        }
+        record(key,ms)
+    }
     static func finish()->[String:Any]{
         active=false
-        return ["totalMs":totals,"count":counts,"maxMs":maxima]
+        return ["totalMs":totals,"count":counts,"maxMs":maxima,"timedPeakOffsetsMs":timedPeaks]
     }
 }
 

@@ -394,6 +394,7 @@ extension PlayerView{
             let gridProbe=label.contains("_grid_scroll_") ? OMPGridScrollProbe.begin(scroll):nil
             defer{gridProbe?.finish()}
             let initial=edges(scroll)
+            OMPLibraryRegionPhases.begin()
             let start=ProcessInfo.processInfo.systemUptime
             var last=start,stableSince:Double?=nil
             var gaps:[Double]=[],handlers:[Double]=[]
@@ -424,6 +425,7 @@ extension PlayerView{
                 gaps.append((now-last)*1000);last=now;tick+=1
             }
             let final=edges(scroll),valid=focused() && scroll.window===window
+            let libraryPhases=OMPLibraryRegionPhases.finish()
             if !valid{interrupted=true}
             travel+=abs(final.y-previousY)
             let matched=valid && reached && abs(final.y-(down ? final.bottom:final.top))<=2 && travel>2 && !handlers.isEmpty
@@ -440,6 +442,8 @@ extension PlayerView{
                          "scrollDensity":safeFileDensity,"scrollDensityOverride":benchmarkDensityOverride != nil]
             scrollRow["firstMainGapMs"]=gaps.first ?? 0
             scrollRow["mainGapPeak"]=ompBenchmarkMainGapPeak(gaps,maxGap:maxGap)
+            scrollRow["libraryRegionPhases"]=libraryPhases
+            if let stableSince{scrollRow["scrollEdgeStableSinceOffsetMs"]=(stableSince-start)*1000}
             if let gridProbe{scrollRow["gridRefreshDiagnostics"]=gridProbe.report()}
             rows.append(scrollRow)
         }
