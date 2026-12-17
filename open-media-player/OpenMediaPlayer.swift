@@ -12575,39 +12575,35 @@ private struct OMPMusicPalette {
 // experiment coincided with higher RSS and no new passing interactions.
 // Avoid allocating a separate full-size offscreen render surface; preserve
 // the original gradient, colors and transition in the shared leaf.
-// Shared popup surface: material behind a contrast-preserving theme tint.
-private struct OMPGlassPopupSurface:View{
+// Static themed popup surface. Avoid live window-backdrop sampling and
+// cover texture preparation on the presentation/drag path. A shallow
+// gradient on an opaque base retains the glass-like tint without blur.
+private struct OMPGlassPopupSurface:View,Equatable{
     let theme:String
-    let cover:NSImage?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    static func ==(lhs:Self,rhs:Self)->Bool{lhs.theme==rhs.theme}
     var body:some View{
         let palette=OMPMusicPalette(theme:theme)
         let light=theme=="Light Minimal"
         ZStack{
-            if reduceTransparency{
-                palette.dark
-            }else{
-                Rectangle().fill(.regularMaterial)
-                palette.dark.opacity(light ? 0.84:0.78)
-                if let cover,theme != "Pure Black"{
-                    OMPCoverBackdrop(cover:cover,songID:nil,reduceMotion:true,light:light)
-                        .opacity(light ? 0.14:0.27)
-                }
-                LinearGradient(colors:[palette.accent.opacity(light ? 0.05:0.12),Color.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
+            palette.dark
+            if !reduceTransparency,theme != "Pure Black"{
+                LinearGradient(colors:[palette.panel,palette.dark],startPoint:.topLeading,endPoint:.bottomTrailing)
+                LinearGradient(colors:[palette.accent.opacity(light ? 0.05:0.10),Color.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 private extension View{
-    func ompPopupSurface(theme:String,cover:NSImage?=nil)->some View{
-        background{OMPGlassPopupSurface(theme:theme,cover:cover)}
+    func ompPopupSurface(theme:String)->some View{
+        background{OMPGlassPopupSurface(theme:theme).equatable()}
             .tint(OMPMusicPalette(theme:theme).accent)
             .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }
 }
 private struct OMPPopupThemeFallback:View{
     @AppStorage("media.theme") private var theme="Graphite Purple"
-    var body:some View{OMPGlassPopupSurface(theme:theme,cover:nil)}
+    var body:some View{OMPGlassPopupSurface(theme:theme).equatable()}
 }
 private struct OMPLibraryBackdrop:View,Equatable {
     let theme:String
@@ -14200,8 +14196,9 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panel.isFloatingPanel=false
             panel.hidesOnDeactivate=false
             panel.becomesKeyOnlyIfNeeded=false
-            panel.isOpaque=false
-            panel.backgroundColor = .clear
+            // Opaque native panel avoids compositing the moving owner window.
+            panel.isOpaque=true
+            panel.backgroundColor = .windowBackgroundColor
             panel.animationBehavior = .none // explicit async fade below
             return panel
         }
@@ -14982,7 +14979,7 @@ struct PlayerView: View {
                     transportPopoverRow("Rotate right"){rotationSession.reset();var next=mediaViewport;next.rotate(90);next.x=0;next.y=0;mediaViewport=next;showVideoSizing=false}
                     transportPopoverRow("Reset view"){resetMediaViewport();showVideoSizing=false}
                     Text(I18n.text("Pinch to zoom, twist to rotate, swipe left or right to change media. When zoomed, scroll to pan.")).font(.caption).foregroundStyle(.secondary).padding(7)
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme,cover:state.cover)
+                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }
     }
@@ -15042,7 +15039,7 @@ struct PlayerView: View {
                     if !state.sleepResult.isEmpty {
                         Text(state.sleepResult == "Sleep timer finished" ? sleepLabel("Sleep timer finished","Đã hết giờ") : state.sleepResult == "Power request sent" ? sleepLabel("Power request sent","Đã gửi yêu cầu nguồn") : sleepLabel("Power request failed; playback stopped","Không thực hiện được yêu cầu nguồn; đã dừng phát")).font(.caption).foregroundStyle(.secondary)
                     }
-                }.padding(14).frame(width:310).ompPopupSurface(theme:theme,cover:state.cover)
+                }.padding(14).frame(width:310).ompPopupSurface(theme:theme)
                 .onAppear{state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.playing){_ in state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.slideshowRunning){_ in state.refreshSystemDisplayAssertion()}
@@ -15076,7 +15073,7 @@ struct PlayerView: View {
                     }
                     Divider()
                     transportPopoverRow("Off"){state.disableSubtitles();showTransportCC=false}
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme,cover:state.cover)
+                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
             }
     }
     private func ccColor(_ hex:String)->Color{
@@ -15450,7 +15447,7 @@ struct PlayerView: View {
                     }
                 }
 
-            }.padding(14).frame(width:320).ompPopupSurface(theme:theme,cover:state.cover)
+            }.padding(14).frame(width:320).ompPopupSurface(theme:theme)
                 .environment(\.colorScheme,themeScheme)
         }
     }
@@ -18369,7 +18366,7 @@ struct PlayerView: View {
                         songEditorDialog
                             .frame(width:min(900,max(1,geometry.size.width-32)),
                                    height:min(650,max(1,geometry.size.height-32)))
-                            .ompPopupSurface(theme:theme,cover:state.cover)
+                            .ompPopupSurface(theme:theme)
                             .clipShape(RoundedRectangle(cornerRadius:16))
                             .environment(\.colorScheme,themeScheme)
                             .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
@@ -18986,7 +18983,7 @@ struct PlayerView: View {
             Button{showSpectrumPicker.toggle();wakeMusicControls()}label:{
                 Image(systemName:"chevron.down").font(.system(size:12,weight:.semibold)).frame(width:22,height:40).contentShape(Rectangle())
             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Spectrum style"))
-                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker.ompPopupSurface(theme:theme,cover:state.cover)}
+                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker.ompPopupSurface(theme:theme)}
 
         }
     }
@@ -19466,7 +19463,7 @@ struct PlayerView: View {
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
                         }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
-                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme,cover:state.cover)}
+                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme)}
                     }
                     if !isIPTVManager || iptvAdvanced{
                     Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
@@ -19815,7 +19812,7 @@ struct PlayerView: View {
                                 if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
                                 Picker(I18n.text("Speed"),selection:$state.speed){ForEach([Float(0.5),0.75,1,1.25,1.5,2],id:\.self){Text(String(format:"%g×",$0)).tag($0)}}
                                 transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
-                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme,cover:state.cover)
+                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme)
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
@@ -20438,7 +20435,7 @@ struct PlayerView: View {
                 }
             }
         }.frame(width:760,height:500)
-            .ompPopupSurface(theme:theme,cover:state.cover)
+            .ompPopupSurface(theme:theme)
             .clipShape(RoundedRectangle(cornerRadius:16))
             .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.12),lineWidth:1).allowsHitTesting(false)}
             .foregroundStyle(Color.primary)
@@ -20571,7 +20568,7 @@ struct PlayerView: View {
             }.padding(.horizontal,8).frame(height:32).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("What to watch today?"))
             .accessibilityLabel(I18n.text("What to watch today?"))
-            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme,cover:state.cover)}
+            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme)}
     }
     private func header(compact:Bool)->some View {
         let startup=state.startupBuildBegin("startup_graph_header_build_ms")
@@ -21263,15 +21260,15 @@ struct PlayerView: View {
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
-        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showAirPlayGuide)}
+        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showAirPlayGuide)}
         .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($defaultPrompt) }
+        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($defaultPrompt) }
         .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
             Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showLyricTypography)}
-        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSlideshow)}
-        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showListEditor)}
+        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showLyricTypography)}
+        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSlideshow)}
+        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showListEditor)}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
             Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
@@ -21294,9 +21291,9 @@ struct PlayerView: View {
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
-            .ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showEditMedia)
+            .ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMedia)
             .sheet(isPresented:$showAdvancedPhotoMetadata){
-                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme,cover:state.cover)}
+                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme)}
             }
         })
     }
@@ -22530,12 +22527,12 @@ struct PlayerView: View {
     private var secondaryPresentationAnchor:AnyView {
         AnyView(Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
-        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showFolders)}
+        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme).ompDismissibleSheet($showFolders)}
         .sheet(isPresented:$showSubtitles) {
-            subtitleSheet.ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showSubtitles)
+            subtitleSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSubtitles)
         }
-        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showStreamSources)}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme,cover:state.cover).ompDismissibleSheet($showURL) })
+        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme).ompDismissibleSheet($showStreamSources)}
+        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme).ompDismissibleSheet($showURL) })
     }
     var body: some View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
