@@ -396,6 +396,8 @@ extension PlayerView{
                 Picker(strings.text("Theme"),selection:$theme){ForEach(["Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"],id:\.self){Text(strings.text($0)).tag($0)}}.labelsHidden().pickerStyle(.menu)
             }
             Divider()
+            settingsToggle("Album artwork background","Use the blurred album cover as the background while playing music.",value:$albumArtworkBackground,strings:strings)
+            Divider()
             settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled,strings:strings)
         }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
         transportSizeSettings
@@ -595,6 +597,7 @@ extension PlayerView{
             AnyHashable(trackpadGestures),AnyHashable(horizontalMediaSwipe),AnyHashable(shortcutData),
             AnyHashable(windowTransportButtonScale),AnyHashable(fullscreenTransportButtonScale),
             AnyHashable(windowTransportHeightScale),AnyHashable(fullscreenTransportHeightScale)]
+        key += [AnyHashable(albumArtworkBackground),AnyHashable(musicBackdropActive),AnyHashable(photoFullscreen),AnyHashable(videoFullscreen)]
         key += [AnyHashable(slideshowAutoStart),AnyHashable(slideshowStartupSource),AnyHashable(slideshowFullscreen),
             AnyHashable(slideshowRepeat),AnyHashable(slideshowRandom),AnyHashable(slideshowPairPortraits),
             AnyHashable(slideshowSeconds),AnyHashable(preferredSlideshowEffect),AnyHashable(slideshowEffectDuration),

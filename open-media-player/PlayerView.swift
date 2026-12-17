@@ -208,6 +208,7 @@ struct PlayerView: View {
     @OMPState var keyboardItemID: String?
     @OMPState var restoringSession=false
     @AppStorage("media.theme") var theme = "Graphite Purple"
+    @AppStorage("media.albumArtworkBackground") var albumArtworkBackground=true
     @OMPState var query = ""
     @OMPState var showURL = false
     @OMPState var showStreamSources=false

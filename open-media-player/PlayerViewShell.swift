@@ -53,7 +53,16 @@ extension PlayerView{
                 }
             }
         }.frame(width:760,height:500)
-            .background(dark)
+            .background{
+                // Share the player's cached cover texture, tint and palette.
+                // A mounted settings window follows the same backdrop mode.
+                if photoFullscreen || videoFullscreen{
+                    Color.black.ignoresSafeArea()
+                }else{
+                    OMPSharedNativeBackdrop(model:state.coverState,theme:theme,music:musicBackdropActive)
+                        .equatable().ignoresSafeArea()
+                }
+            }
             .foregroundStyle(Color.primary)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)

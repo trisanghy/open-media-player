@@ -127,7 +127,7 @@ extension PlayerView{
     }
     var wideSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isWide(spectrumStyle)}
     var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
-    var musicBackdropActive:Bool{localVisualsVisible && state.current?.kind == .music}
+    var musicBackdropActive:Bool{albumArtworkBackground && localVisualsVisible && state.current?.kind == .music}
     var expandedPlayer:Bool{
         get{libraryRoute.expandedPlayer}
         nonmutating set{var next=libraryRoute;next.expandedPlayer=newValue;setLibraryRoute(next)}
