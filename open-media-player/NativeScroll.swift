@@ -412,18 +412,22 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
         private var connectQueued=false
         private var restorationArmed=false
         private var clampGeneration:Int?
+        private weak var restoreDocument:NSView?
+        private static let retryOnDocumentFrame=ProcessInfo.processInfo.environment["OMP_SCROLL_RESTORE_FRAME_RETRY"] != "0"
         private var saveWork:DispatchWorkItem?
         private var lastScrollChange:TimeInterval=0
         private var dirty=false
         func update(key:String,ready:Bool){
             if self.key != key{
                 flushOffset()
+                stopWatchingRestoreDocument()
                 generation+=1;restorationArmed=false;clampGeneration=nil
                 self.key=key
                 pending=(Self.offsets[key] as? NSNumber)?.doubleValue
                 restored=false;lastOffset=nil
             }
             self.ready=ready
+            if !ready{stopWatchingRestoreDocument()}
             if key.isEmpty{detach();return}
             if !restored || scroll==nil{connectSoon()}
         }
@@ -451,7 +455,32 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
                 self.connectQueued=false;self.connect()
             }
         }
+        private func stopWatchingRestoreDocument(){
+            if let doc=restoreDocument{
+                NotificationCenter.default.removeObserver(self,name:NSView.frameDidChangeNotification,object:doc)
+            }
+            restoreDocument=nil
+        }
+        private func watchRestoreDocument(_ doc:NSView?){
+            guard Self.retryOnDocumentFrame,!restored,ready,let y=pending,y.isFinite,let doc else{
+                stopWatchingRestoreDocument();return
+            }
+            guard restoreDocument !== doc else{return}
+            stopWatchingRestoreDocument()
+            restoreDocument=doc
+            doc.postsFrameChangedNotifications=true
+            NotificationCenter.default.addObserver(self,selector:#selector(restoreDocumentFrameChanged(_:)),name:NSView.frameDidChangeNotification,object:doc)
+        }
+        @objc private func restoreDocumentFrameChanged(_ note:Notification){
+            guard restorationArmed,!restored,ready,let doc=restoreDocument,scroll?.documentView === doc else{return}
+            // The document can grow without a viewport bounds notification.
+            // Retry on the next main-queue turn, not inside AppKit layout.
+            let started=OMPLibraryRegionPhases.clock()
+            connectSoon()
+            OMPLibraryRegionPhases.recordSince("scrollMemory:documentFrameChange",started)
+        }
         private func detach(){
+            stopWatchingRestoreDocument()
             flushOffset()
             generation+=1
             observers.forEach{NotificationCenter.default.removeObserver($0)}
@@ -470,6 +499,7 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
                 observers.append(NotificationCenter.default.addObserver(forName:NSScrollView.willStartLiveScrollNotification,object:view,queue:.main){[weak self] _ in
                     guard let self,self.restorationArmed,self.ready else{return}
                     self.pending=nil;self.restored=true
+                    self.stopWatchingRestoreDocument()
                 })
             }
             restorationArmed=true
@@ -482,6 +512,10 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
                 }
             }
             restore(allowClamp:false)
+            // Keep the existing 350 ms clamp deadline for genuinely out-of-range
+            // offsets. When a new document becomes large enough sooner, restore
+            // the exact saved offset without waiting for that fallback.
+            watchRestoreDocument(view.documentView)
         }
         private func restore(allowClamp:Bool){
             guard restorationArmed,!restored,ready,let view=scroll,let doc=view.documentView else{return}
@@ -500,6 +534,7 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
             let constrained=clip.constrainBoundsRect(requested)
             guard allowClamp || abs(constrained.origin.y-requested.origin.y)<1 else{return}
             pending=nil;restored=true;lastOffset=Double(constrained.origin.y)
+            stopWatchingRestoreDocument()
             if clip.bounds.origin != constrained.origin{
                 let applyStarted=OMPLibraryRegionPhases.clock()
                 clip.scroll(to:constrained.origin);view.reflectScrolledClipView(clip)
