@@ -679,16 +679,7 @@ extension PlayerView{
             await measure("search",action:{query=search},check:{query==search && !visible.isEmpty})
             await measure("search_clear",action:{query=""},check:{query.isEmpty})
         }else{skip("search","no_media")}
-        await measure("settings_open",seconds:0.8,action:{showMetadata=true},check:{
-            guard showMetadata,let panel=window.ompModalChild else{return false}
-            // Regression: the modern settings panel must stay above its
-            // owner without disabling the owner's gesture/keyboard policy.
-            if panel.ompIsIndependentUtility{
-                return window.ompBlockingModalChild==nil && !viewportModalOpen &&
-                    panel.parent === window && panel.level.rawValue>=window.level.rawValue
-            }
-            return window.ompBlockingModalChild != nil
-        })
+        await measure("settings_open",seconds:0.8,action:{showMetadata=true},check:{showMetadata && window.ompModalChild != nil})
         for page in ["appearance","playback","shortcuts","slideshow","metadata","subtitles","general"]{
             await measure("settings_"+page,action:{settingsPage=page},check:{settingsPage==page && showMetadata})
         }

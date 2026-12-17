@@ -236,7 +236,7 @@ struct OMPPhotoContextMenuProbe:NSViewRepresentable{
             guard !tracking,
                   event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
                   let anchor,let window=anchor.window,event.window === window,
-                  NSApp.isActive,window.ompBlockingModalChild==nil,NSApp.modalWindow==nil,
+                  NSApp.isActive,window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !anchor.isHiddenOrHasHiddenAncestor,
                   anchor.bounds.contains(anchor.convert(event.locationInWindow,from:nil)),
                   let menu=provider?() else{return event}
@@ -283,7 +283,7 @@ struct NativeVideo: NSViewRepresentable {
         coordinator.monitor=NSEvent.addLocalMonitorForEvents(matching:[.rightMouseDown,.leftMouseDown]){[weak coordinator] event in
             guard event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)),
                   let coordinator,let container=coordinator.container,let window=container.window,
-                  event.window === window,window.ompBlockingModalChild==nil,NSApp.modalWindow==nil,
+                  event.window === window,window.ompModalChild==nil,NSApp.modalWindow==nil,
                   !container.isHiddenOrHasHiddenAncestor,container.host.superview === container else{return event}
             let point=container.convert(event.locationInWindow,from:nil)
             guard container.bounds.contains(point),let menu=coordinator.provider?() else{return event}

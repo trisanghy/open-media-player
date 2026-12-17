@@ -136,7 +136,7 @@ struct PlayerKeyboardBridge: NSViewRepresentable {
         }
         c.monitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.keyUp]) { [weak c] event in
             guard let c, let window = c.view?.window, NSApp.isActive,
-                  window.ompBlockingModalChild == nil, NSApp.modalWindow == nil else { return event }
+                  window.ompModalChild == nil, NSApp.modalWindow == nil else { return event }
             // Borderless presentation may deliver Escape with no event window
             // or temporarily leave the main player without key-window status.
             if event.type == .keyDown,window.firstResponder is NSTextView || window.firstResponder is NSTextField{return event}

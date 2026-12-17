@@ -107,7 +107,7 @@ extension PlayerView{
         guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,state.current != nil,!swipeSession.settling else{return false}
         // The music probe checks the actual gesture point against the lyric
         // and transport regions. A mouse hovering elsewhere must not veto touch.
-        if state.current?.kind == .music{return !showingTrackList}
+        if state.current?.kind == .music{return !showingTrackList && !showEditMetadata && !showLyricTypography}
         return mediaViewport.zoom<=1 && !fullscreenHover && !photoControlsHover && ProcessInfo.processInfo.systemUptime>=rotationSession.ignoreScrollUntil
     }
     func swipePlayerFullscreen(_ enter:Bool,_ size:CGSize){
@@ -147,7 +147,7 @@ extension PlayerView{
     func toggleFullscreen(){
         guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.ompModalParent ?? candidate,window.ompBlockingModalChild==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
         fullscreenToggleTime=Date()
         if musicFullscreen{leaveMusicFullscreen();return}
         if videoFullscreen{let inherited=window.styleMask.contains(.fullScreen) && !ownsVideoFullscreen;leaveVideoFullscreen();if inherited{window.toggleFullScreen(nil)};return}
@@ -173,7 +173,7 @@ extension PlayerView{
     }
     func hideMusicCursorIfNeeded(){
         guard musicFullscreen,!musicControlsVisible,NSApp.isActive,
-              let window=musicFullscreenWindow,window.isKeyWindow,window.ompBlockingModalChild==nil,
+              let window=musicFullscreenWindow,window.isKeyWindow,window.ompModalChild==nil,
               window.frame.contains(NSEvent.mouseLocation),NSApp.modalWindow==nil else{return}
         NSCursor.setHiddenUntilMouseMoves(true)
     }
@@ -181,7 +181,7 @@ extension PlayerView{
         guard state.current?.kind == .music else{return}
         if musicFullscreen{leaveMusicFullscreen();return}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.ompModalParent ?? candidate,window.ompBlockingModalChild==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
         snapshot?.prepareBorderlessStyle(isolateContent:true)
         if showSleepTimer{showSleepTimer=false}
