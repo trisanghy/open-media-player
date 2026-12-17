@@ -169,7 +169,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 }
                 return
             }
-            if owner.ompModalChild != nil || NSApp.modalWindow != nil{
+            if owner.ompBlockingModalChild != nil || NSApp.modalWindow != nil{
                 if retryObserver==nil{
                     retryObserver=NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification,object:owner)
                         .merge(with:NotificationCenter.default.publisher(for:NSWindow.didEndSheetNotification,object:owner))
@@ -280,6 +280,19 @@ extension NSWindow{
             return panel.independentOwner === self && panel.isVisible
         }
     }
+    // Logical utility ownership is used for stacking, dismissal and diagnostics.
+    // It is NOT an input lock. Only AppKit sheets and the explicitly legacy
+    // modal child-panel engine may block interaction with the player.
+    var ompIsIndependentUtility:Bool{
+        (self as? OMPSettingsPanelWindow)?.independentOwner != nil ||
+        (self as? OMPMovableDialogWindow)?.independentOwner != nil
+    }
+    var ompBlockingModalChild:NSWindow?{
+        if let sheet=attachedSheet{return sheet}
+        return childWindows?.first{child in
+            child.isVisible && child is OMPSettingsPanelWindow && !child.ompIsIndependentUtility
+        }
+    }
     var ompModalChild:NSWindow?{
         attachedSheet ?? ompSettingsPanel ?? NSApp.windows.first{window in
             guard let panel=window as? OMPMovableDialogWindow else{return false}
@@ -314,10 +327,9 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
         func handle(_ event:NSEvent)->NSEvent?{
             guard isPresented(),!dismissalBlocked,NSApp.isActive,
                   let sheet=anchor?.window,let parent=sheet.ompModalParent,
-                  sheet.isVisible,sheet.ompModalChild==nil,
+                  sheet.isVisible,sheet.ompBlockingModalChild==nil,
                   NSApp.modalWindow==nil || NSApp.modalWindow === sheet else{return event}
-            let independent=(sheet as? OMPSettingsPanelWindow)?.independentOwner != nil ||
-                (sheet as? OMPMovableDialogWindow)?.independentOwner != nil
+            let independent=sheet.ompIsIndependentUtility
             // An independent panel may only dismiss itself via Escape while
             // it owns the keyboard. Never consume clicks on the main player.
             if independent{

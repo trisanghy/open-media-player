@@ -342,7 +342,7 @@ extension PlayerView{
         }
     }
     func makeViewedPhotoMenu()->NSMenu?{
-        guard let item=state.current,item.kind == .photos,!browsing,!viewportModalOpen,!showEditMedia,!showIPTVFolders,!photoControlsHover else{return nil}
+        guard let item=state.current,item.kind == .photos,!browsing,!viewportModalOpen,!showIPTVFolders,!photoControlsHover else{return nil}
         let menu=NSMenu();menu.autoenablesItems=false
         // Capture the clicked media, not the live player selection. Defer
         // mutations/presentation until AppKit has finished menu tracking.
@@ -470,8 +470,8 @@ extension PlayerView{
             light:themeScheme == .light,reduceMotion:reduceMotion).equatable()
     }
     func toggleMusicCoverPlayback(){
-        guard state.current?.kind == .music,!viewportModalOpen,!showEditMetadata,
-              !showEditMedia,!showLyricTypography,!swipeSession.active,!swipeSession.settling else{return}
+        guard state.current?.kind == .music,!viewportModalOpen,
+              !swipeSession.active,!swipeSession.settling else{return}
         state.toggle()
         if musicFullscreen{wakeMusicControls()}
     }
@@ -484,7 +484,7 @@ extension PlayerView{
         }else{artwork(size)}
     }
     func reopenNowPlayingFromTransport(){
-        guard (browsing || musicFullscreen),state.current != nil,!viewportModalOpen,!showEditMetadata,!showEditMedia else{return}
+        guard (browsing || musicFullscreen),state.current != nil,!viewportModalOpen else{return}
         // The fullscreen transport has the same empty-background shortcut.
         // Close any track list first; return to the normal Now Playing view
         // without selecting another track or changing the playback clock.

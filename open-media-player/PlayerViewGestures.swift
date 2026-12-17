@@ -41,7 +41,7 @@ extension PlayerView{
         if videoFullscreen{leaveVideoFullscreen();return}
         if pipActive{pipController.close()}
         let candidate=playerHostWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
-        guard let window=candidate?.ompModalParent ?? candidate,window.ompModalChild==nil else{return}
+        guard let window=candidate?.ompModalParent ?? candidate,window.ompBlockingModalChild==nil else{return}
         let snapshot=window.styleMask.contains(.fullScreen) ? nil:OMPPhotoWindowSnapshot(window)
         snapshot?.prepareBorderlessStyle()
         if showVideoSizing{showVideoSizing=false}
@@ -374,7 +374,7 @@ extension PlayerView{
         return true
     }
     func handleMusicSwipe(_ event:NSEvent,width:CGFloat)->Bool{
-        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showEditMetadata,!showSpectrumPicker,!showLyricTypography,(!musicControlsHover || !NSApp.isActive || event.window?.isKeyWindow != true),state.current?.kind == .music else{return false}
+        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showSpectrumPicker,(!musicControlsHover || !NSApp.isActive || event.window?.isKeyWindow != true),state.current?.kind == .music else{return false}
         return handleHorizontalMediaSwipe(event,width:width)
     }
     func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,musicActionScale:CGFloat=1,@ViewBuilder content:()->Content)->some View{
@@ -414,7 +414,12 @@ extension PlayerView{
         }
     }
     var viewportModalOpen:Bool{
-        showSpectrumPicker || showSleepTimer || showCastPicker || showVideoSizing || showTransportCC || showTransportOptions || showSlideshow || showPhotoMusicPicker || showSavedFilePicker || showMetadata || showSubtitles || showFolders || showURL || showStreamSources || showListEditor
+        // A separate settings/editor window may remain open while the mouse
+        // or keyboard is over the main player. Menus anchored to the player
+        // itself and true modal sheets retain their exclusive interaction.
+        showSpectrumPicker || showSleepTimer || showCastPicker || showVideoSizing ||
+        showTransportCC || showTransportOptions ||
+        playerHostWindow?.ompBlockingModalChild != nil || NSApp.modalWindow != nil
     }
     func resetMediaViewport(){rotationSession.reset();zoomAnchorSession.reset();mediaViewport=OMPViewportTransform()}
     // The pointer must refer to a real point of the transformed media, not
@@ -446,8 +451,8 @@ extension PlayerView{
     }
     func mouseMediaID(photo:Bool)->String?{
         guard !browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,
-              !showEditMedia,!showEditMetadata,!showLyricTypography,!showIPTVFolders,!showRecommendationsPanel,
-              !defaultPrompt,!showDefaultResult,let item=state.current else{return nil}
+              !showIPTVFolders,!showRecommendationsPanel,
+              !showDefaultResult,let item=state.current else{return nil}
         if photo{return item.kind == .photos && state.photo != nil ? item.id:nil}
         return isVideo && !state.videoStartupFailed ? item.id:nil
     }
