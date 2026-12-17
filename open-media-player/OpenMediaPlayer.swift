@@ -2073,10 +2073,12 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
         var moveObserver:AnyCancellable?
         var closeObserver:AnyCancellable?
         var retryObserver:AnyCancellable?
-        func schedule(){
+        // Coalesce playback-driven host refreshes until native window movement settles.
+        private var lastMoveAt:TimeInterval = -.infinity
+        func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
             queued=true
-            DispatchQueue.main.async{[weak self] in
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
                 guard let self else{return}
                 self.queued=false;self.reconcile()
             }
@@ -2086,6 +2088,8 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             guard binding.wrappedValue else{dismiss(notify:true);return}
             guard let owner=anchor?.window,let content else{return}
             if let panel,let host{
+                let remaining=0.12-(ProcessInfo.processInfo.systemUptime-lastMoveAt)
+                if remaining>0{schedule(after:remaining);return}
                 if panel.title != title{panel.title=title}
                 host.rootView=content()
                 return
@@ -2123,9 +2127,10 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             let fallback=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
             self.owner=owner;self.panel=panel;self.host=host
-            let key=id
-            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak panel] _ in
-                if let panel{OMPPopupWindowPosition.save(panel,id:key)}
+            lastMoveAt = -.infinity
+            moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak self] _ in
+                guard let self else{return}
+                self.lastMoveAt=ProcessInfo.processInfo.systemUptime
             }
             closeObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner).sink{[weak self] _ in
                 guard let self else{return}
@@ -12750,7 +12755,24 @@ private struct OMPMusicPalette {
 // experiment coincided with higher RSS and no new passing interactions.
 // Avoid allocating a separate full-size offscreen render surface; preserve
 // the original gradient, colors and transition in the shared leaf.
-// Shared popup surface: material behind a contrast-preserving theme tint.
+// Native window backdrop uses the system compositor; no artwork or gradient
+// is rendered into independently movable panels.
+private struct OMPNativePopupBackdrop:NSViewRepresentable{
+    let light:Bool
+    func makeNSView(context:Context)->NSVisualEffectView{
+        let view=NSVisualEffectView()
+        view.blendingMode = .behindWindow
+        view.material = .windowBackground
+        view.state = .active
+        updateNSView(view,context:context)
+        return view
+    }
+    func updateNSView(_ view:NSVisualEffectView,context:Context){
+        let name:NSAppearance.Name=light ? .aqua:.darkAqua
+        if view.appearance?.name != name{view.appearance=NSAppearance(named:name)}
+    }
+}
+// Shared popup surface: native blur for windows, existing styling for inline popovers.
 private struct OMPGlassPopupSurface:View{
     let theme:String
     let cover:NSImage?
@@ -12762,13 +12784,14 @@ private struct OMPGlassPopupSurface:View{
         ZStack{
             if reduceTransparency{
                 palette.dark
+            }else if windowGlass{
+                OMPNativePopupBackdrop(light:light)
             }else{
-                if windowGlass{Rectangle().fill(.thickMaterial)}
-                else{Rectangle().fill(.regularMaterial)}
-                palette.dark.opacity(windowGlass ? (light ? 0.74:0.62):(light ? 0.84:0.78))
+                Rectangle().fill(.regularMaterial)
+                palette.dark.opacity(light ? 0.84:0.78)
                 if let cover,theme != "Pure Black"{
                     OMPCoverBackdrop(cover:cover,songID:nil,reduceMotion:true,light:light)
-                        .opacity(windowGlass ? (light ? 0.11:0.23):(light ? 0.14:0.27))
+                        .opacity(light ? 0.14:0.27)
                 }
                 LinearGradient(colors:[palette.accent.opacity(light ? 0.05:0.12),Color.clear],startPoint:.topLeading,endPoint:.bottomTrailing)
             }
@@ -14246,10 +14269,12 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         var ownerCloseObserver:AnyCancellable?
         var panelMoveObserver:AnyCancellable?
         var panelAnimationGeneration=0
-        func schedule(){
+        // Coalesce playback-driven host refreshes until native window movement settles.
+        private var lastMoveAt:TimeInterval = -.infinity
+        func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
             queued=true
-            DispatchQueue.main.async{[weak self] in
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
                 guard let self else{return}
                 self.queued=false;self.reconcile()
             }
@@ -14280,6 +14305,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             guard let owner=anchor?.window,let content else{return}
             if let window,let parent,(parent.attachedSheet === window || (usePanel && window.parent === parent && window.isVisible)){
+                let remaining=0.12-(ProcessInfo.processInfo.systemUptime-lastMoveAt)
+                if remaining>0{schedule(after:remaining);return}
                 let phase=OMPSettingsNativePhases.clock()
                 controller?.rootView=content(binding(model))
                 OMPSettingsNativePhases.mark("refreshAttachedRoot",phase)
@@ -14393,8 +14420,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             let frame=owner.frame
             let target=NSPoint(x:frame.midX-panel.frame.width/2,y:frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored("settings",size:panel.frame.size,fallback:target,screen:owner.screen))
-            panelMoveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak panel] _ in
-                if let panel{OMPPopupWindowPosition.save(panel,id:"settings")}
+            lastMoveAt = -.infinity
+            panelMoveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak self] _ in
+                guard let self else{return}
+                self.lastMoveAt=ProcessInfo.processInfo.systemUptime
             }
             panel.alphaValue=0
             OMPSettingsNativePhases.mark("panelPosition",stage)
@@ -14463,6 +14492,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         }
         private func closePanel(_ panel:NSWindow,owner:NSWindow,animated:Bool){
             guard !ending else{return}
+            OMPPopupWindowPosition.save(panel,id:"settings")
             ending=true
             panelAnimationGeneration += 1
             let generation=panelAnimationGeneration,phase=OMPSettingsNativePhases.clock()
@@ -14493,7 +14523,10 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             active=false;sheetObserver=nil
             panelAnimationGeneration += 1
             removePanelGuards()
-            if let parent,let window,usePanel,window.parent === parent{parent.removeChildWindow(window)}
+            if let parent,let window,usePanel,window.parent === parent{
+                OMPPopupWindowPosition.save(window,id:"settings")
+                parent.removeChildWindow(window)
+            }
             if let parent,let window,parent.attachedSheet === window{ending=true;parent.endSheet(window)}
             window?.orderOut(nil)
             controller?.rootView=AnyView(EmptyView())
@@ -18555,7 +18588,7 @@ struct PlayerView: View {
     }
     private var songEditorWindowContent:some View{
         songEditorDialog
-            .ompPopupSurface(theme:theme,cover:state.cover,windowGlass:true)
+            .ompPopupSurface(theme:theme,windowGlass:true)
             .clipShape(RoundedRectangle(cornerRadius:16))
             .environment(\.colorScheme,themeScheme)
             .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
@@ -20618,7 +20651,7 @@ struct PlayerView: View {
                 }
             }
         }.frame(width:760,height:500)
-            .ompPopupSurface(theme:theme,cover:state.cover,windowGlass:true)
+            .ompPopupSurface(theme:theme,windowGlass:true)
             .clipShape(RoundedRectangle(cornerRadius:16))
             .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.primary.opacity(0.12),lineWidth:1).allowsHitTesting(false)}
             .foregroundStyle(Color.primary)
