@@ -842,6 +842,10 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
         var key:[AnyHashable]=[]
         var mountedKey:[AnyHashable]?
         var panel:OMPSettingsPanelWindow?
+        // Retain only the empty, closed native shell. A new hosting view
+        // and settings model are still created on every presentation.
+        private var parkedPanel:OMPSettingsPanelWindow?
+        private static let reusePanelShell=ProcessInfo.processInfo.environment["OMP_SETTINGS_REUSE_PANEL"] != "0"
         var root:OMPIndependentSettingsContent?
         var ownerClose:AnyCancellable?
         var queued=false,active=true
@@ -884,27 +888,34 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             let phase=OMPSettingsNativePhases.clock()
             var step=phase
             let size=NSSize(width:760,height:500)
-            let panel=OMPSettingsPanelWindow(contentRect:NSRect(origin:.zero,size:size),
-                styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
+            let panel:OMPSettingsPanelWindow
+            if let parked=parkedPanel{
+                parkedPanel=nil
+                panel=parked
+                OMPSettingsNativePhases.mark("reuseIndependentPanelShell",step)
+            }else{
+                panel=OMPSettingsPanelWindow(contentRect:NSRect(origin:.zero,size:size),
+                    styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
+                panel.titleVisibility = .hidden
+                panel.titlebarAppearsTransparent=true
+                panel.titlebarSeparatorStyle = .none
+                panel.isReleasedWhenClosed=false
+                panel.hidesOnDeactivate=false
+                panel.isFloatingPanel=false
+                panel.becomesKeyOnlyIfNeeded=false
+                panel.isMovableByWindowBackground=true
+                panel.isRestorable=false
+                panel.animationBehavior = .none
+                panel.collectionBehavior.insert(.fullScreenAuxiliary)
+                panel.standardWindowButton(.closeButton)?.isHidden=true
+                panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
+                panel.standardWindowButton(.zoomButton)?.isHidden=true
+                // Opaque independent native window; the SwiftUI content draws the cached artwork.
+                panel.isOpaque=true
+            }
             panel.independentOwner=owner
             panel.delegate=self
             panel.title=I18n.text("Settings")
-            panel.titleVisibility = .hidden
-            panel.titlebarAppearsTransparent=true
-            panel.titlebarSeparatorStyle = .none
-            panel.isReleasedWhenClosed=false
-            panel.hidesOnDeactivate=false
-            panel.isFloatingPanel=false
-            panel.becomesKeyOnlyIfNeeded=false
-            panel.isMovableByWindowBackground=true
-            panel.isRestorable=false
-            panel.animationBehavior = .none
-            panel.collectionBehavior.insert(.fullScreenAuxiliary)
-            panel.standardWindowButton(.closeButton)?.isHidden=true
-            panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
-            panel.standardWindowButton(.zoomButton)?.isHidden=true
-            // Opaque independent native window; the SwiftUI content draws the cached artwork.
-            panel.isOpaque=true
             applyTheme(panel)
             OMPSettingsNativePhases.mark("independentPanelChrome",step)
             step=OMPSettingsNativePhases.clock()
@@ -950,10 +961,13 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             panel.orderOut(nil)
             panel.contentView=nil
             panel.close()
+            // Preserve the existing close notification, root teardown and
+            // focus behavior; only the empty NSPanel is eligible for reuse.
+            if active && Self.reusePanelShell{parkedPanel=panel}
             if let owner{NotificationCenter.default.post(name:Notification.Name("OMPUtilityPanelDidClose"),object:owner)}
         }
         func stop(){
-            active=false;close()
+            active=false;close();parkedPanel=nil
             anchor?.moved=nil;anchor=nil
             presentation=nil;content=nil;onOpen=nil
         }
