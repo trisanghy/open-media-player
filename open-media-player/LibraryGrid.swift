@@ -557,13 +557,18 @@ private let ompLegacyColdGridOverscan=ProcessInfo.processInfo.environment["OMP_G
     UserDefaults.standard.bool(forKey:"media.library.legacyColdGridOverscan")
 private let ompOneSpareColdGridOverscan=ProcessInfo.processInfo.environment["OMP_GRID_COLD_OVERSCAN"] == "one" ||
     UserDefaults.standard.bool(forKey:"media.library.oneSpareColdGridOverscan")
+// .63 tab_music repeated warm rebind/layout work on a stationary context change.
+// Keep visible rows only for a same-geometry, unfocused context reset; the
+// separate rollback leaves the existing cold-mount policy unchanged.
+private let ompLegacyWarmContextGridOverscan=ProcessInfo.processInfo.environment["OMP_GRID_CONTEXT_OVERSCAN"] == "legacy" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyWarmContextGridOverscan")
 private struct OMPGridColdOverscan{
     private var origin:CGFloat?
     private var visibleOnly=false
     mutating func reset(){origin=nil;visibleOnly=false}
-    mutating func rows(cold:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool,allowVisibleOnly:Bool)->Int{
+    mutating func rows(cold:Bool,warmContextReset:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool,allowVisibleOnly:Bool)->Int{
         if legacy || scrollBusy || !scrollOrigin.isFinite{reset();return 2}
-        if cold{origin=scrollOrigin;visibleOnly=allowVisibleOnly}
+        if cold || (warmContextReset && allowVisibleOnly){origin=scrollOrigin;visibleOnly=allowVisibleOnly}
         if origin==scrollOrigin{
             if !allowVisibleOnly{visibleOnly=false}
             return visibleOnly ? 0:1
@@ -681,6 +686,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var lastRange:Range<Int>?
         private var geometryInvalidatedRange=false
         private var coldOverscan=OMPGridColdOverscan()
+        private var warmContextResetPending=false
         private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
@@ -688,6 +694,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             defer{OMPLibraryRegionPhases.recordSince("grid:recycledConfigure",regionPhase)}
             let nextPitch=max(1,value.tileHeight+value.gap)
             if contextKey != value.contextKey{
+                warmContextResetPending = !active.isEmpty && !ompLegacyWarmContextGridOverscan
                 contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
                 geometryInvalidatedRange=false;coldOverscan.reset()
             }else if keyboardRow != value.keyboardRow{
@@ -696,6 +703,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let geometryChanged=pitch != nextPitch || rowWidth != value.rowWidth ||
                 rowHeight != value.tileHeight || tileWidth != value.tileWidth
             if geometryChanged{
+                warmContextResetPending=false
                 // Column changes may change rowCount too; existing hosts
                 // still need the complete dirty rebind, not a pure-scroll path.
                 geometryInvalidatedRange=geometryInvalidatedRange || lastRange != nil
@@ -746,7 +754,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         }
         private func clearPool(){clearParked();pool.removeAll()}
         private func detach(){
-            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;geometryInvalidatedRange=false;coldOverscan.reset();clearPool()
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;geometryInvalidatedRange=false;coldOverscan.reset();warmContextResetPending=false;clearPool()
         }
         func stop(){
             let regionPhase=OMPLibraryRegionPhases.clock()
@@ -770,7 +778,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let regionPhase=OMPLibraryRegionPhases.clock()
             defer{OMPLibraryRegionPhases.recordSince("grid:recycledRefresh",regionPhase)}
             if rowCount<=0{
-                geometryInvalidatedRange=false;coldOverscan.reset()
+                geometryInvalidatedRange=false;coldOverscan.reset();warmContextResetPending=false
                 clearParked()
                 if !active.isEmpty{
                     for host in active.values{
@@ -802,7 +810,9 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let allowVisibleOnly = !ompOneSpareColdGridOverscan && !hadPendingKeyboardRow &&
                 keyboardRow==nil && responder !== self && responder?.isDescendant(of:self) != true &&
                 (!active.isEmpty || (pool.isEmpty && parked.isEmpty))
-            let overscan=coldOverscan.rows(cold:active.isEmpty,scrollOrigin:native.bounds.minY,
+            let warmContextReset=warmContextResetPending && !active.isEmpty
+            warmContextResetPending=false
+            let overscan=coldOverscan.rows(cold:active.isEmpty,warmContextReset:warmContextReset,scrollOrigin:native.bounds.minY,
                 scrollBusy:OMPScrollActivity.busy,legacy:ompLegacyColdGridOverscan,allowVisibleOnly:allowVisibleOnly)
             let range=max(0,first-overscan)..<min(rowCount,end+overscan)
             guard dirty || range != lastRange else{return}
