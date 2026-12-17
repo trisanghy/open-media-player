@@ -311,6 +311,13 @@ extension PlayerView{
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
             row["firstMainGapMs"]=gaps.first ?? 0
+            // Derive the peak interval after sampling, so the diagnostic cannot
+            // perturb the measured wake loop or alter its PASS thresholds.
+            if let peakIndex=gaps.firstIndex(of:maxGap){
+                let peakStart=gaps.prefix(peakIndex).reduce(0.0,+)
+                row["mainGapPeak"]=["sampleIndex0":peakIndex,"startOffsetMs":peakStart,
+                                    "endOffsetMs":peakStart+maxGap] as [String:Any]
+            }
             if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
             if fullscreenAction,!deferredVideoPhases.isEmpty{row["fullscreenDeferredVideoPhasesMs"]=deferredVideoPhases}
             if fullscreenAction{
