@@ -79,7 +79,7 @@ extension PlayerView{
                                 Text(I18n.text("Your media, without the clutter.")).foregroundStyle(.secondary)
                                 HStack(spacing:10) {
                                     Button(I18n.text("Open media")){state.openFiles()}.buttonStyle(.borderedProminent).tint(accent)
-                                    Button(I18n.text("Open URL")){showURL=true}.buttonStyle(.bordered)
+                                    Button(I18n.text("Open URL")){showURL=true;playerHostWindow?.ompRaiseUtility("network-stream")}.buttonStyle(.bordered)
                                 }.controlSize(.large)
                             }
                         }
@@ -193,7 +193,7 @@ extension PlayerView{
                                     HStack{Text(String(format:"%+.1f s",state.lyricOffset)).monospacedDigit().foregroundStyle(.secondary);Spacer();Button(I18n.text("Reset")){state.adjustLyricTiming(0,reset:true)}}
                                     Divider()
                                 }
-                                if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
+                                if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true;playerHostWindow?.ompRaiseUtility("subtitles")}}
                                 Picker(I18n.text("Speed"),selection:$state.speed){ForEach([Float(0.5),0.75,1,1.25,1.5,2],id:\.self){Text(String(format:"%g×",$0)).tag($0)}}
                                 transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
                             }.padding(12).frame(width:260).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)

@@ -307,7 +307,7 @@ extension PlayerView{
     }
     func openSongEditor(_ item:MediaEntry){
         guard item.kind == .music else{return}
-        manualLyricTask?.cancel();lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false;lyricSearching=false;lyricSearchMessage="";editingSong=item;manualTitle=state.songDisplay(item);manualArtist=state.songArtist(item);coverTask?.cancel();coverBusy=false;coverResults=[];coverMessage="";coverQuery=manualTitle+" "+manualArtist;lyricQuery=coverQuery.trimmingCharacters(in:.whitespacesAndNewlines);editorCover=state.current?.id==item.id ? state.cover:nil;editorTab="lyrics";importedLyricText="";importedLyricMessage="";copiedLyricPrompt=false;showEditMetadata=true
+        manualLyricTask?.cancel();lyricResults=[];lyricSelectedID=nil;lyricUseTiming=false;lyricSearching=false;lyricSearchMessage="";editingSong=item;manualTitle=state.songDisplay(item);manualArtist=state.songArtist(item);coverTask?.cancel();coverBusy=false;coverResults=[];coverMessage="";coverQuery=manualTitle+" "+manualArtist;lyricQuery=coverQuery.trimmingCharacters(in:.whitespacesAndNewlines);editorCover=state.current?.id==item.id ? state.cover:nil;editorTab="lyrics";importedLyricText="";importedLyricMessage="";copiedLyricPrompt=false;showEditMetadata=true;playerHostWindow?.ompRaiseUtility("song-editor")
     }
     @ViewBuilder func songMenu(_ item:MediaEntry,play:(()->Void)?=nil)->some View{
         Button(I18n.text("Play")){if let play{play()}else{openMediaSelection(item)}}
@@ -320,7 +320,7 @@ extension PlayerView{
             Button(I18n.text("Edit song information")){openSongEditor(item)}
         }else{
             Button(I18n.text("Edit media information")){
-                editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true
+                editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true;playerHostWindow?.ompRaiseUtility("media-editor")
             }
         }
         if item.url.isFileURL{Button(I18n.text("Copy file")){state.copyMediaFile(item)};Button(I18n.text("Share file…")){state.shareMediaFile(item)}}
@@ -337,7 +337,7 @@ extension PlayerView{
             }
             if !state.savedPlaylists.isEmpty{Divider()}
             Button(I18n.text("New collection")){
-                newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true
+                newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true;playerHostWindow?.ompRaiseUtility("playlist-editor")
             }
         }
     }
@@ -363,10 +363,10 @@ extension PlayerView{
             submenu.addItem(row(list.name,enabled:!list.entries.contains(where:{$0.id==item.id})){state.appendSavedPlaylist(id,[item])})
         }
         if !lists.isEmpty{submenu.addItem(.separator())}
-        submenu.addItem(row(I18n.text("New collection")){newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true})
+        submenu.addItem(row(I18n.text("New collection")){newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true;playerHostWindow?.ompRaiseUtility("playlist-editor")})
         entry.submenu=submenu;entry.isEnabled=true;menu.addItem(entry)
         menu.addItem(.separator())
-        add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
+        add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true;playerHostWindow?.ompRaiseUtility("media-editor")}
         add("View capture location",enabled:item.url.isFileURL){state.openPhotoCaptureLocation(item)}
         if item.url.isFileURL{add("Share file…"){state.shareMediaFile(item)}}
         add("Open file location",enabled:item.url.isFileURL){state.revealSong(item)}
@@ -391,7 +391,7 @@ extension PlayerView{
                 submenu.addItem(OMPVideoMenuItem(list.name,enabled:!list.entries.contains(where:{$0.id==item.id})){state.appendSavedPlaylist(list.id,[item])})
             }
             if !state.savedPlaylists.isEmpty{submenu.addItem(.separator())}
-            submenu.addItem(OMPVideoMenuItem(I18n.text("New collection")){newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true})
+            submenu.addItem(OMPVideoMenuItem(I18n.text("New collection")){newCollectionItem=item;listEditor="new-item";listName="";showListEditor=true;playerHostWindow?.ompRaiseUtility("playlist-editor")})
             entry.submenu=submenu;menu.addItem(entry)
         }
         separator()
@@ -400,10 +400,10 @@ extension PlayerView{
             add("Copy file"){state.copyMediaFile(item)}
         }else{add("Copy stream URL"){NSPasteboard.general.clearContents();NSPasteboard.general.setString(item.url.absoluteString,forType:.string)}}
         if item.kind == .video{
-            add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true}
+            add("Edit media information"){editingMedia=item;mediaDisplayTitle=state.mediaDisplay(item);showEditMedia=true;playerHostWindow?.ompRaiseUtility("media-editor")}
             add("Open file location",enabled:item.url.isFileURL){state.revealSong(item)}
             separator()
-            add("Subtitles"){showSubtitles=true}
+            add("Subtitles"){showSubtitles=true;playerHostWindow?.ompRaiseUtility("subtitles")}
             add("Import subtitles"){pickSubtitleFile()}
         }
         let sizing=NSMenuItem(title:I18n.text("Video sizing"),action:nil,keyEquivalent:"")

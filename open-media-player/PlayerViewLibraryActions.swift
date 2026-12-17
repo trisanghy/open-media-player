@@ -300,7 +300,7 @@ extension PlayerView{
     }
     func beginListEditor(_ mode:String){
         listEditor=mode;listName=mode=="rename" ? selectedSaved?.name ?? selectedSource?.name ?? "":""
-        showListEditor=true
+        showListEditor=true;playerHostWindow?.ompRaiseUtility("playlist-editor")
     }
     func chooseSavedFiles(){
         guard let list=selectedSaved else{return}
@@ -312,7 +312,7 @@ extension PlayerView{
         savedFilePickerRows=candidates.map{item in
             OMPPhotoMusicChoice(entry:item,title:item.kind == .music ? state.songDisplay(item):state.mediaDisplay(item),artist:item.kind == .music ? state.songArtist(item):item.url.deletingLastPathComponent().lastPathComponent,favorite:state.favorites.contains(item.id))
         }.sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
-        showSavedFilePicker=true
+        showSavedFilePicker=true;playerHostWindow?.ompRaiseUtility("saved-files")
     }
     func closeSavedFilePicker(){showSavedFilePicker=false;savedFilePickerID=nil;savedFilePickerRows=[]}
     func addSavedLibraryFiles(_ entries:[MediaEntry]){
@@ -460,7 +460,7 @@ extension PlayerView{
             .map{OMPPhotoMusicChoice(entry:$0,title:state.songDisplay($0),artist:state.songArtist($0),favorite:state.favorites.contains($0.id))}
             .sorted{$0.title.localizedStandardCompare($1.title) == .orderedAscending}
         photoMusicPickerSelection=state.selectedPhotoMusicIDs
-        showPhotoMusicPicker=true
+        showPhotoMusicPicker=true;playerHostWindow?.ompRaiseUtility("photo-music")
     }
     func closePhotoMusicPicker(){showPhotoMusicPicker=false;wakePhotoControls()}
     @ViewBuilder var photoMusicMenu:some View{

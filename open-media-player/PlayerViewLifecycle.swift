@@ -313,12 +313,12 @@ extension PlayerView{
                 if pages.contains(page){settingsPage=page;showMetadata=true;sheet=true}
             }else{
                 switch screen{
-                case "source-sheet":showFolders=true;sheet=true
-                case "url-sheet":showURL=true;sheet=true
-                case "slideshow-sheet":showSlideshow=true;sheet=true
-                case "subtitle-sheet":showSubtitles=true;sheet=true
-                case "lyric-type":showLyricTypography=true;sheet=true
-                case "airplay-guide":guideAudio=true;guideOpenSettings=false;showAirPlayGuide=true;sheet=true
+                case "source-sheet":showFolders=true;playerHostWindow?.ompRaiseUtility("folders");sheet=true
+                case "url-sheet":showURL=true;playerHostWindow?.ompRaiseUtility("network-stream");sheet=true
+                case "slideshow-sheet":showSlideshow=true;playerHostWindow?.ompRaiseUtility("slideshow");sheet=true
+                case "subtitle-sheet":showSubtitles=true;playerHostWindow?.ompRaiseUtility("subtitles");sheet=true
+                case "lyric-type":showLyricTypography=true;playerHostWindow?.ompRaiseUtility("lyric-typography");sheet=true
+                case "airplay-guide":guideAudio=true;guideOpenSettings=false;showAirPlayGuide=true;playerHostWindow?.ompRaiseUtility("airplay");sheet=true
                 case "song-editor":openSongEditor()
                 case "list-home":gridView=false;changeSection("home")
                 case "music-player","photo-player","video-player":break
@@ -452,7 +452,7 @@ extension PlayerView{
                 HStack{
                     Button(strings.text("Cancel")){showEditMedia=false}
                     if let item=editingMedia,item.kind == .photos,item.url.isFileURL{
-                        Button(strings.text("Advanced…")){showAdvancedPhotoMetadata=true}
+                        Button(strings.text("Advanced…")){showAdvancedPhotoMetadata=true;playerHostWindow?.ompRaiseUtility("photo-metadata")}
                     }
                     Spacer()
                     Button(strings.text("Save")){

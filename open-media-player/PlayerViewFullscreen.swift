@@ -309,7 +309,7 @@ extension PlayerView{
     func slideshowAction(){
         if state.slideshowRunning{state.stopSlideshow()}else{
             slideshowHostWindow=playerHostWindow ?? NSApp.keyWindow?.ompModalParent ?? NSApp.mainWindow ?? NSApp.keyWindow
-            startSlideshowAfterDismiss=false;showSlideshow=true
+            startSlideshowAfterDismiss=false;showSlideshow=true;playerHostWindow?.ompRaiseUtility("slideshow")
         }
     }
     func startSlideshow(){startSlideshowAfterDismiss=true;showSlideshow=false}

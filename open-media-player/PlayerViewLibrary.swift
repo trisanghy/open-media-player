@@ -131,7 +131,7 @@ extension PlayerView{
                 OMPScrollView(.horizontal,showsIndicators:false){
                     HStack(spacing:6){
                         if section=="streams"{
-                            Button{showStreamSources=true}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}.controlSize(.large)
+                            Button{showStreamSources=true;playerHostWindow?.ompRaiseUtility("stream-sources")}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}.controlSize(.large)
                         }else{
                             filterButton("all","All media","square.stack")
                             filterButton("video","Videos","film")
@@ -144,7 +144,7 @@ extension PlayerView{
                                     Button(URL(fileURLWithPath:path).lastPathComponent){folderFilter=path;clearMediaSelection()}
                                 }
                             }label:{Label(I18n.text("Folders"),systemImage:"folder").padding(.horizontal,6)}
-                            Button{showFolders=true}label:{Label(I18n.text("Manage folders"),systemImage:"folder").padding(.horizontal,5)}.controlSize(.large)
+                            Button{showFolders=true;playerHostWindow?.ompRaiseUtility("folders")}label:{Label(I18n.text("Manage folders"),systemImage:"folder").padding(.horizontal,5)}.controlSize(.large)
                         }
                     }
                 }.frame(maxWidth:.infinity)
@@ -388,7 +388,7 @@ extension PlayerView{
                 Spacer()
                 if state.importingStream{ProgressView().controlSize(.small)}
                 if !isIPTVManager{Button{beginListEditor("new")}label:{Label(strings.text("New playlist"),systemImage:"plus")}}
-                Button{showStreamSources=true}label:{Label(strings.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
+                Button{showStreamSources=true;playerHostWindow?.ompRaiseUtility("stream-sources")}label:{Label(strings.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}
                 if isIPTVManager{
                     Menu{
                         Button(strings.text("Import M3U file")){state.chooseStreamFiles()}

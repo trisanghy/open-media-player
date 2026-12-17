@@ -276,10 +276,10 @@ extension PlayerView{
         transportIcon("captions.bubble","Subtitles"){wakeFullscreen();showTransportCC.toggle()}
             .popover(isPresented:Binding(get:{showTransportCC && videoFullscreen==fullscreen},set:{if !$0 && videoFullscreen==fullscreen{showTransportCC=false}}),arrowEdge:.bottom){
                 VStack(alignment:.leading,spacing:3){
-                    transportPopoverRow("Find subtitles"){showTransportCC=false;showSubtitles=true}
+                    transportPopoverRow("Find subtitles"){showTransportCC=false;showSubtitles=true;playerHostWindow?.ompRaiseUtility("subtitles")}
                     transportPopoverRow("Import subtitles"){showTransportCC=false;DispatchQueue.main.async{pickSubtitleFile()}}
                     transportPopoverRow(copiedSubtitlePrompt ? "Prompt copied":"Copy AI subtitle prompt"){copySubtitleAIPrompt()}
-                    transportPopoverRow("Subtitle appearance"){showTransportCC=false;showSubtitles=true}
+                    transportPopoverRow("Subtitle appearance"){showTransportCC=false;showSubtitles=true;playerHostWindow?.ompRaiseUtility("subtitles")}
                     Divider()
                     if state.current?.kind == .video{
                         Text(I18n.text("Subtitle timing"))
@@ -413,7 +413,7 @@ extension PlayerView{
         showCastPicker=false
         guideAudio=audio;guideOpenSettings=false
         if showGuide || !(audio ? airPlayAudioGuideSeen:airPlayDisplayGuideSeen){
-            DispatchQueue.main.async{showAirPlayGuide=true}
+            DispatchQueue.main.async{showAirPlayGuide=true;playerHostWindow?.ompRaiseUtility("airplay")}
         }else{
             DispatchQueue.main.async{openAirPlaySettings(audio:audio)}
         }
