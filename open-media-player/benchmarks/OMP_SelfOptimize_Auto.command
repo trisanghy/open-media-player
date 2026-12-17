@@ -8244,7 +8244,7 @@ retry_ui_focus(){
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
     # loginwindow is a system-session interruption, not a recoverable
     # player focus transition. Do not try to activate across that boundary.
-    if [ "$(json fullFocusFailure.frontmostBundleID)" = com.apple.loginwindow ]; then
+    if [ "$(json fullFocusFailure.frontmostBundleID)" = com.apple.loginwindow ] || [ "$(json windowReadiness.frontmostBundleID)" = com.apple.loginwindow ]; then
       log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=loginwindow_foreground"
       return 0
     fi

@@ -204,8 +204,18 @@ extension PlayerView{
                     pipExitWaitMs=(ProcessInfo.processInfo.systemUptime-waitStart)*1000
                     if pipActive || state.videoHostInPiP{result="pip_exit_not_verified"}
                 case "show":
-                    NSApp.unhide(nil);playerHostWindow?.deminiaturize(nil)
-                    NSApp.activate(ignoringOtherApps:true);playerHostWindow?.makeKeyAndOrderFront(nil)
+                    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.loginwindow"{result="loginwindow_foreground";break}
+                    guard let window=playerHostWindow,OMPMainWindowReopen.shared.window === window,
+                          OMPMainWindowReopen.shared.reopen() else{result="main_window_unavailable";break}
+                    func ready()->Bool{
+                        playerHostWindow === window && NSApp.isActive && !NSApp.isHidden && window.isVisible &&
+                        !window.isMiniaturized && window.occlusionState.contains(.visible)
+                    }
+                    let deadline=ProcessInfo.processInfo.systemUptime+2
+                    while !ready() && ProcessInfo.processInfo.systemUptime<deadline && !Task.isCancelled{
+                        try? await Task.sleep(nanoseconds:50_000_000)
+                    }
+                    if !ready(){result="window_not_ready"}
                 case "hide":NSApp.hide(nil)
                 case "minimize":playerHostWindow?.miniaturize(nil)
                 case "pause":
@@ -360,6 +370,14 @@ extension PlayerView{
                     payload["benchmarkPiPWindowGeometry"]=pipController.benchmarkWindowGeometry()
                     payload["benchmarkPiPAnimationMode"]=pipController.benchmarkAnimationMode
                     payload["benchmarkPiPAnimationSamples"]=pipController.benchmarkAnimationSamples
+                }
+                if command=="show" || command=="ui_benchmark" || command=="ui_full_benchmark"{
+                    payload["windowReadiness"]=[
+                        "hostAttached":w != nil,"appActive":NSApp.isActive,
+                        "orderedVisible":w?.isVisible ?? false,"windowKey":w?.isKeyWindow ?? false,
+                        "canBecomeKey":w?.canBecomeKey ?? false,
+                        "frontmostBundleID":NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                    ] as [String:Any]
                 }
                 payload.merge(uiReport){_,new in new}
                 // Only the private synthetic benchmark requests fixture identity.
