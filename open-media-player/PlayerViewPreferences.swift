@@ -378,13 +378,21 @@ extension PlayerView{
             else if state.current?.kind == .music{toggleMusicFullscreen()}
         }
     }
+    // Single-display shortcut shared by the visible control and benchmark.
+    func activateTVShortcut(){
+        if tvOutput.windowOpen{tvOutput.closeDisplay();return}
+        refreshExternalDisplays()
+        let screens=connectedTVScreens
+        if screens.count==1 && !mirroredExternalDisplay,let screen=screens.first{playOnConnectedTV(screen)}
+        else if screens.isEmpty && mirroredExternalDisplay{playOnMirroredDisplay()}
+    }
     @ViewBuilder var tvShortcutButton:some View{
         if hasTVShortcut{
             let screens=connectedTVScreens
             let label=I18n.text("Play on TV")
             if tvOutput.windowOpen{
                 transportIcon("tv.fill",I18n.text("Close TV display")){
-                    tvOutput.closeDisplay()
+                    activateTVShortcut()
                 }.foregroundStyle(accent)
             }else if screens.count>1 || (screens.count==1 && mirroredExternalDisplay){
                 Menu{
@@ -399,9 +407,7 @@ extension PlayerView{
                 .help(label).accessibilityLabel(label)
             }else{
                 transportIcon("tv",screens.first.map{(uiLanguage=="vi" ? "Phát trên ":"Play on ")+$0.localizedName} ?? (uiLanguage=="vi" ? "Toàn màn hình phản chiếu":"Fullscreen on mirrored display")){
-                    refreshExternalDisplays()
-                    if let screen=connectedTVScreens.first{playOnConnectedTV(screen)}
-                    else if mirroredExternalDisplay{playOnMirroredDisplay()}
+                    activateTVShortcut()
                 }.foregroundStyle(Color.primary)
             }
         }

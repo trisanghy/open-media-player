@@ -659,6 +659,7 @@ extension PlayerView{
         var tvRows:[[String:Any]]=[]
         var tvStatus="SKIP_NO_DISPLAY"
         var tvGeometry:[String:Any]=[:]
+        refreshExternalDisplays()
         let hostDisplay=window.screen.flatMap{OMPTVOutput.displayID($0)}
         let mirrors=OMPTVOutput.mirrorPeers()
         let external=NSScreen.screens.filter{screen in
@@ -725,7 +726,12 @@ extension PlayerView{
                 await tvMeasure(name+"_local_baseline",seconds:3,action:{},check:{
                     ready(first) && (kind == .photos || Double(state.player.time.intValue)>baselineClock+250)
                 })
-                await tvMeasure(name+"_fullscreen_enter",seconds:2,action:{tvOutput.openDisplay(state:state,screen:screen,routeAudio:false)},check:{
+                refreshExternalDisplays()
+                guard hasTVShortcut,connectedTVScreens.count==1,!mirroredExternalDisplay,
+                      connectedTVScreens.first.flatMap({OMPTVOutput.displayID($0)})==displayID else{
+                    tvSkip(name,"single_display_shortcut_unavailable");continue
+                }
+                await tvMeasure(name+"_fullscreen_enter",seconds:2,action:{activateTVShortcut()},check:{
                     fullTV() && state.current?.id==first.id && ((kind != .video && kind != .streams) || state.videoHostOnTV)
                 })
                 if fullTV(){
@@ -740,9 +746,11 @@ extension PlayerView{
                         })
                     }else if kind != .streams{tvSkip(name+"_switch","no_second_fixture")}
                 }else{tvSkip(name+"_steady","external_window_not_ready")}
-                await tvMeasure(name+"_fullscreen_exit",seconds:2,action:{tvOutput.closeDisplay()},check:{
-                    !tvOutput.windowOpen && !state.videoHostOnTV && state.tvPresentationWindow==nil && window.isVisible
-                })
+                if tvOutput.windowOpen{
+                    await tvMeasure(name+"_fullscreen_exit",seconds:2,action:{activateTVShortcut()},check:{
+                        !tvOutput.windowOpen && !state.videoHostOnTV && state.tvPresentationWindow==nil && window.isVisible
+                    })
+                }else{tvSkip(name+"_fullscreen_exit","external_window_not_open")}
                 if tvOutput.windowOpen{tvOutput.closeDisplay()}
             }
             if !focused(){tvStatus="INVALID";interrupted=true}
@@ -1007,6 +1015,7 @@ extension PlayerView{
                 "fullVideoPausedGeometrySetup":videoPausedGeometrySetup,
                 "fullIPTVSetup":iptvSetup,
                 "tvBenchmarkStatus":tvStatus,"tvBenchmarkGeometry":tvGeometry,"tvBenchmarkSteps":tvRows,
+                "tvBenchmarkInput":"shared_single_display_shortcut_action_not_physical_click",
                 "tvBenchmarkOrder":"before_local_full_ui_v1",
                 "tvBenchmarkMetric":"main_actor_wake_interval_and_process_cpu_peak_rss_not_display_fps",
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
