@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.34. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.35. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.34.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.35.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.34')
+    return w.replace('4.57','5.35')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5856,7 +5856,7 @@ def telegram_supervisor549(w):
     return w
 edit('telegram_bot.py',telegram_supervisor549)
 
-# 5.34: remove ASO's private local AI diagnostic and its packaged runtime client.
+# 5.35: remove ASO's private local AI diagnostic and its packaged runtime client.
 # Preserve ChatGPT report transport, OMP, Telegram, and the immutable legacy base.
 def remove_local_ai550(w):
     w=once(w,'am.addItem(withTitle:"AI Local · Chẩn đoán",action:#selector(localAI),keyEquivalent:"").target=self;','')
@@ -5878,7 +5878,7 @@ s=s.replace(ai_resource,'')
 if 'local_ai.py' in s:raise SystemExit('Bộ cài vẫn tham chiếu AI Local.')
 
 
-# 5.34: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
+# 5.35: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
 def follow_visible551(w):
     w=once(w,'def active_chat_tab(snap):',r'''def visible_home551(url):
     u=urlsplit(url)
@@ -5956,13 +5956,177 @@ def swift_scope552(w):
     return w
 edit('main.swift',swift_scope552)
 
+
+# 5.35: track the selected Chrome window before minimization changes its order.
+def stable_visible553(w):
+    a=w.index('def visible_chat_tab551():')
+    b=w.index('def active_chat_tab(snap):',a)
+    w=w[:a]+r'''VISIBLE_WINDOWS553="""use framework "AppKit"
+use scripting additions
+set sep to ASCII character 9
+set lf to ASCII character 10
+set frontFlag to "0"
+try
+ set frontBundle to (current application's NSWorkspace's sharedWorkspace()'s frontmostApplication()'s bundleIdentifier()) as text
+ if frontBundle is "com.google.Chrome" then set frontFlag to "1"
+end try
+set out to frontFlag & lf
+tell application "Google Chrome"
+ repeat with wi from 1 to count of windows
+  try
+   set w to window wi
+   set t to active tab of w
+   set mini to "0"
+   if minimized of w then set mini to "1"
+   set out to out & (id of w as text) & sep & (id of t as text) & sep & (URL of t as text) & sep & mini & lf
+  end try
+ end repeat
+end tell
+return out"""
+
+def parse_visible553(raw):
+    lines=raw.splitlines()
+    if not lines or lines[0] not in ('0','1'):return False,[]
+    rows=[]
+    for line in lines[1:]:
+        p=line.split('\t')
+        if len(p)==4 and p[3] in ('0','1') and p[0].lstrip('-').isdigit() and p[1].isdigit():
+            rows.append((tuple(p[:3]),p[3]=='1'))
+    return lines[0]=='1',rows
+
+def choose_visible553(front,rows,previous):
+    # Chrome can reorder windows when minimized. Do not mistake a newly
+    # exposed background window for a user selecting another conversation.
+    valid=lambda t:visible_home551(t[2]) or visible_route551(t[2])
+    visible=[t for t,mini in rows if not mini]
+    cached=next(((t,mini) for t,mini in rows if list(t[:2])==previous.get('ids') and valid(t)),None)
+    background=previous.get('background',[])
+    if visible:
+        t=visible[0]
+        if not front and cached and cached[1] and list(t) in background:
+            return cached[0],previous
+        if not valid(t):return None,previous
+        return t,dict(ids=list(t[:2]),background=[list(x) for x in visible[1:]])
+    if cached:return cached[0],previous
+    # On first launch there is no prior user selection. Use the frontmost
+    # Chrome window only if its active tab is a ChatGPT conversation.
+    if rows and valid(rows[0][0]):
+        t=rows[0][0]
+        return t,dict(ids=list(t[:2]),background=[])
+    return None,previous
+
+def visible_chat_tab551():
+    try:
+        ROOT.mkdir(parents=True,exist_ok=True)
+        # The hide helper and mirror share the same selection transaction.
+        with open(ROOT/'mirror-selection-553.lock','a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            front,rows=parse_visible553(apple(VISIBLE_WINDOWS553,timeout=4))
+            path=ROOT/'mirror-selection-553.json'
+            previous=load(path,{})
+            if not isinstance(previous,dict):previous={}
+            t,next_selection=choose_visible553(front,rows,previous)
+            if t and next_selection!=previous:save(path,next_selection)
+            return t
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError,AttributeError):return None
+
+'''+w[b:]
+    w=once(w,"    targets=visibility_targets(snapshot,[p for p in pins if isinstance(p,dict) and not p.get('external_tab')])",'''    targets=visibility_targets(snapshot,[p for p in pins if isinstance(p,dict) and not p.get('external_tab')])
+    # Preserve auto-hide, but capture the actual active tab first and keep its
+    # identity for the mirror after the Chrome window is minimized.
+    selected=visible_chat_tab551()
+    if selected and selected in snapshot and selected not in targets:targets.append(selected)''')
+    w=once(w,"    t=manual_target()\n    if not t:\n        candidates=list(visibility_targets(snapshot_retry(),list(visibility_pins())))","    t=manual_target(visible_only=True) or manual_target()\n    if not t:\n        candidates=list(visibility_targets(snapshot_retry(),list(visibility_pins())))")
+    # Existing tests mocked a single tab tuple. Use actual selector wire format.
+    w=once(w,"return_value='\\t'.join(current)),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list'))","return_value='1\\n'+'\\t'.join((*current,'0'))),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list'))")
+    w=once(w,"return_value='\\t'.join(('9','8',route))),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list'))","return_value='1\\n'+'\\t'.join(('9','8',route,'0'))),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list'))")
+    w=once(w,"    print('ALLSELF_VISIBLE_551_SELFTEST_OK')",'''    # Two visible Chrome windows; minimizing the selected one must not
+    # transfer the transcript to the other window which moves to index 1.
+    a=('11','21','https://chatgpt.com/c/older')
+    b=('12','22','https://chatgpt.com/g/g-p-other/c/current')
+    c=('12','22','https://chatgpt.com/g/g-p-other/c/changed')
+    other=('13','23','https://example.com/')
+    chosen,cache=choose_visible553(True,[(b,False),(a,False)],{})
+    assert chosen==b
+    assert choose_visible553(False,[(a,False),(b,True)],cache)[0]==b
+    assert choose_visible553(False,[(a,True),(b,True)],cache)[0]==b
+    assert choose_visible553(False,[(a,True),(c,True)],cache)[0]==c
+    assert choose_visible553(True,[(a,False),(b,True)],cache)[0]==a
+    assert choose_visible553(True,[(other,False),(b,True)],cache)[0] is None
+    assert parse_visible553('1\\n'+'\\t'.join((*b,'0'))+'\\n'+'\\t'.join((*a,'1')))==(True,[(b,False),(a,True)])
+    print('ALLSELF_MINIMIZED_SELECTION_553_SELFTEST_OK')
+    print('ALLSELF_VISIBLE_551_SELFTEST_OK')''')
+    return w
+edit('web.py',stable_visible553)
+
+# Display-only fallback for a role-less DOM or a minimized window. Do not
+# relax the benchmark ACK / delivery evidence parser.
+MIRROR_FALLBACK553=r"""
+ const fallbackText553=()=>{
+   const excluded='nav,aside,header,footer,form,button,textarea,input,select,script,style,iframe,object,embed,svg,[contenteditable=true],[hidden],[inert],[aria-hidden=true],[role=dialog],[role=menu],#prompt-textarea';
+   const candidates=[scope(),...document.querySelectorAll('#thread,main,[role="main"]')].filter(Boolean);
+   for(const root of [...new Set(candidates)]){
+     if(root.closest('nav,aside,[hidden],[inert]'))continue;
+     const pieces=[];let count=0,chars=0;
+     function walk(n){
+       if(++count>12000||chars>120000)return;
+       if(n.nodeType===3){const v=(n.nodeValue||'').slice(0,120000-chars);pieces.push(v);chars+=v.length;return}
+       if(n.nodeType!==1||(n!==root&&n.matches(excluded)))return;
+       // A minimized Chromium window can report inherited visibility:hidden;
+       // do not reject the whole thread for that reason. Explicit hidden
+       // elements and display:none descendants remain excluded.
+       if(n!==root&&getComputedStyle(n).display==='none')return;
+       const block=/^(DIV|P|ARTICLE|SECTION|H[1-6]|LI|PRE|BR|TABLE|TR)$/.test(n.tagName);
+       if(block)pieces.push('\n');for(const child of n.childNodes)walk(child);if(block)pieces.push('\n');
+     }
+     walk(root);
+     const text=pieces.join('').replace(/\n[ \t]+/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+     const useful=text.split(/\n+/).map(s=>s.trim()).filter(s=>s&&!/^(?:ChatGPT can make mistakes|ChatGPT có thể mắc lỗi|Latest response|Phản hồi mới nhất|ChatGPT said|ChatGPT đã nói|You said|Bạn đã nói)(?:[.:].*)?$/i.test(s));
+     if(useful.length)return text.slice(-40000);
+   }
+   return '';
+ };
+"""
+def mirror_fallback553(w):
+    w=once(w," const structured=turns();",MIRROR_FALLBACK553+" const structured=turns();")
+    w=once(w," return out('chat',{html:tryRich(),mode,",r''' const rich=tryRich();
+ if(manual&&!text.trim()){
+   let fallback=fallbackText553();
+   if(!fallback&&rich){
+     try{const box=new DOMParser().parseFromString(rich,'text/html');fallback=(box.body.textContent||'').trim()}catch(_){}
+   }
+   if(fallback){text=fallback;mode='plain-fallback'}
+ }
+ return out('chat',{html:rich,mode,''')
+    w=once(w,"    if manual and not data.get('text'):\n",'''    if live_manual and not data.get('text') and isinstance(data.get('html'),str) and data['html'].strip():
+        # Existing sanitized rich transcript is valid display content even
+        # when role/text extraction failed. Never infer an ACK from HTML.
+        from html.parser import HTMLParser
+        class RichText553(HTMLParser):
+            def __init__(self):super().__init__(convert_charrefs=True);self.parts=[]
+            def handle_data(self,value):self.parts.append(value)
+        parser=RichText553()
+        try:parser.feed(data['html'][:150000]);data['text']='\\n'.join(x.strip() for x in parser.parts if x.strip())[:40000]
+        except ValueError:pass
+        if data.get('text'):data['mode']='plain-fallback';data['ack']=False
+    if manual and not data.get('text'):
+''')
+    w=once(w,"    print('ALLSELF_MIRROR_SCOPE_552_SELFTEST_OK')",'''    html_only=json.dumps(dict(state='chat',marker='',text='',html='<div>Bạn đã nói:<p>blo</p><p>ChatGPT đã nói: Xin chào</p></div>',diagnostic=dict(roleNodes=0,mainChars=3905)))
+    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=html_only),patch.object(web,'manual_display_count',return_value=0):
+        d=snapshot(manual=True)
+        assert d['state']=='chat' and 'blo' in d['text'] and d['mode']=='plain-fallback' and not d['ack']
+    print('ALLSELF_MIRROR_FALLBACK_553_SELFTEST_OK')
+    print('ALLSELF_MIRROR_SCOPE_552_SELFTEST_OK')''')
+    return w
+edit('mirror.py',mirror_fallback553)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.34').replace('allself-457.','allself-534.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_534_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_534_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'534'")
-fd,tmp=tempfile.mkstemp(prefix='.allself534-',dir=out.parent)
+s=s.replace('4.57','5.35').replace('allself-457.','allself-535.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_535_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_535_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'535'")
+fd,tmp=tempfile.mkstemp(prefix='.allself535-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
