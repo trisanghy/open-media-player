@@ -29,23 +29,7 @@ final class OMPSettingsPanelWindow:NSPanel{
     weak var independentOwner:NSWindow?
     override var canBecomeKey:Bool{true}
 }
-// Keep utility panels above their actual player, including floating and
-// borderless fullscreen owners, while preserving movable non-sheet content.
-private enum OMPUtilityForeground{
-    static func attach(_ panel:NSPanel,to owner:NSWindow){
-        panel.level=owner.level
-        if NSApp.isActive{
-            if owner.isMiniaturized{owner.deminiaturize(nil)}
-            if !owner.isVisible{owner.orderFront(nil)}
-        }
-        if panel.parent !== owner{
-            panel.parent?.removeChildWindow(panel)
-            owner.addChildWindow(panel,ordered:.above)
-        }
-        panel.makeKeyAndOrderFront(nil)
-    }
-    static func detach(_ panel:NSPanel){panel.parent?.removeChildWindow(panel)}
-}
+// Legacy modal child-panel engine may still need level synchronization.
 extension NSWindow{
     func ompSyncUtilityLevels(){
         for child in childWindows ?? [] where child is OMPSettingsPanelWindow || child is OMPMovableDialogWindow{
@@ -137,12 +121,12 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
         var closeObserver:AnyCancellable?
         var retryObserver:AnyCancellable?
         private var lastMoveAt:TimeInterval = -.infinity
+        private var lastRefreshAt:TimeInterval = -.infinity
         private func applyTheme(_ panel:NSWindow){
             let theme=UserDefaults.standard.string(forKey:"media.theme") ?? "Graphite Purple"
             panel.appearance=NSAppearance(named:theme=="Light Minimal" ? .aqua:.darkAqua)
-            let background=anchor?.window?.backgroundColor ?? NSColor(OMPMusicPalette(theme:theme).dark)
+            let background=NSColor(OMPMusicPalette(theme:theme).dark)
             if panel.backgroundColor != background{panel.backgroundColor=background}
-            if let owner=anchor?.window,panel.level != owner.level{panel.level=owner.level}
         }
         func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
@@ -161,9 +145,15 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 if refreshKey==nil || mountedKey != refreshKey{
                     // Avoid replacing the hosting tree while AppKit is dragging.
                     // Do not advance mountedKey until the newest content is installed.
-                    let remaining=0.12-(ProcessInfo.processInfo.systemUptime-lastMoveAt)
+                    let now=ProcessInfo.processInfo.systemUptime
+                    let dragRemaining=0.12-(now-lastMoveAt)
+                    // Unkeyed legacy dialogs capture value state from PlayerView.
+                    // Coalesce their refreshes without starving real control updates.
+                    let refreshRemaining=refreshKey==nil ? 0.25-(now-lastRefreshAt):0
+                    let remaining=max(dragRemaining,refreshRemaining)
                     if remaining>0{schedule(after:remaining);return}
                     mountedKey=refreshKey
+                    lastRefreshAt=now
                     applyTheme(panel)
                     root.refresh(content())
                 }
@@ -203,6 +193,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             panel.setFrameOrigin(OMPPopupWindowPosition.restored(id,size:panel.frame.size,fallback:fallback,screen:owner.screen))
             self.owner=owner;self.panel=panel;self.root=root
             lastMoveAt = -.infinity
+            lastRefreshAt=ProcessInfo.processInfo.systemUptime
             moveObserver=NotificationCenter.default.publisher(for:NSWindow.didMoveNotification,object:panel).sink{[weak self] _ in
                 self?.lastMoveAt=ProcessInfo.processInfo.systemUptime
             }
@@ -216,7 +207,11 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             // only the end of a sequence leaves controls in a stuck state.
             // AppKit routes real modal sheets and the panel's own events.
             mountedKey=refreshKey
-            OMPUtilityForeground.attach(panel,to:owner)
+            // Independent native panel, like the known-smooth Settings host.
+            // Match the initial level for floating owners without child attachment
+            // or continuous level synchronization while the panel is visible.
+            panel.level=owner.level
+            panel.makeKeyAndOrderFront(nil)
         }
         func windowShouldClose(_ sender:NSWindow)->Bool{
             guard sender === panel else{return true}
@@ -232,7 +227,6 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             moveObserver=nil;closeObserver=nil
             let parent=owner
             self.panel=nil;owner=nil;mountedKey=nil;root=nil
-            OMPUtilityForeground.detach(panel)
             panel.delegate=nil;panel.independentOwner=nil
             panel.orderOut(nil)
             panel.contentView=nil

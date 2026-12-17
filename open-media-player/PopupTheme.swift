@@ -129,24 +129,10 @@ extension View{
             if let model{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
             else{OMPGlassPopupSurface(theme:theme).equatable()}
         }
-        .background(OMPPopupWindowLevel(owner:owner).frame(width:0,height:0).allowsHitTesting(false))
+        // Native popover ordering belongs to AppKit; do not mutate its window level on view updates.
         .tint((palette ?? OMPMusicPalette(theme:theme)).accent)
         .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }
-}
-private struct OMPPopupWindowLevel:NSViewRepresentable{
-    let owner:NSWindow?
-    final class Probe:NSView{
-        weak var owner:NSWindow?
-        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();apply()}
-        func apply(){
-            guard let owner,let window,window !== owner,
-                  window is NSPanel || String(describing:type(of:window)).contains("Popover") else{return}
-            if window.level.rawValue<owner.level.rawValue{window.level=owner.level}
-        }
-    }
-    func makeNSView(context:Context)->Probe{let view=Probe(frame:.zero);view.owner=owner;return view}
-    func updateNSView(_ view:Probe,context:Context){view.owner=owner;view.apply()}
 }
 struct OMPPopupThemeFallback:View{
     @AppStorage("media.theme") private var theme="Graphite Purple"
