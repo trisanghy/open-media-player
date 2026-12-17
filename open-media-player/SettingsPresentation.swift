@@ -927,9 +927,18 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             panel.contentView=host
             OMPSettingsNativePhases.mark("independentHostAttach",step)
             step=OMPSettingsNativePhases.clock()
-            // The panel was initialized with this content size. Avoid a second
-            // AppKit resize/layout pass unless attachment actually changed it.
-            if panel.contentRect(forFrameRect:panel.frame).size != size{
+            // Full-size content includes the titlebar area. Compare actual host
+            // bounds rather than the decorated content rect, which can request
+            // a redundant resize after a parked panel is attached again.
+            let actual=host.bounds.size
+            if actual.width.isFinite,actual.height.isFinite,actual.width>0,actual.height>0{
+                if abs(actual.width-size.width)>0.5 || abs(actual.height-size.height)>0.5{
+                    var frame=panel.frame
+                    frame.size.width=max(1,frame.width+size.width-actual.width)
+                    frame.size.height=max(1,frame.height+size.height-actual.height)
+                    panel.setFrame(frame,display:false,animate:false)
+                }
+            }else if panel.contentRect(forFrameRect:panel.frame).size != size{
                 panel.setContentSize(size)
             }
             OMPSettingsNativePhases.mark("independentContentSizing",step)
