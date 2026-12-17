@@ -56,11 +56,13 @@ final class OMPSystemVolumeLink {
         var id:AudioDeviceID=0,size=UInt32(MemoryLayout<AudioDeviceID>.size)
         var a=address(kAudioHardwarePropertyDefaultOutputDevice,scope:kAudioObjectPropertyScopeGlobal)
         guard AudioObjectGetPropertyData(system,&a,0,nil,&size,&id)==noErr,id != 0 else{return nil}
-        var uid="" as CFString
-        size=UInt32(MemoryLayout<CFString>.size)
+        var uid:Unmanaged<CFString>?
+        size=UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         a=address(kAudioDevicePropertyDeviceUID,scope:kAudioObjectPropertyScopeGlobal)
-        guard AudioObjectGetPropertyData(id,&a,0,nil,&size,&uid)==noErr,!(uid as String).isEmpty else{return nil}
-        return Endpoint(id:id,uid:uid as String)
+        guard AudioObjectGetPropertyData(id,&a,0,nil,&size,&uid)==noErr,let uid else{return nil}
+        let value=uid.takeRetainedValue() as String
+        guard !value.isEmpty else{return nil}
+        return Endpoint(id:id,uid:value)
     }
     private static func writable(_ id:AudioDeviceID,_ selector:AudioObjectPropertySelector,_ element:AudioObjectPropertyElement)->Bool{
         var a=address(selector,element:element),flag:DarwinBoolean=false

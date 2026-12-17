@@ -89,35 +89,51 @@ struct OMPPopupThemeFallback:View{
 struct OMPNativeSharedBackdrop:NSViewRepresentable{
     let theme:String
     let texture:NSImage?
+    var glass=false
     final class Surface:NSView{
+        private let effect=NSVisualEffectView()
+        private let tintView=NSView()
         private let imageLayer=CALayer()
         private let shade=CAGradientLayer()
         private var previousTheme:String?
         private var previousTexture:NSImage?
+        private var previousGlass:Bool?
         override init(frame:NSRect){
             super.init(frame:frame)
-            wantsLayer=true
+            effect.blendingMode = .behindWindow
+            effect.material = .windowBackground
+            effect.state = .active
+            effect.autoresizingMask=[.width,.height]
+            tintView.autoresizingMask=[.width,.height]
+            tintView.wantsLayer=true
+            addSubview(effect)
+            addSubview(tintView)
             imageLayer.contentsGravity = .resize
             imageLayer.magnificationFilter = .linear
-            layer?.addSublayer(imageLayer)
+            tintView.layer?.addSublayer(imageLayer)
             shade.startPoint=CGPoint(x:0.5,y:1)
             shade.endPoint=CGPoint(x:0.5,y:0)
-            layer?.addSublayer(shade)
+            tintView.layer?.addSublayer(shade)
         }
         required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
         override func hitTest(_ point:NSPoint)->NSView?{nil}
         override func layout(){
             super.layout()
             CATransaction.begin();CATransaction.setDisableActions(true)
-            imageLayer.frame=bounds
-            shade.frame=bounds
+            effect.frame=bounds
+            tintView.frame=bounds
+            imageLayer.frame=tintView.bounds
+            shade.frame=tintView.bounds
             CATransaction.commit()
         }
-        func apply(theme:String,texture:NSImage?){
-            guard previousTheme != theme || previousTexture !== texture else{return}
-            previousTheme=theme;previousTexture=texture
+        func apply(theme:String,texture:NSImage?,glass:Bool){
+            guard previousTheme != theme || previousTexture !== texture || previousGlass != glass else{return}
+            previousTheme=theme;previousTexture=texture;previousGlass=glass
             let light=theme=="Light Minimal"
             CATransaction.begin();CATransaction.setDisableActions(true)
+            effect.isHidden = !glass
+            effect.appearance=NSAppearance(named:light ? .aqua:.darkAqua)
+            tintView.alphaValue=glass ? 0.80:1
             imageLayer.backgroundColor=NSColor(OMPMusicPalette(theme:theme).dark).cgColor
             imageLayer.contents=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
             imageLayer.frame=bounds
@@ -131,10 +147,10 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
     }
     func makeNSView(context:Context)->Surface{
         let view=Surface(frame:.zero)
-        view.apply(theme:theme,texture:texture)
+        view.apply(theme:theme,texture:texture,glass:glass)
         return view
     }
-    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture)}
+    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture,glass:glass)}
 }
 
 struct OMPLibraryBackdrop:View,Equatable {

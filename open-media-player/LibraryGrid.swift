@@ -594,7 +594,7 @@ final class OMPGridScrollProbe{
         self.created+=created;self.reused+=reused;self.rebound+=rebound;self.frameWrites+=frameWrites
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
-    func report()->[String:Any]{
+    @MainActor func report()->[String:Any]{
         ["policy":"recycled-grid-refresh-v8","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":(ompLegacyStationaryDirtyScrollCommit ? "implicit_scroll_and_moving_dirty":(ompLegacyIdleStationaryDirtyCommit ? "implicit_scroll_and_active_dirty":"implicit_scroll_and_unfocused_dirty"))),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]

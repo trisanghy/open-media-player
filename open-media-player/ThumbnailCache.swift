@@ -438,7 +438,11 @@ struct OMPMediaThumbnail:View,Equatable {
         coverStamps.removeAll(keepingCapacity:true)
     }
     @MainActor private static var activeLoads=0
-    @MainActor private static var pending:[String:Task<(NSImage?,Double?),Never>]=[:]
+    @MainActor private final class LoadResult{
+        let value:(NSImage?,Double?)
+        init(_ value:(NSImage?,Double?)){self.value=value}
+    }
+    @MainActor private static var pending:[String:Task<LoadResult,Never>]=[:]
     @MainActor private static var generations:[String:UUID]=[:]
     @MainActor private static var backgroundLoads=0
     @MainActor private static var completedDurations:[String:Double]=[:]
@@ -653,14 +657,14 @@ struct OMPMediaThumbnail:View,Equatable {
         let id=item.id
         while !Task.isCancelled{
             if let result=completedResult(id){return(result.0,result.1)}
-            if let task=pending[id]{return await task.value}
+            if let task=pending[id]{return (await task.value).value}
             if background{
                 guard await OMPScrollActivity.idle(),!Task.isCancelled else{return(nil,nil)}
                 // A visible cell may have completed while the background
                 // subscriber was waiting for idle. Recheck the finished
                 // result before reserving a slot or repeating disk work.
                 if let result=completedResult(id){return(result.0,result.1)}
-                if let task=pending[id]{return await task.value}
+                if let task=pending[id]{return (await task.value).value}
                 // Idle indexing never occupies all of the visible-cell slots.
             }
             if activeLoads<4 && (!background || (backgroundLoads<1 && activeLoads<2)){
@@ -674,14 +678,14 @@ struct OMPMediaThumbnail:View,Equatable {
                         if generations[id]==generation{pending.removeValue(forKey:id)}
                         notifyLoadSlotReleased()
                     }
-                    return await loadThumbnail(item,knownFacts:knownFacts,generation:generation,background:background)
+                    return LoadResult(await loadThumbnail(item,knownFacts:knownFacts,generation:generation,background:background))
                 }
                 pending[id]=task
                 // A newly started task only changes eligibility for its
                 // own ID. Slot release and cancellation still use the full
                 // admission path to preserve foreground/background fairness.
                 notifySharedLoadStarted(id)
-                return await task.value
+                return (await task.value).value
             }
             await waitForLoadSlot(id,background:background)
         }

@@ -112,7 +112,7 @@ private enum OMPPhotoMetadataTool {
         report(.stage("Downloading module"))
         let download=staging.appendingPathComponent("module.tar.gz")
         let response=try await OMPModuleDownloadDelegate(destination:download,report:report).download(request)
-        guard let http=response as? HTTPURLResponse,(200...299).contains(http.statusCode),
+        guard (200...299).contains(response.statusCode),
               response.url?.scheme=="https",
               let size=(try fm.attributesOfItem(atPath:download.path)[.size]) as? NSNumber,
               size.int64Value>0,size.int64Value<16_000_000 else{

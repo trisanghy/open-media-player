@@ -205,6 +205,10 @@ private struct OMPPhotoWindowReader:NSViewRepresentable{
 // SwiftUI's window scene can lose the ordinary Dock reopen path when
 // the presentation style changes. Keep an explicit weak reference to the
 // real player window, never to the TV display or PiP panel.
+private final class OMPWindowVisibilityGate{
+    var transitioning=false
+    var pending:DispatchWorkItem?
+}
 private final class OMPMainWindowReopen{
     static let shared=OMPMainWindowReopen()
     static let recover=Notification.Name("OMPMainWindowRecover")
@@ -591,6 +595,7 @@ private struct OMPSharedNativeBackdrop:View,Equatable{
     let model:OMPCoverState
     let theme:String
     let music:Bool
+    let glass:Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @OMPState private var cover:NSImage?
     @OMPState private var prepared:NSImage?
@@ -599,12 +604,12 @@ private struct OMPSharedNativeBackdrop:View,Equatable{
         let image:ObjectIdentifier?
         let light:Bool
     }
-    init(model:OMPCoverState,theme:String,music:Bool){
-        self.model=model;self.theme=theme;self.music=music
+    init(model:OMPCoverState,theme:String,music:Bool,glass:Bool=false){
+        self.model=model;self.theme=theme;self.music=music;self.glass=glass
         _cover=OMPState(initialValue:model.image)
     }
     static func ==(lhs:Self,rhs:Self)->Bool{
-        lhs.model === rhs.model && lhs.theme==rhs.theme && lhs.music==rhs.music
+        lhs.model === rhs.model && lhs.theme==rhs.theme && lhs.music==rhs.music && lhs.glass==rhs.glass
     }
     private var activeCover:NSImage?{music && !reduceTransparency ? cover:nil}
     private var light:Bool{theme=="Light Minimal"}
@@ -612,7 +617,7 @@ private struct OMPSharedNativeBackdrop:View,Equatable{
     var body:some View{
         let currentKey=key
         let image=activeCover
-        OMPNativeSharedBackdrop(theme:theme,texture:preparedKey==currentKey ? prepared:OMPCoverBackdropTexture.cached(image,light:light))
+        OMPNativeSharedBackdrop(theme:theme,texture:preparedKey==currentKey ? prepared:OMPCoverBackdropTexture.cached(image,light:light),glass:glass && !reduceTransparency)
             .allowsHitTesting(false).accessibilityHidden(true)
             .onReceive(model.images){next in if cover !== next{cover=next}}
             .task(id:currentKey){
@@ -625,7 +630,7 @@ private struct OMPSharedNativeBackdrop:View,Equatable{
 }
 private extension View{
     func ompSyncedPopupSurface(theme:String,model:OMPCoverState,music:Bool)->some View{
-        background{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
+        background{OMPSharedNativeBackdrop(model:model,theme:theme,music:music,glass:true).equatable()}
             .tint(OMPMusicPalette(theme:theme).accent)
             .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }
@@ -8606,14 +8611,27 @@ struct PlayerView: View {
         Self.shouldMountStartupModalHosts(ready:startupModalHostsReady,requested:startupModalRequested,legacy:Self.legacyEagerStartupModalHosts,ci:OMPLaunchFlags.ci)
     }
     @OMPState private var localVisualsVisible=true
-    // Only suspend the main window. External media surfaces are independent.
+    @OMPState private var windowVisibilityGate=OMPWindowVisibilityGate()
+    // Keep the visible window's hosting tree mounted during transient
+    // occlusion (fullscreen Spaces, Dock, utility windows). Only suspend
+    // expensive playback work after stable occlusion, never blank the canvas.
     private func refreshLocalVisualVisibility(_ candidate:NSWindow?=nil){
         let window=candidate ?? playerHostWindow
-        let visible=window.map{!NSApp.isHidden && $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)} ?? false
-        guard localVisualsVisible != visible else{return}
-        var tx=Transaction(animation:nil);tx.disablesAnimations=true
-        withTransaction(tx){localVisualsVisible=visible}
-        state.setLocalPresentationVisible(visible)
+        guard !windowVisibilityGate.transitioning else{return}
+        let visible=window.map{!NSApp.isHidden && $0.isVisible && !$0.isMiniaturized} ?? false
+        if localVisualsVisible != visible{
+            var tx=Transaction(animation:nil);tx.disablesAnimations=true
+            withTransaction(tx){localVisualsVisible=visible}
+        }
+        windowVisibilityGate.pending?.cancel();windowVisibilityGate.pending=nil
+        guard visible,let window else{state.setLocalPresentationVisible(false);return}
+        if window.occlusionState.contains(.visible){state.setLocalPresentationVisible(true);return}
+        let task=DispatchWorkItem{[weak window,weak state] in
+            guard let window,let state,!windowVisibilityGate.transitioning else{return}
+            state.setLocalPresentationVisible(!NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible))
+        }
+        windowVisibilityGate.pending=task
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.5,execute:task)
     }
     @OMPState private var fileFacts=OMPFileFacts()
     @ObservedObject var state: PlayerState
@@ -12230,8 +12248,8 @@ struct PlayerView: View {
             HStack(spacing:12){
                 Image(systemName:"music.note").font(.title2.weight(.semibold)).foregroundStyle(accent)
                     .frame(width:32,height:32).background(accent.opacity(0.14),in:RoundedRectangle(cornerRadius:10))
-                Text(I18n.text("Edit song information")).font(.headline).overlay{OMPSettingsTitleDrag()}
-                Spacer(minLength:8).overlay{OMPSettingsTitleDrag()}
+                Text(I18n.text("Edit song information")).font(.headline)
+                Spacer(minLength:8)
                 Button(action:closeSongEditor){Image(systemName:"xmark").font(.system(size:14,weight:.semibold)).frame(width:32,height:32).contentShape(Rectangle())}
                     .buttonStyle(.plain).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityLabel(I18n.text("Cancel"))
@@ -14085,7 +14103,7 @@ struct PlayerView: View {
                 Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
                 Text(strings.text("Settings")).font(.title2.bold())
                 Spacer(minLength:8)
-            }.frame(maxHeight:.infinity).overlay{OMPSettingsTitleDrag()}
+            }.frame(maxHeight:.infinity)
             Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
         }.padding(.horizontal,18)
             .frame(height:56,alignment:.center)
@@ -14546,6 +14564,8 @@ struct PlayerView: View {
         NSWindow.didMiniaturizeNotification,
         NSWindow.didDeminiaturizeNotification,
         OMPMainWindowReopen.recover,
+        NSWindow.willEnterFullScreenNotification,
+        NSWindow.willExitFullScreenNotification,
         NSWindow.didEnterFullScreenNotification,
         NSWindow.didChangeScreenNotification,
         NSWindow.didResizeNotification,
@@ -14577,8 +14597,17 @@ struct PlayerView: View {
             if window.isMiniaturized{window.deminiaturize(nil)}
             window.makeKeyAndOrderFront(nil)
             state.debugEvent("Recovered player window from Dock reopen")
+        case NSWindow.willEnterFullScreenNotification,NSWindow.willExitFullScreenNotification:
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                windowVisibilityGate.transitioning=true
+                windowVisibilityGate.pending?.cancel();windowVisibilityGate.pending=nil
+            }
         case NSWindow.didEnterFullScreenNotification:
-            if let window=note.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=true}
+            if let window=note.object as? NSWindow,window === playerHostWindow{
+                windowVisibilityGate.transitioning=false
+                nativeWindowFullscreen=true
+                refreshLocalVisualVisibility(window)
+            }
             refreshNotchInset()
         case NSWindow.didChangeScreenNotification:
             // Sheet/PiP/TV window changes do not change the main player's
@@ -14590,7 +14619,7 @@ struct PlayerView: View {
             if let window=note.object as? NSWindow,window === playerHostWindow{refreshNotchGeometry()}
         case NSWindow.didMoveNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{
-                if !contentFullscreen,window.isMovable,!window.styleMask.contains(.fullScreen){OMPPopupWindowPosition.save(window,id:"main")}
+                if !contentFullscreen,window.isMovable,!window.styleMask.contains(.fullScreen),!windowVisibilityGate.transitioning{OMPPopupWindowPosition.saveMainWhenSettled(window)}
                 refreshNotchGeometry()
             }
         case NSApplication.didChangeScreenParametersNotification:
@@ -14614,9 +14643,12 @@ struct PlayerView: View {
         case NSWindow.willCloseNotification:
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 OMPMainWindowReopen.shared.detach(window)
+                windowVisibilityGate.pending?.cancel();windowVisibilityGate.pending=nil
+                windowVisibilityGate.transitioning=false
                 // A newly recreated main window must see the last navigation
                 // values, even if the previous window closed immediately.
                 OMPNavigationPersistence.flush()
+                if !contentFullscreen,window.isMovable,!window.styleMask.contains(.fullScreen){OMPPopupWindowPosition.save(window,id:"main")}
                 var tx=Transaction(animation:nil);tx.disablesAnimations=true
                 withTransaction(tx){localVisualsVisible=false}
                 state.setLocalPresentationVisible(false)
@@ -14755,7 +14787,11 @@ struct PlayerView: View {
             }
             if photoFullscreen,let window=notification.object as? NSWindow,window === photoFullscreenWindow{if mediaViewport.zoom>1{resetMediaViewport()};photoFullscreen=false;photoControlsVisible=false;photoControlsHover=false;NSCursor.setHiddenUntilMouseMoves(false);ownsPhotoWindowFullscreen=false;ownsSlideshowFullscreen=false;photoFullscreenWindow=nil;photoWindowSnapshot=nil;photoFullscreenRequest=UUID()}
             if musicFullscreen,let window=notification.object as? NSWindow,window === musicFullscreenWindow{resetMusicFullscreenState()}
-            if let window=notification.object as? NSWindow,window === playerHostWindow{nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)}
+            if let window=notification.object as? NSWindow,window === playerHostWindow{
+                windowVisibilityGate.transitioning=false
+                nativeWindowFullscreen=false;configureBlendedTitleBar(window);applyAlwaysOnTop(window)
+                refreshLocalVisualVisibility(window)
+            }
         }
         .onChange(of:state.current == nil){empty in
             fileFacts.invalidateViews()
