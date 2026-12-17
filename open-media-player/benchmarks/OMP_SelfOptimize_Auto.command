@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.358: verify window readiness and startup pause before UI scoring.
+# Unified supervisor V13.359: recover stalled baseline setup and report native window blockers.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8153,6 +8153,9 @@ prepare_ui_window(){
     sleep 1
   done
   log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
+  if [ "$ready" = 0 ]; then
+    log "UI_WINDOW_DIAGNOSTIC active=$(json benchmarkAppActive) activation_policy=$(json benchmarkActivationPolicy) host_attached=$(json benchmarkHostAttached) host_visible=$(json benchmarkHostVisible) key=$(json benchmarkHostKey) active_space=$(json benchmarkHostOnActiveSpace) has_screen=$(json benchmarkHostHasScreen) windows=$(json benchmarkWindowCount) hidden=$(json hidden) minimized=$(json minimized)"
+  fi
   [ "$ready" = 1 ]
 }
 prepare_ui_baseline_pause(){
@@ -8172,7 +8175,26 @@ prepare_ui_baseline_pause(){
     fi
     sleep .5
   done
-  [ "$stable" -ge 2 ] || return 1
+  if [ "$stable" -lt 2 ]; then
+    # The baseline permits idle media. A restored music transaction that
+    # never settles must not prevent navigation scoring indefinitely.
+    # Use the existing stop IPC, preserving its session checkpoint, and
+    # verify actual idle twice; never treat an acknowledgement as a score.
+    request status || return 2
+    if [ "$(json benchmarkStartupPausePending)" != true ] || [ "$(json kind)" != music ] || [ "$(json cast)" != false ]; then
+      return 1
+    fi
+    log "UI_BASELINE_RECOVERY reason=stalled_music_startup_pause action=stop elapsed=$(json elapsed) native_elapsed=$(json musicNativeElapsed)"
+    request stop || return 2
+    [ "$(json result)" = ok ] || return 1
+    for probe in 1 2; do
+      request status || return 2
+      [ "$(json playing)" = false ] && [ "$(json kind)" = none ] && [ "$(json benchmarkStartupPausePending)" = false ] || return 1
+      [ "$probe" = 2 ] || sleep .5
+    done
+    log "UI_BASELINE_SETUP policy=verified-idle-after-stalled-restore kind=$(json kind) playing=$(json playing)"
+    return 0
+  fi
   log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
 }
 # Retry only interrupted/invalid focus-related measurements. Never replace
@@ -8193,19 +8215,10 @@ retry_ui_focus(){
     fi
     request show || return 1
     sleep 2
-    # Verify the actual native window on every attempt, including the first.
-    # Playback must not prevent the window re-show path from running.
+    # Settle baseline media before testing window readiness; a stalled
+    # restoration must not be skipped merely because the window is occluded.
     local prepare_rc=0
-    prepare_ui_window "$action" "$attempt" || prepare_rc=$?
-    [ "$prepare_rc" != 2 ] || return 1
-    if [ "$prepare_rc" != 0 ] && [ "$attempt" -lt 3 ]; then
-      log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
-      continue
-    fi
-    # On the last attempt, the app's original window validity guard remains
-    # authoritative. A baseline also needs a settled paused/idle state.
     if [ "$action" = ui_benchmark ]; then
-      prepare_rc=0
       prepare_ui_baseline_pause || prepare_rc=$?
       [ "$prepare_rc" != 2 ] || return 1
       if [ "$prepare_rc" != 0 ]; then
@@ -8214,6 +8227,14 @@ retry_ui_focus(){
         return 1
       fi
     fi
+    prepare_rc=0
+    prepare_ui_window "$action" "$attempt" || prepare_rc=$?
+    [ "$prepare_rc" != 2 ] || return 1
+    if [ "$prepare_rc" != 0 ] && [ "$attempt" -lt 3 ]; then
+      log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
+      continue
+    fi
+    # The app's original window validity guard remains authoritative.
     # Capture process memory at actual IPC boundaries, after focus and pause
     # preparation. Stage 85 is unscored profiling and must stay separate.
     local process_phase=""

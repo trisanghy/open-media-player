@@ -22615,6 +22615,22 @@ struct PlayerView: View {
                     pipExitWaitMs=(ProcessInfo.processInfo.systemUptime-waitStart)*1000
                     if pipActive || state.videoHostInPiP{result="pip_exit_not_verified"}
                 case "show":
+                    // The SwiftUI window reader may not have attached yet, or
+                    // its previous host may have been closed. Only recover a
+                    // unique, titled main player window, never a PiP/TV/sheet.
+                    if playerHostWindow.map({ host in NSApp.windows.contains(where:{$0 === host}) }) != true {
+                        let candidates=NSApp.windows.filter{
+                            !($0 is NSPanel) && $0.title=="Open Media Player" &&
+                            $0.styleMask.contains(.titled) && $0.sheetParent==nil && $0.ompModalParent==nil
+                        }
+                        if candidates.count==1,let host=candidates.first{
+                            playerHostWindow=host;OMPMainWindowReopen.shared.attach(host)
+                            nativeWindowFullscreen=host.styleMask.contains(.fullScreen)
+                            refreshExternalDisplays();configureBlendedTitleBar(host)
+                            applyAlwaysOnTop(host);updateSpectrumRefreshRate()
+                            refreshLocalVisualVisibility(host)
+                        }
+                    }
                     // Reuse the main-window reopen path, including native ordering
                     // and guarded recovery, rather than acknowledging activation alone.
                     if !OMPMainWindowReopen.shared.reopen(){
@@ -22738,6 +22754,14 @@ struct PlayerView: View {
                     "visible":w?.occlusionState.contains(.visible) ?? false,
                     "benchmarkWindowReady":NSApp.isActive && !NSApp.isHidden && (w.map{$0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)} ?? false),
                     "benchmarkStartupPausePending":state.benchmarkStartupPausePending,
+                    "benchmarkAppActive":NSApp.isActive,
+                    "benchmarkActivationPolicy":NSApp.activationPolicy().rawValue,
+                    "benchmarkHostAttached":w.map{host in NSApp.windows.contains(where:{$0 === host})} ?? false,
+                    "benchmarkHostVisible":w?.isVisible ?? false,
+                    "benchmarkHostKey":w?.isKeyWindow ?? false,
+                    "benchmarkHostOnActiveSpace":w?.isOnActiveSpace ?? false,
+                    "benchmarkHostHasScreen":w?.screen != nil,
+                    "benchmarkWindowCount":NSApp.windows.count,
                     "videoOutput":video && state.player.currentVideoTrackIndex>=0 && (state.useFrameOutput ? state.frameOutput.frameCount>=2:state.player.hasVideoOut),
                     "nativeVideoOutput":state.player.hasVideoOut,
                     "renderedFrameCount":state.frameOutput.frameCount,
