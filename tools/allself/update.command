@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.36. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.37. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.36.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.37.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.36')
+    return w.replace('4.57','5.37')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -5856,7 +5856,7 @@ def telegram_supervisor549(w):
     return w
 edit('telegram_bot.py',telegram_supervisor549)
 
-# 5.36: remove ASO's private local AI diagnostic and its packaged runtime client.
+# 5.37: remove ASO's private local AI diagnostic and its packaged runtime client.
 # Preserve ChatGPT report transport, OMP, Telegram, and the immutable legacy base.
 def remove_local_ai550(w):
     w=once(w,'am.addItem(withTitle:"AI Local · Chẩn đoán",action:#selector(localAI),keyEquivalent:"").target=self;','')
@@ -5878,7 +5878,7 @@ s=s.replace(ai_resource,'')
 if 'local_ai.py' in s:raise SystemExit('Bộ cài vẫn tham chiếu AI Local.')
 
 
-# 5.36: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
+# 5.37: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
 def follow_visible551(w):
     w=once(w,'def active_chat_tab(snap):',r'''def visible_home551(url):
     u=urlsplit(url)
@@ -5957,7 +5957,7 @@ def swift_scope552(w):
 edit('main.swift',swift_scope552)
 
 
-# 5.36: track the selected Chrome window before minimization changes its order.
+# 5.37: track the selected Chrome window before minimization changes its order.
 def stable_visible553(w):
     a=w.index('def visible_chat_tab551():')
     b=w.index('def active_chat_tab(snap):',a)
@@ -6121,7 +6121,7 @@ def mirror_fallback553(w):
 edit('mirror.py',mirror_fallback553)
 
 
-# 5.36: exercise the complete pre-hide selection + hide transaction.
+# 5.37: exercise the complete pre-hide selection + hide transaction.
 def visibility_contract554(w):
     old="""        with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'tabs',return_value=[good,other]),patch.object(me,'apple',return_value='1') as a:
             assert keep_hidden()==1;a.assert_called_once_with(HIDE_BATCH,*good,timeout=8)"""
@@ -6153,13 +6153,123 @@ def visibility_contract554(w):
     return once(w,old,new)
 edit('web.py',visibility_contract554)
 
+
+# 5.37: share the role-less DOM walker between display and manual receipts.
+# The fallback is NOT used as benchmark ACK evidence.
+def receipt555(w):
+    a=w.index('LABEL_RECEIPT_478_JS=r"""')
+    b=w.index('def label_probe478(',a)
+    part=w[a:b]
+    part=once(part,"const root=scope();if(!root)return '{}';",MIRROR_FALLBACK553+"\nconst root=scope();if(!root)return '{}';")
+    part=once(part,"const preferred=[...document.querySelectorAll('#prompt-textarea')].filter(readable);","const preferred=[...document.querySelectorAll('#prompt-textarea')].filter(e=>!e.closest('[hidden],[inert],nav,aside')&&getComputedStyle(e).display!=='none');")
+    part=once(part,"walked:userLabels478(plainThread(),prompt,names)","walked:userLabels478(plainThread(),prompt,names),fallback:userLabels478(fallbackText553(),prompt,names)")
+    w=w[:a]+part+w[b:]
+    w=once(w,"    for source in ('rendered','walked'):\n        x=data.get(source,{})","    for source in ('rendered','walked','fallback'):\n        x=data.get(source,{})")
+    w=once(w,"    for source in ('walked','rendered'):\n        if source=='rendered' and data.get('empty') is not True:continue","    for source in ('walked','rendered','fallback'):\n        if source in ('rendered','fallback') and data.get('empty') is not True:continue")
+    w=once(w,"    print('ALLSELF_LABEL_RECEIPT_478_SELFTEST_OK')",'''    # A repeated "alo" is not a receipt until the same DOM source has
+    # one additional matching user turn and the composer has cleared.
+    before=dict(empty=False,fallback=dict(count=2,latest=True,users=3))
+    after=dict(empty=True,fallback=dict(count=3,latest=True,users=4))
+    with patch.object(me,'label_probe478',return_value=before):
+        assert label_baseline478(t,'alo',[])=={'fallback':2}
+    base={'fallback':2}
+    assert label_delta478(after,base)
+    assert not label_delta478(before,base)
+    assert not label_delta478(dict(after,empty=False),base)
+    assert not label_delta478(dict(after,fallback=dict(count=3,latest=False,users=4)),base)
+    assert not label_delta478(after,{})
+    rec=dict(wid='1',tid='2',route=t[2],prompt='alo',files=[],label_baseline478=base,submit_requested477=True)
+    with patch.object(me,'label_probe478',return_value=after):
+        assert label_receipt478(t,rec)
+        assert not label_receipt478(('1','2',PREFIX+'/c/different'),rec)
+    print('ALLSELF_RECEIPT_FALLBACK_555_SELFTEST_OK')
+    print('ALLSELF_LABEL_RECEIPT_478_SELFTEST_OK')''')
+    return w
+edit('web.py',receipt555)
+
+# A separate, inexpensive semantic HTML projection for role-less or minimized
+# pages. Copy actual DOM tags, not untrusted raw innerHTML or guessed markdown.
+RICH_SEMANTIC555=r"""
+ const semanticRich555=()=>{
+   const root=scope();if(!root)return '';
+   const skip='nav,aside,header,footer,form,button,textarea,input,select,[contenteditable=true],[hidden],[inert],[aria-hidden=true],[role="dialog"],[role="menu"],#prompt-textarea,script,style,iframe,object,embed,link,meta,svg,canvas,video,audio';
+   const tags=new Set('DIV SPAN P ARTICLE SECTION H1 H2 H3 H4 H5 H6 UL OL LI PRE CODE BLOCKQUOTE TABLE THEAD TBODY TFOOT TR TD TH STRONG B EM I U S DEL HR BR A IMG DETAILS SUMMARY DL DT DD SUP SUB FIGURE FIGCAPTION'.split(' '));
+   let budget=100000,nodes=0;
+   function copy(n,depth=0){
+     if(depth>60||nodes++>10000||budget<=0)return null;
+     if(n.nodeType===3){const v=(n.nodeValue||'').slice(0,Math.min(16000,budget));budget-=v.length*2;return document.createTextNode(v)}
+     if(n.nodeType!==1||(n!==root&&(n.matches(skip)||getComputedStyle(n).display==='none')))return null;
+     const tag=tags.has(n.tagName)?n.tagName.toLowerCase():'div',e=document.createElement(tag);
+     if(tag==='img'){
+       const src=n.currentSrc||n.getAttribute('src')||'';
+       if(!/^https:\/\//i.test(src)&&!/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(src))return null;
+       if(src.length>30000||src.length>budget)return null;
+       e.setAttribute('src',src);e.setAttribute('alt',(n.getAttribute('alt')||'').slice(0,300));e.setAttribute('referrerpolicy','no-referrer');budget-=src.length;return e;
+     }
+     if(tag==='td'||tag==='th')for(const a of ['colspan','rowspan']){const v=n.getAttribute(a);if(/^\d{1,2}$/.test(v||''))e.setAttribute(a,v)}
+     const role=n.getAttribute('data-message-author-role')||n.getAttribute('data-turn')||'';
+     if(role==='user'||n.matches('[data-testid="user-message"],[class*="user-message-bubble"]')){e.style.backgroundColor='#22466c';e.style.color='#ffffff';e.style.padding='8px 12px';e.style.borderRadius='14px';e.style.marginBottom='8px';e.style.whiteSpace='pre-wrap'}
+     if(role==='assistant'){e.style.marginBottom='12px'}
+     if(tag==='pre'||tag==='code')e.style.whiteSpace='pre-wrap';
+     for(const child of [...n.childNodes].reverse()){const v=copy(child,depth+1);if(v)e.prepend(v);if(budget<=0)break}
+     if(!e.textContent.trim()&&!e.querySelector('img,hr,br')&&!['img','hr','br'].includes(tag))return null;
+     return e;
+   }
+   const holder=document.createElement('div'),body=copy(root);
+   if(!body)return '';
+   holder.append(body);holder.style.padding='8px';
+   const fg=getComputedStyle(root).color;if(fg)holder.style.color=fg;
+   const html=holder.outerHTML;return holder.textContent.trim()&&html.length<=150000?html:'';
+ };
+"""
+def rich555(w):
+    w=once(w," const structured=turns();",RICH_SEMANTIC555+" const structured=turns();")
+    w=once(w," const rich=tryRich();\n if(manual&&!text.trim()){"," let rich=tryRich();\n if(manual&&!rich){try{rich=semanticRich555()}catch(_){}}\n if(manual&&!text.trim()){")
+    # Make every valid manual chat render through WKWebView rich HTML, even
+    # if only the text fallback survived. Escaping is mandatory.
+    w=once(w,"    if manual and not data.get('text'):\n",'''    if live_manual and data.get('text') and not data.get('html'):
+        from html import escape
+        # Last resort: preserve role sections as safe semantic HTML. Never
+        # invent formatting which is absent from the source transcript.
+        pieces=re.split(r'(?im)^\\s*(Bạn đã nói|Bạn nói|You said|ChatGPT đã nói|ChatGPT trả lời|ChatGPT said|BẠN / BÁO CÁO|CHATGPT)\\s*:?\\s*$',data['text'])
+        parts=[]
+        if pieces[0].strip():parts.append('<div style="white-space:pre-wrap">'+escape(pieces[0].strip())+'</div>')
+        for i in range(1,len(pieces)-1,2):
+            label,body=pieces[i],pieces[i+1].strip()
+            if not body:continue
+            user=label.casefold().startswith(('bạn','you'))
+            style='white-space:pre-wrap;padding:8px 12px;margin:8px 0;border-radius:14px;'
+            if user:style+='background-color:#22466c;color:#fff;'
+            parts.append('<div style="'+style+'"><strong>'+escape(label)+'</strong><div>'+escape(body)+'</div></div>')
+        data['html']='<div>'+''.join(parts)+'</div>'
+    if manual and not data.get('text'):
+''')
+    # Existing selftest expected empty HTML when text was present; update
+    # the assertion to preserve original rich markup or require safe fallback.
+    w=once(w,"assert d['text']=='Weather 34 C' and d['html']==html and d['confirmed_turns']==4 and d['busy']","assert d['text']=='Weather 34 C' and (d['html']==html if html else 'Weather 34 C' in d['html']) and d['confirmed_turns']==4 and d['busy']")
+    w=once(w,"    print('ALLSELF_MIRROR_FALLBACK_553_SELFTEST_OK')",'''    plain_only=json.dumps(dict(state='chat',marker='',text='Bạn đã nói:\\nalo\\nChatGPT đã nói:\\n<b>literal</b> & test',html='',mode='plain-fallback'))
+    with patch.object(web,'manual_target',return_value=t),patch.object(web,'js',return_value=plain_only),patch.object(web,'manual_display_count',return_value=0):
+        d=snapshot(manual=True)
+        assert '<strong>Bạn đã nói</strong>' in d['html'] and '&lt;b&gt;literal&lt;/b&gt; &amp; test' in d['html']
+        assert '<b>literal</b>' not in d['html']
+    print('ALLSELF_RICH_FALLBACK_555_SELFTEST_OK')
+    print('ALLSELF_MIRROR_FALLBACK_553_SELFTEST_OK')''')
+    return w
+edit('mirror.py',rich555)
+
+# Continue checking an uncertain receipt at a bounded cadence; never re-send.
+def swift555(w):
+    w=once(w,'if self.receiptChecks477<3 {self.nextCheck458=ProcessInfo.processInfo.systemUptime+12}','self.nextCheck458=ProcessInfo.processInfo.systemUptime+min(30,Double(4+self.receiptChecks477*2))')
+    return w
+edit('main.swift',swift555)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.36').replace('allself-457.','allself-536.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_536_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_536_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'536'")
-fd,tmp=tempfile.mkstemp(prefix='.allself536-',dir=out.parent)
+s=s.replace('4.57','5.37').replace('allself-457.','allself-537.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_537_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_537_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'537'")
+fd,tmp=tempfile.mkstemp(prefix='.allself537-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
