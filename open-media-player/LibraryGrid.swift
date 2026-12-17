@@ -770,7 +770,14 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit):nil
             // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
             // is still reflected in the existing gap metric.
-            func timed<T>(_ phase:String,_ work:()->T)->T{
+            // The scroll probe only exists during grid traversals. Attribute
+            // refresh work to ordinary scored UI actions as well, without
+            // changing the scroll probe's keys or the transaction policy.
+            func timed<T>(_ phase:String,regionKey:String?=nil,_ work:()->T)->T{
+                let started=OMPLibraryRegionPhases.clock()
+                defer{
+                    if let started{OMPLibraryRegionPhases.recordSince("grid:refresh:"+(regionKey ?? phase),started)}
+                }
                 guard let probe else{return work()}
                 return probe.measure(phase,work)
             }
@@ -791,7 +798,9 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             defer{
                 // An implicit scope is not a measured commit; end-to-end
                 // wake gaps still include the run-loop's eventual CA flush.
-                timed(deferredCommit ? "implicitScopeRestore":"transactionCommit"){finishTransaction()}
+                let phase=deferredCommit ? "implicitScopeRestore":"transactionCommit"
+                let regionKey=deferredCommit ? phase:(!hadPreviousRange ? "commitNoPreviousRange":(hasDirtyFocus ? "commitFocused":"commitOther"))
+                timed(phase,regionKey:regionKey){finishTransaction()}
             }
             // For pure scrolling, exchange outgoing and incoming rows on
             // the same document surface without a window detach/attach cycle.
