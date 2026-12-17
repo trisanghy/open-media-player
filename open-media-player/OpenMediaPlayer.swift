@@ -12056,19 +12056,23 @@ private let ompLegacyDirtyScrollCommit=ProcessInfo.processInfo.environment["OMP_
     UserDefaults.standard.bool(forKey:"media.library.legacyDirtyScrollCommit")
 private let ompLegacyStationaryDirtyScrollCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "moving_only" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyStationaryDirtyScrollCommit")
+// Retain the v7 active-scroll-only dirty policy for A/B and rollback.
+private let ompLegacyIdleStationaryDirtyCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "active_dirty" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyIdleStationaryDirtyCommit")
 private func ompGridUsesDeferredCommit(dirty:Bool,hasPreviousRange:Bool,legacy:Bool)->Bool{
     !dirty && hasPreviousRange && !legacy
 }
-private func ompGridCoalescesDirtyScroll(dirty:Bool,hasPreviousRange:Bool,rangeChanged:Bool,scrollBusy:Bool,hasFocus:Bool,legacy:Bool,stationaryRollback:Bool)->Bool{
-    dirty && hasPreviousRange && !hasFocus && !legacy && (rangeChanged || (scrollBusy && !stationaryRollback))
+private func ompGridCoalescesDirtyScroll(dirty:Bool,hasPreviousRange:Bool,rangeChanged:Bool,scrollBusy:Bool,hasFocus:Bool,legacy:Bool,stationaryRollback:Bool,idleStationaryRollback:Bool)->Bool{
+    dirty && hasPreviousRange && !hasFocus && !legacy && (rangeChanged || (!stationaryRollback && (scrollBusy || !idleStationaryRollback)))
 }
-private func ompGridDirtyCommitReason(hasPreviousRange:Bool,rangeChanged:Bool,scrollBusy:Bool,hasFocus:Bool,legacy:Bool,stationaryRollback:Bool)->String{
+private func ompGridDirtyCommitReason(hasPreviousRange:Bool,rangeChanged:Bool,scrollBusy:Bool,hasFocus:Bool,legacy:Bool,stationaryRollback:Bool,idleStationaryRollback:Bool)->String{
     if legacy{return "explicit_rollback"}
     if !hasPreviousRange{return "explicit_no_previous_range"}
     if hasFocus{return "explicit_focused"}
     if rangeChanged{return "implicit_dirty_scroll"}
     if stationaryRollback{return "explicit_stationary_rollback"}
-    return scrollBusy ? "implicit_dirty_stationary_scroll":"explicit_stationary_range"
+    if scrollBusy{return "implicit_dirty_stationary_scroll"}
+    return idleStationaryRollback ? "explicit_stationary_range":"implicit_dirty_idle_stationary"
 }
 private func ompGridTransactionEnd(deferred:Bool,begin:()->Void,commit:@escaping ()->Void,read:()->Bool,set:@escaping (Bool)->Void)->()->Void{
     if deferred{
@@ -12114,7 +12118,7 @@ private final class OMPGridScrollProbe{
         refreshMs+=ms;maxRefreshMs=max(maxRefreshMs,ms)
     }
     func report()->[String:Any]{
-        ["policy":"recycled-grid-refresh-v7","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":(ompLegacyStationaryDirtyScrollCommit ? "implicit_scroll_and_moving_dirty":"implicit_scroll_and_active_dirty")),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
+        ["policy":"recycled-grid-refresh-v8","dirtyTransactionCounts":dirtyTransactionCounts,"dirtyRefreshMaxMsByReason":dirtyRefreshMaxMs,"parkedPoolPolicy":ompLegacyGridParkedPool ? "detached_only":"hidden_attached_max2","transactionPolicy":ompLegacyRecycledGridCommit ? "explicit":(ompLegacyDirtyScrollCommit ? "implicit_pure_scroll":(ompLegacyStationaryDirtyScrollCommit ? "implicit_scroll_and_moving_dirty":(ompLegacyIdleStationaryDirtyCommit ? "implicit_scroll_and_active_dirty":"implicit_scroll_and_unfocused_dirty"))),"phaseTotalMs":phaseMs,"phaseMaxMs":phaseMaxMs,"phaseCounts":phaseCounts,"rootIdentityPolicy":ompLegacyRecycledRootIdentity ? "row":"context","refreshCount":refreshes,"dirtyRefreshCount":dirtyRefreshes,
          "createdHosts":created,"reusedHosts":reused,"rootRebinds":rebound,"frameWrites":frameWrites,
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
@@ -12257,8 +12261,11 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             // V298 measured all four dirty commits in stationary row ranges.
             // During native scroll activity, the overscan range may stay
             // unchanged even while the clip moves. Batch this case too,
-            // preserving dirty rebinds, focus and pool handling. Geometry
-            // and context changes still invalidate lastRange.
+            // preserving dirty rebinds, focus and pool handling. In .317 the
+            // remaining stationary commits cost 4.67/4.89 ms during grid
+            // traversals. Coalesce unfocused stationary updates even after
+            // the scroll activity window; preserve all rebinds and frames.
+            // Geometry and context changes still invalidate lastRange.
             let hadPreviousRange=lastRange != nil,rangeChanged=lastRange != range
             let hasDirtyFocus=updateExisting && (responder === self || responder?.isDescendant(of:self) == true)
             let dirtyRollback=updateExisting && (ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
@@ -12266,13 +12273,15 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let scrollBusy=updateExisting && hadPreviousRange && !rangeChanged && OMPScrollActivity.busy
             let deferredCommit=pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
                 hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
-                hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback)
+                hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
+                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit)
             dirty=false;lastRange=range
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
             let dirtyReason=probe != nil && updateExisting ? ompGridDirtyCommitReason(
                 hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
-                hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback):nil
+                hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
+                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit):nil
             // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
             // is still reflected in the existing gap metric.
             func timed<T>(_ phase:String,_ work:()->T)->T{
