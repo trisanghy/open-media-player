@@ -274,6 +274,9 @@ extension PlayerView{
                 }}.padding(.bottom,8)
             }
             if !snapshot.error.isEmpty{Text(snapshot.error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            Divider()
+            settingsToggle("Hide window at login","Start in the background when opened automatically at login.",value:$hideWindowAtLogin,strings:strings)
+                .disabled(!installed || !snapshot.enabled)
                 }
             }
             Divider()
@@ -591,7 +594,7 @@ extension PlayerView{
     // Refresh only for settings inputs, never playback-clock or hover changes.
     var settingsHostKey:[AnyHashable]{
         var key:[AnyHashable]=[AnyHashable(theme),AnyHashable(uiLanguage),AnyHashable(settingsShortcutRecording),
-            AnyHashable(installed),AnyHashable(alwaysOnTop),AnyHashable(avoidNotch),
+            AnyHashable(installed),AnyHashable(alwaysOnTop),AnyHashable(hideWindowAtLogin),AnyHashable(avoidNotch),
             AnyHashable(state.autoRefresh),AnyHashable(state.showRecommendations),AnyHashable(state.effectsEnabled),
             AnyHashable(state.reopenLastFile),AnyHashable(state.restoreLastPosition),AnyHashable(state.autoplayRestoredFile),
             AnyHashable(state.resumeUnfinishedVideos),AnyHashable(state.quickControls),AnyHashable(state.combinedQuickControls),

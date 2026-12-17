@@ -420,6 +420,7 @@ struct PlayerView: View {
     @OMPState var iptvAdvanced=false
     @Environment(\.layoutDirection) var libraryLayoutDirection
     @AppStorage("media.alwaysOnTop") var alwaysOnTop=false
+    @AppStorage("media.hideWindowAtLogin") var hideWindowAtLogin=false
     // ServiceManagement status may cross a system-service boundary. Keep
     // that read off main, and its result outside PlayerView's observed state.
     @OMPState var loginItemStatusQuery=OMPLoginItemStatus()

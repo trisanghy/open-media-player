@@ -14,6 +14,7 @@ import QuickLookThumbnailing
 import CryptoKit
 import ImageIO
 import ServiceManagement
+import Carbon
 import QuartzCore
 import Metal
 import MetalKit
@@ -25,6 +26,55 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     private var pending:[URL]=[]
     private var firstPendingUptime:TimeInterval?
     private var flushScheduled=false
+    // Capture the actual launch event, not the registered Login Items status:
+    // a normal Dock/Finder launch must remain visible even with both toggles on.
+    private var launchedAtLogin=false
+    private var launchFinished=false
+    private var mainWindowAppeared=false
+    private var explicitOpenRequested=false
+    private var loginHideScheduled=false
+    private var hiddenForLogin=false
+    private func captureLoginLaunch(){
+        guard let event=NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass,event.eventID == kAEOpenApplication else{return}
+        if event.paramDescriptor(forKeyword:keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem ||
+            event.paramDescriptor(forKeyword:keyAELaunchedAsLogInItem) != nil ||
+            event.attributeDescriptor(forKeyword:keyAELaunchedAsLogInItem) != nil{
+            launchedAtLogin=true
+        }
+    }
+    func applicationWillFinishLaunching(_ notification:Notification){
+        captureLoginLaunch()
+    }
+    func applicationDidFinishLaunching(_ notification:Notification){
+        captureLoginLaunch()
+        launchFinished=true
+        scheduleLoginHide()
+    }
+    func mainWindowDidAppear(){
+        mainWindowAppeared=true
+        scheduleLoginHide()
+    }
+    private func scheduleLoginHide(){
+        guard launchFinished,mainWindowAppeared,launchedAtLogin,!explicitOpenRequested,!loginHideScheduled,
+              !OMPLaunchFlags.ci,!OMPBenchmark.active,
+              UserDefaults.standard.bool(forKey:"media.hideWindowAtLogin") else{return}
+        loginHideScheduled=true
+        DispatchQueue.main.async{[weak self] in
+            guard let self,!self.explicitOpenRequested else{return}
+            self.hiddenForLogin=true
+            NSApp.hide(nil)
+        }
+    }
+    private func cancelLoginHideForExplicitOpen(){
+        explicitOpenRequested=true
+        guard hiddenForLogin else{return}
+        hiddenForLogin=false
+        if !OMPMainWindowReopen.shared.reopen(){
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps:true)
+        }
+    }
     private let legacyWindowAppearAttachment=UserDefaults.standard.bool(forKey:"media.startup.legacyWindowAppearAttachment")
     func attachBeforeWindow(_ state:PlayerState){
         guard !legacyWindowAppearAttachment else{return}
@@ -36,6 +86,7 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
         scheduleFlush()
     }
     private func recordIncoming(_ urls:[URL]){
+        cancelLoginHideForExplicitOpen()
         // Main-thread reservation changes only private state, not published UI.
         // Explicit Finder opens must win over automatic session restoration.
         if pending.isEmpty{firstPendingUptime=ProcessInfo.processInfo.systemUptime}
@@ -71,6 +122,8 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
         }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        explicitOpenRequested=true
+        hiddenForLogin=false
         // If the player exists, raise that exact window. Otherwise let SwiftUI
         // recreate its normal window scene through the default reopen handling.
         return !OMPMainWindowReopen.shared.reopen()
@@ -111,6 +164,7 @@ final class OMPAppPlayerOwner:ObservableObject{
             PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{
                 player.recordStartupElapsed("startup_window_appear_elapsed_ms")
                 fileOpenDelegate.attach(player)
+                fileOpenDelegate.mainWindowDidAppear()
             }.task {
             // DJ artwork is used only by the music long-press reveal.
             // Do not decode or draw it on the video cold-document path.
