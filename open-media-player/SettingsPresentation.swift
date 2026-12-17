@@ -25,6 +25,9 @@ import Darwin
 // A child panel is a real visible modal surface, not a synthetic sheet flag.
 // Keep the original sheet path available for comparison and rollback.
 final class OMPSettingsPanelWindow:NSPanel{
+    // Logical ownership for keyboard routing and diagnostics, not AppKit
+    // child-window attachment. Nil for the legacy child-panel A/B path.
+    weak var independentOwner:NSWindow?
     override var canBecomeKey:Bool{true}
 }
 // Dialog positions are local to each window and restored in screen coordinates.
@@ -224,10 +227,17 @@ extension View{
 }
 extension NSWindow{
     var ompSettingsPanel:NSWindow?{
-        childWindows?.first{ $0 is OMPSettingsPanelWindow && $0.isVisible }
+        childWindows?.first{ $0 is OMPSettingsPanelWindow && $0.isVisible } ??
+        NSApp.windows.first{window in
+            guard let panel=window as? OMPSettingsPanelWindow else{return false}
+            return panel.independentOwner === self && panel.isVisible
+        }
     }
     var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel ?? childWindows?.first{$0 is OMPMovableDialogWindow && $0.isVisible}}
-    var ompModalParent:NSWindow?{sheetParent ?? ((self is OMPSettingsPanelWindow || self is OMPMovableDialogWindow) ? parent:nil)}
+    var ompModalParent:NSWindow?{
+        sheetParent ?? (self as? OMPSettingsPanelWindow)?.independentOwner ??
+            ((self is OMPSettingsPanelWindow || self is OMPMovableDialogWindow) ? parent:nil)
+    }
 }
 // Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
@@ -260,6 +270,9 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
                       NSApp.keyWindow === sheet || NSApp.keyWindow === parent,
                       event.window === sheet || event.window === parent || event.window==nil else{return event}
             }else{
+                // Independent settings behaves like OCP: a click on the
+                // player is not a modal dismissal and is not consumed.
+                if (sheet as? OMPSettingsPanelWindow)?.independentOwner != nil{return event}
                 guard event.window === parent else{return event}
                 let point=parent.convertPoint(toScreen:event.locationInWindow)
                 guard parent.frame.contains(point),!sheet.frame.contains(point) else{return event}
@@ -721,18 +734,164 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
     }
     static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
 }
+// OCP-style independent utility presentation. AppKit owns ordering, window
+// dragging and chrome; no child attachment, live dimmer, modal event guard,
+// geometry reconciliation or hosting-controller root replacement.
+private final class OMPIndependentSettingsContent:ObservableObject{
+    @Published private(set) var value:AnyView
+    init(_ value:AnyView){self.value=value}
+    func refresh(_ next:AnyView){value=next}
+}
+private struct OMPIndependentSettingsRoot:View{
+    @ObservedObject var model:OMPIndependentSettingsContent
+    var body:some View{model.value}
+}
+private final class OMPIndependentSettingsHosting:NSHostingView<OMPIndependentSettingsRoot>{
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+}
+private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
+    @ObservedObject var presentation:OMPSettingsPresentation
+    let refreshKey:[AnyHashable]
+    let onOpen:()->Void
+    let sheet:(Binding<Bool>)->AnyView
+    final class Coordinator:NSObject,NSWindowDelegate{
+        weak var anchor:OMPSettingsNativeAnchorView?
+        var presentation:OMPSettingsPresentation?
+        var content:((Binding<Bool>)->AnyView)?
+        var onOpen:(()->Void)?
+        var key:[AnyHashable]=[]
+        var mountedKey:[AnyHashable]?
+        var panel:OMPSettingsPanelWindow?
+        var root:OMPIndependentSettingsContent?
+        var ownerClose:AnyCancellable?
+        var queued=false,active=true
+        func schedule(){
+            guard active,!queued else{return}
+            queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.queued=false
+                self.reconcile()
+            }
+        }
+        private func binding(_ model:OMPSettingsPresentation)->Binding<Bool>{
+            Binding(get:{model.presented},set:{if model.presented != $0{model.presented=$0}})
+        }
+        private func applyTheme(_ panel:NSWindow){
+            let theme=key.first?.base as? String ?? UserDefaults.standard.string(forKey:"media.theme") ?? "Graphite Purple"
+            panel.appearance=NSAppearance(named:theme=="Light Minimal" ? .aqua:.darkAqua)
+            let background=NSColor(OMPMusicPalette(theme:theme).dark)
+            if panel.backgroundColor != background{panel.backgroundColor=background}
+        }
+        func reconcile(){
+            guard active,let model=presentation else{return}
+            guard model.presented else{close();return}
+            guard let owner=anchor?.window,let content else{return}
+            if let panel,let root{
+                guard mountedKey != key else{return}
+                let phase=OMPSettingsNativePhases.clock()
+                mountedKey=key
+                applyTheme(panel)
+                root.refresh(content(binding(model)))
+                OMPSettingsNativePhases.mark("refreshSettingsContent",phase)
+                return
+            }
+            let phase=OMPSettingsNativePhases.clock()
+            let size=NSSize(width:760,height:500)
+            let panel=OMPSettingsPanelWindow(contentRect:NSRect(origin:.zero,size:size),
+                styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.independentOwner=owner
+            panel.delegate=self
+            panel.title=I18n.text("Settings")
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent=true
+            panel.titlebarSeparatorStyle = .none
+            panel.isReleasedWhenClosed=false
+            panel.hidesOnDeactivate=false
+            panel.isFloatingPanel=false
+            panel.becomesKeyOnlyIfNeeded=false
+            panel.isMovableByWindowBackground=true
+            panel.isRestorable=false
+            panel.animationBehavior = .none
+            panel.collectionBehavior.insert(.fullScreenAuxiliary)
+            panel.standardWindowButton(.closeButton)?.isHidden=true
+            panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
+            panel.standardWindowButton(.zoomButton)?.isHidden=true
+            // Same opaque theme canvas as OCP/KSO. No artwork or extra
+            // live desktop sampling behind this settings window.
+            panel.isOpaque=true
+            applyTheme(panel)
+            let root=OMPIndependentSettingsContent(content(binding(model)))
+            let host=OMPIndependentSettingsHosting(rootView:OMPIndependentSettingsRoot(model:root))
+            if #available(macOS 13.0,*){host.sizingOptions=[]}
+            panel.contentView=host
+            panel.setContentSize(size)
+            let origin=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
+            panel.setFrameOrigin(OMPPopupWindowPosition.restored("settings",size:panel.frame.size,fallback:origin,screen:owner.screen))
+            self.root=root;self.panel=panel;mountedKey=key
+            ownerClose=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner)
+                .sink{[weak self,weak model] _ in model?.presented=false;self?.schedule()}
+            OMPSettingsNativePhases.mark("createIndependentHostingWindow",phase)
+            let ordering=OMPSettingsNativePhases.clock()
+            panel.makeKeyAndOrderFront(nil)
+            OMPSettingsNativePhases.mark("independentPanelOrder",ordering)
+            onOpen?()
+        }
+        func windowShouldClose(_ sender:NSWindow)->Bool{
+            presentation?.presented=false
+            schedule()
+            return false
+        }
+        func close(){
+            guard let panel else{return}
+            OMPPopupWindowPosition.save(panel,id:"settings")
+            ownerClose=nil
+            self.panel=nil;root=nil;mountedKey=nil
+            panel.delegate=nil;panel.independentOwner=nil
+            panel.orderOut(nil)
+            panel.contentView=nil
+            panel.close()
+        }
+        func stop(){
+            active=false;close()
+            anchor?.moved=nil;anchor=nil
+            presentation=nil;content=nil;onOpen=nil
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator()}
+    func makeNSView(context:Context)->OMPSettingsNativeAnchorView{
+        let view=OMPSettingsNativeAnchorView(frame:.zero),c=context.coordinator
+        c.anchor=view
+        view.moved={[weak c] in c?.schedule()}
+        updateNSView(view,context:context)
+        return view
+    }
+    func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
+        let c=context.coordinator
+        c.presentation=presentation;c.content=sheet;c.onOpen=onOpen;c.key=refreshKey
+        if presentation.presented{
+            if c.panel==nil || c.mountedKey != refreshKey{c.schedule()}
+        }else if c.panel != nil{c.schedule()}
+    }
+    static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
+}
+
 struct OMPSettingsSheetAnchor:View{
     let presentation:OMPSettingsPresentation
     let refreshKey:[AnyHashable]
     let onOpen:()->Void
     let sheet:(Binding<Bool>)->AnyView
     private static let legacy=UserDefaults.standard.bool(forKey:"media.settings.legacySwiftUISheet")
+    private static let legacyNative=["sheet","child_panel"].contains(ProcessInfo.processInfo.environment["OMP_SETTINGS_ENGINE"] ?? "") ||
+        UserDefaults.standard.bool(forKey:"media.settings.useNativeSheet")
     var body:some View{
         Group{
             if Self.legacy{
                 OMPLegacySettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
-            }else{
+            }else if Self.legacyNative{
                 OMPNativeSettingsSheetAnchor(presentation:presentation,refreshKey:refreshKey,onOpen:onOpen,sheet:sheet)
+            }else{
+                OMPIndependentSettingsAnchor(presentation:presentation,refreshKey:refreshKey,onOpen:onOpen,sheet:sheet)
             }
         }.frame(width:0,height:0).accessibilityHidden(true)
     }

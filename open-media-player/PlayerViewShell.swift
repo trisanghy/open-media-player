@@ -53,7 +53,7 @@ extension PlayerView{
                 }
             }
         }.frame(width:760,height:500)
-            .ompPopupSurface(theme:theme)
+            .background(dark)
             .foregroundStyle(Color.primary)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)

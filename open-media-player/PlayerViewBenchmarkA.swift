@@ -90,7 +90,7 @@ extension PlayerView{
             if step=="settings_open" || step=="settings_close"{
                 row["nativeSheetAttached"]=window.attachedSheet != nil
                 row["nativeSettingsVisible"]=window.ompModalChild != nil
-                row["settingsEngine"]=window.ompSettingsPanel != nil ? "child_panel":(window.attachedSheet != nil ? "sheet":"closed")
+                row["settingsEngine"]=(window.ompSettingsPanel as? OMPSettingsPanelWindow)?.independentOwner != nil ? "independent_panel":(window.ompSettingsPanel != nil ? "child_panel":(window.attachedSheet != nil ? "sheet":"closed"))
                 row["settingsNativePhasesMs"]=OMPSettingsNativePhases.finish()
             }
             if !settingsAction{row["libraryRegionPhases"]=OMPLibraryRegionPhases.finish()}

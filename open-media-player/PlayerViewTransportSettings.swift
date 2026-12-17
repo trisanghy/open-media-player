@@ -612,7 +612,7 @@ extension PlayerView{
                 Image(systemName:"gearshape").font(.title2).foregroundStyle(accent)
                 Text(strings.text("Settings")).font(.title2.bold())
                 Spacer(minLength:8)
-            }.frame(maxHeight:.infinity).overlay{OMPSettingsTitleDrag()}
+            }.frame(maxHeight:.infinity)
             Button(strings.text("Done")){showMetadata=false}.buttonStyle(.borderedProminent).keyboardShortcut(.cancelAction)
         }.padding(.horizontal,18)
             .frame(height:56,alignment:.center)
