@@ -210,6 +210,7 @@ struct PlayerView: View {
     @AppStorage("media.theme") var theme = "Graphite Purple"
     @AppStorage("media.albumArtworkBackground") var albumArtworkBackground=true
     @OMPState var artworkTint:OMPArtworkTint?=nil
+    @OMPState var artworkTintCover:NSImage?=nil
     @OMPState var query = ""
     @OMPState var showURL = false
     @OMPState var showStreamSources=false
@@ -460,7 +461,20 @@ struct PlayerView: View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
         AnyView(playerPrimaryPresentation
         .onReceive(state.coverState.images){image in
-            let next=OMPArtworkTint.sample(image)
+            // No image decode, rendering or synchronous palette computation
+            // in the playback engine's synchronous artwork notification.
+            if artworkTintCover !== image{artworkTintCover=image}
+        }
+        .task(id:artworkTintCover.map{ObjectIdentifier($0)}){
+            let cover=artworkTintCover
+            guard let cover else{artworkTint=nil;return}
+            // Reuse the small prepared backdrop; never sample the full cover
+            // on the UI thread. A cancelled old song cannot repaint the new one.
+            let texture=await OMPCoverBackdropTexture.prepare(cover,light:false)
+            guard !Task.isCancelled,artworkTintCover === cover else{return}
+            let source=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            let next=await Task.detached(priority:.utility){OMPArtworkTint.sample(source)}.value
+            guard !Task.isCancelled,artworkTintCover === cover else{return}
             if artworkTint != next{artworkTint=next}
         }
         .tint(accent)

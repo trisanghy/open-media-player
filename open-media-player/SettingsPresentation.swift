@@ -36,7 +36,7 @@ private enum OMPUtilityForeground{
         panel.level=owner.level
         if NSApp.isActive{
             if owner.isMiniaturized{owner.deminiaturize(nil)}
-            owner.orderFront(nil)
+            if !owner.isVisible{owner.orderFront(nil)}
         }
         if panel.parent !== owner{
             panel.parent?.removeChildWindow(panel)
@@ -211,13 +211,10 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 self.binding?.wrappedValue=false
                 self.dismiss(notify:true)
             }
-            monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown,.leftMouseUp,.rightMouseUp,.otherMouseUp,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel,.magnify,.rotate,.swipe,.keyDown,.keyUp]){[weak owner,weak panel] event in
-                guard let owner,let panel,panel.isVisible,event.window === owner else{return event}
-                if panel.ompModalChild != nil || NSApp.modalWindow != nil{return nil}
-                if [.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type){return event}
-                if event.type == .keyDown && event.keyCode==53{return event}
-                return nil
-            }
+            // This utility is not a modal sheet. Do not intercept the
+            // player's mouse-up, drag, key-up or scroll sequences. Swallowing
+            // only the end of a sequence leaves controls in a stuck state.
+            // AppKit routes real modal sheets and the panel's own events.
             mountedKey=refreshKey
             OMPUtilityForeground.attach(panel,to:owner)
         }
@@ -317,9 +314,16 @@ private struct OMPSheetDismissMonitor:NSViewRepresentable{
         func handle(_ event:NSEvent)->NSEvent?{
             guard isPresented(),!dismissalBlocked,NSApp.isActive,
                   let sheet=anchor?.window,let parent=sheet.ompModalParent,
-                  parent.ompModalChild === sheet,sheet.isVisible,
-                  sheet.ompModalChild==nil,
+                  sheet.isVisible,sheet.ompModalChild==nil,
                   NSApp.modalWindow==nil || NSApp.modalWindow === sheet else{return event}
+            let independent=(sheet as? OMPSettingsPanelWindow)?.independentOwner != nil ||
+                (sheet as? OMPMovableDialogWindow)?.independentOwner != nil
+            // An independent panel may only dismiss itself via Escape while
+            // it owns the keyboard. Never consume clicks on the main player.
+            if independent{
+                guard event.type == .keyDown,NSApp.keyWindow === sheet,
+                      event.window === sheet || event.window==nil else{return event}
+            }else if parent.ompModalChild !== sheet{return event}
             if event.type == .keyDown{
                 guard !shortcutRecording,event.keyCode==53,
                       event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty,

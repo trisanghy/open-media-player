@@ -28,8 +28,8 @@ struct OMPArtworkTint:Hashable{
     let red:Double
     let green:Double
     let blue:Double
-    static func sample(_ image:NSImage?)->Self?{
-        guard let image,let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
+    static func sample(_ source:CGImage?)->Self?{
+        guard let cg=source else{return nil}
         let side=8
         var bytes=[UInt8](repeating:0,count:side*side*4)
         let ok=bytes.withUnsafeMutableBytes{ (raw:UnsafeMutableRawBufferPointer) -> Bool in

@@ -370,14 +370,29 @@ enum OMPCoverBackdropTexture{
             parameters:[kCIInputRadiusKey:Double(max(width,height))*(light ? 0.18:0.21)]).cropped(to:input.extent)
         return context.createCGImage(filtered,from:input.extent)
     }
+    private struct PreparationKey:Hashable{
+        let cover:ObjectIdentifier
+        let light:Bool
+    }
+    // All visible consumers await the same bounded raster job. Opening a
+    // utility window during a song change must not enqueue another CI blur.
+    @MainActor private static var inFlight:[PreparationKey:Task<NSImage?,Never>]=[:]
     @MainActor static func prepare(_ cover:NSImage,light:Bool) async ->NSImage?{
         if let hit=cached(cover,light:light){return hit}
-        guard let source=cover.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
-        let rendered=await Task.detached(priority:.utility){render(source,light:light)}.value
-        guard let rendered else{return nil}
-        let image=NSImage(cgImage:rendered,size:NSSize(width:CGFloat(rendered.width),height:CGFloat(rendered.height)))
-        (light ? lightCache:darkCache).setObject(image,forKey:cover,cost:rendered.width*rendered.height*4)
-        return image
+        let key=PreparationKey(cover:ObjectIdentifier(cover),light:light)
+        if let pending=inFlight[key]{return await pending.value}
+        let job=Task { @MainActor () -> NSImage? in
+            guard let source=cover.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
+            let rendered=await Task.detached(priority:.utility){render(source,light:light)}.value
+            guard let rendered else{return nil}
+            let image=NSImage(cgImage:rendered,size:NSSize(width:CGFloat(rendered.width),height:CGFloat(rendered.height)))
+            (light ? lightCache:darkCache).setObject(image,forKey:cover,cost:rendered.width*rendered.height*4)
+            return image
+        }
+        inFlight[key]=job
+        let result=await job.value
+        inFlight[key]=nil
+        return result
     }
 }
 struct OMPCoverBackdrop:View,Equatable{
