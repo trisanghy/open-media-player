@@ -13,6 +13,7 @@ import QuickLookThumbnailing
 import CryptoKit
 import ImageIO
 import ServiceManagement
+import Carbon
 import QuartzCore
 import Metal
 import MetalKit
@@ -18367,7 +18368,7 @@ struct PlayerView: View {
                                 ForEach(state.folderPaths.filter{state.folderVisible($0)},id:\.self){path in
                                     Button(URL(fileURLWithPath:path).lastPathComponent){folderFilter=path;clearMediaSelection()}
                                 }
-                            }label:{Label(I18n.text("Folders"),systemImage:"folder").padding(.horizontal,6)}
+                            }label:{Label(I18n.text("Folders"),systemImage:"folder").ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden)
                             Button{showFolders=true}label:{Label(I18n.text("Manage folders"),systemImage:"folder").padding(.horizontal,5)}.controlSize(.large)
                         }
                     }
@@ -18521,10 +18522,7 @@ struct PlayerView: View {
                 }
             }else{
                 HStack{
-                    Picker(I18n.text("Sort by"),selection:$collectionSort){
-                        Text(I18n.text("Created order")).tag("source")
-                        Text(I18n.text("Name")).tag("name")
-                    }.labelsHidden().frame(width:140)
+                    OMPSidebarChoiceMenu(title:I18n.text("Sort by"),selection:$collectionSort,options:[("source",I18n.text("Created order")),("name",I18n.text("Name"))],accent:accent).frame(width:140)
                     Spacer()
                     Text(I18n.text("{0} collections",String(collectionRows.count))).font(.caption).foregroundStyle(.secondary)
                 }
@@ -18558,16 +18556,8 @@ struct PlayerView: View {
     }
     private var iptvFolderToolbar:some View{
         HStack(spacing:8){
-            Picker(I18n.text("Folder order"),selection:$iptvFolderSort){
-                Text(I18n.text("Source order")).tag("source")
-                Text(I18n.text("Name")).tag("name")
-                Text(I18n.text("Custom order")).tag("custom")
-            }.labelsHidden().frame(width:130).help(I18n.text("Folder order"))
-            Picker(I18n.text("Channel order"),selection:$iptvChannelSort){
-                Text(I18n.text("Source order")).tag("source")
-                Text("A–Z").tag("name")
-                Text("Z–A").tag("name-desc")
-            }.labelsHidden().frame(width:115).help(I18n.text("Channel order"))
+            OMPSidebarChoiceMenu(title:I18n.text("Folder order"),selection:$iptvFolderSort,options:[("source",I18n.text("Source order")),("name",I18n.text("Name")),("custom",I18n.text("Custom order"))],accent:accent).frame(width:130).help(I18n.text("Folder order"))
+            OMPSidebarChoiceMenu(title:I18n.text("Channel order"),selection:$iptvChannelSort,options:[("source",I18n.text("Source order")),("name","A–Z"),("name-desc","Z–A")],accent:accent).frame(width:115).help(I18n.text("Channel order"))
             icon("square.grid.2x2","Grid view"){iptvGrid=true}.foregroundStyle(iptvGrid ? accent:Color.secondary)
             icon("list.bullet","List view"){iptvGrid=false}.foregroundStyle(!iptvGrid ? accent:Color.secondary)
             Spacer(minLength:0)
@@ -18658,7 +18648,7 @@ struct PlayerView: View {
                         Button(I18n.text("Import M3U file")){state.chooseStreamFiles()}
                         Button(I18n.text("Import playlist URL")){beginListEditor("url")}
                         Button(I18n.text("Add URL")){beginListEditor("channel")}
-                    }label:{Label(I18n.text("Import playlist"),systemImage:"plus")}.disabled(state.importingStream)
+                    }label:{Label(I18n.text("Import playlist"),systemImage:"plus").ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden).disabled(state.importingStream)
                 }
             }
             OMPScrollView(.horizontal,showsIndicators:false){
@@ -18673,7 +18663,7 @@ struct PlayerView: View {
                                 Button(source.name){savedListID=nil;sourceID=source.id;channelGroup=""}
                             }
                         }
-                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? I18n.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1)}.frame(maxWidth:190)
+                    }label:{Label(selectedSaved?.name ?? selectedSource?.name ?? I18n.text(isIPTVManager ? "All channels":"All saved playlists"),systemImage:"list.bullet").lineLimit(1).ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(maxWidth:190)
                     if isIPTVManager{
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
@@ -18704,10 +18694,7 @@ struct PlayerView: View {
             }
             HStack{
                 let groups=managementBaseGroups.map(\.id)
-                Picker(I18n.text("Channel group"),selection:$channelGroup){
-                    Text(I18n.text("All groups")).tag("")
-                    ForEach(groups,id:\.self){Text(groupName($0)).tag($0)}
-                }.labelsHidden().frame(width:160)
+                OMPSidebarChoiceMenu(title:I18n.text("Channel group"),selection:$channelGroup,options:[("",I18n.text("All groups"))]+groups.map{($0,groupName($0))},accent:accent).frame(width:160)
                 Button{channelFavorites.toggle()}label:{Label(I18n.text("Favorites"),systemImage:channelFavorites ? "heart.fill":"heart")}.foregroundStyle(channelFavorites ? accent:Color.primary)
                 Spacer()
                 Text(I18n.text("{0} items",String(rows.count))).font(.caption).foregroundStyle(.secondary)
@@ -19041,6 +19028,7 @@ struct PlayerView: View {
     }
 
     @AppStorage("media.alwaysOnTop") private var alwaysOnTop=false
+    @AppStorage("media.hideWindowAtLogin") private var hideWindowAtLogin=false
     // ServiceManagement status may cross a system-service boundary. Keep
     // that read off main, and its result outside PlayerView's observed state.
     @OMPState private var loginItemStatusQuery=OMPLoginItemStatus()
@@ -19096,6 +19084,9 @@ struct PlayerView: View {
                 }}.padding(.bottom,8)
             }
             if !snapshot.error.isEmpty{Text(snapshot.error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+            Divider()
+            settingsToggle("Hide window at login","Start in the background when opened automatically at login.",value:$hideWindowAtLogin)
+                .disabled(!installed || !snapshot.enabled)
                 }
             }
             Divider()
@@ -21519,6 +21510,55 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
     private var pending:[URL]=[]
     private var firstPendingUptime:TimeInterval?
     private var flushScheduled=false
+    // Capture the actual launch event, not the registered Login Items status:
+    // a normal Dock/Finder launch must remain visible even with both toggles on.
+    private var launchedAtLogin=false
+    private var launchFinished=false
+    private var mainWindowAppeared=false
+    private var explicitOpenRequested=false
+    private var loginHideScheduled=false
+    private var hiddenForLogin=false
+    private func captureLoginLaunch(){
+        guard let event=NSAppleEventManager.shared().currentAppleEvent,
+              event.eventClass == kCoreEventClass,event.eventID == kAEOpenApplication else{return}
+        if event.paramDescriptor(forKeyword:keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem ||
+            event.paramDescriptor(forKeyword:keyAELaunchedAsLogInItem) != nil ||
+            event.attributeDescriptor(forKeyword:keyAELaunchedAsLogInItem) != nil{
+            launchedAtLogin=true
+        }
+    }
+    func applicationWillFinishLaunching(_ notification:Notification){
+        captureLoginLaunch()
+    }
+    func applicationDidFinishLaunching(_ notification:Notification){
+        captureLoginLaunch()
+        launchFinished=true
+        scheduleLoginHide()
+    }
+    func mainWindowDidAppear(){
+        mainWindowAppeared=true
+        scheduleLoginHide()
+    }
+    private func scheduleLoginHide(){
+        guard launchFinished,mainWindowAppeared,launchedAtLogin,!explicitOpenRequested,!loginHideScheduled,
+              !OMPLaunchFlags.ci,!OMPBenchmark.active,
+              UserDefaults.standard.bool(forKey:"media.hideWindowAtLogin") else{return}
+        loginHideScheduled=true
+        DispatchQueue.main.async{[weak self] in
+            guard let self,!self.explicitOpenRequested else{return}
+            self.hiddenForLogin=true
+            NSApp.hide(nil)
+        }
+    }
+    private func cancelLoginHideForExplicitOpen(){
+        explicitOpenRequested=true
+        guard hiddenForLogin else{return}
+        hiddenForLogin=false
+        if !OMPMainWindowReopen.shared.reopen(){
+            NSApp.unhide(nil)
+            NSApp.activate(ignoringOtherApps:true)
+        }
+    }
     private let legacyWindowAppearAttachment=UserDefaults.standard.bool(forKey:"media.startup.legacyWindowAppearAttachment")
     func attachBeforeWindow(_ state:PlayerState){
         guard !legacyWindowAppearAttachment else{return}
@@ -21530,6 +21570,7 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
         scheduleFlush()
     }
     private func recordIncoming(_ urls:[URL]){
+        cancelLoginHideForExplicitOpen()
         // Main-thread reservation changes only private state, not published UI.
         // Explicit Finder opens must win over automatic session restoration.
         if pending.isEmpty{firstPendingUptime=ProcessInfo.processInfo.systemUptime}
@@ -21565,6 +21606,8 @@ final class OMPFileOpenDelegate:NSObject,NSApplicationDelegate{
         }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        explicitOpenRequested=true
+        hiddenForLogin=false
         // If the player exists, raise that exact window. Otherwise let SwiftUI
         // recreate its normal window scene through the default reopen handling.
         return !OMPMainWindowReopen.shared.reopen()
@@ -21605,6 +21648,7 @@ private final class OMPAppPlayerOwner:ObservableObject{
             PlayerView(state:player).onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in player.prepareForTermination()}.onAppear{
                 player.recordStartupElapsed("startup_window_appear_elapsed_ms")
                 fileOpenDelegate.attach(player)
+                fileOpenDelegate.mainWindowDidAppear()
             }.task {
             // DJ artwork is used only by the music long-press reveal.
             // Do not decode or draw it on the video cold-document path.
@@ -21647,5 +21691,41 @@ struct OMPSidebarActionStyle:ButtonStyle{
                 .contentShape(RoundedRectangle(cornerRadius:8))
                 .onHover{hovered=$0}
         }
+    }
+}
+
+
+private extension View{
+    func ompSidebarMenuLabel(accent:Color)->some View{
+        HStack(spacing:6){
+            self
+            Image(systemName:"chevron.down").font(.system(size:10,weight:.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal,8).frame(minHeight:30)
+        .foregroundStyle(Color.primary)
+        .background(accent.opacity(0.09),in:RoundedRectangle(cornerRadius:8))
+        .contentShape(RoundedRectangle(cornerRadius:8))
+    }
+}
+private struct OMPSidebarChoiceMenu:View{
+    let title:String
+    @Binding var selection:String
+    let options:[(String,String)]
+    let accent:Color
+    private var selectedTitle:String{options.first(where:{$0.0==selection})?.1 ?? title}
+    var body:some View{
+        Menu{
+            ForEach(options.indices,id:\.self){index in
+                Button{selection=options[index].0}label:{
+                    if selection==options[index].0{Label(options[index].1,systemImage:"checkmark")}
+                    else{Text(options[index].1)}
+                }
+            }
+        }label:{
+            Text(selectedTitle).lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
+                .ompSidebarMenuLabel(accent:accent)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .accessibilityLabel(title).accessibilityValue(selectedTitle)
     }
 }
