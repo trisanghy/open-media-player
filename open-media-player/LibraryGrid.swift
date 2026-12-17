@@ -610,6 +610,15 @@ final class OMPGridScrollProbe{
          "refreshTotalMs":refreshMs,"refreshMaxMs":maxRefreshMs]
     }
 }
+// Measure deferred AppKit hosting work separately from synchronous refresh.
+@available(macOS 13.0,*)
+private final class OMPMeasuredGridRowHost:NSHostingView<AnyView>{
+    override func layout(){
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("grid:rowHostLayout",phase)}
+        super.layout()
+    }
+}
 @available(macOS 13.0,*)
 struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let rows:[OMPLibraryGridRow]
@@ -687,6 +696,8 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         }
         override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
         override func layout(){
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("grid:surfaceLayout",phase)}
             super.layout()
             let size=bounds.size
             if ompLegacyRecycledLayoutSchedule || dirty || lastRange == nil || lastSurfaceSize != size{
@@ -858,7 +869,14 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     else if let reused=pool.popLast(){host=reused;bindRow(host,index);if probe != nil{reusedCount+=1;rebound+=1}}
                     else{
                         let root=timed("makeRow"){makeRow(index)}
-                        host=timed("hostCreate"){let view=NSHostingView(rootView:root);view.sizingOptions=[];return view}
+                        host=timed("hostCreate"){
+                            // Keep the production host type unchanged outside the local benchmark.
+                            let view:NSHostingView<AnyView>
+                            if OMPBenchmark.directory != nil{view=OMPMeasuredGridRowHost(rootView:root)}
+                            else{view=NSHostingView(rootView:root)}
+                            view.sizingOptions=[]
+                            return view
+                        }
                         if probe != nil{created+=1}
                     }
                     timed("frame"){host.frame=target};if probe != nil{frameWrites+=1}

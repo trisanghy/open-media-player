@@ -827,6 +827,11 @@ private struct OMPIndependentSettingsRoot:View{
     var body:some View{model.value.disclosureGroupStyle(OMPFullRowDisclosureStyle())}
 }
 private final class OMPIndependentSettingsHosting:NSHostingView<OMPIndependentSettingsRoot>{
+    override func layout(){
+        let phase=OMPSettingsNativePhases.clock()
+        defer{OMPSettingsNativePhases.mark("independentHostingLayout",phase)}
+        super.layout()
+    }
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
 }
 private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
