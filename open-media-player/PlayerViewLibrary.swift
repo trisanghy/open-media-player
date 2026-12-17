@@ -316,7 +316,6 @@ extension PlayerView{
         HStack(spacing:8){
             Button{toggleGroup(folder.id)}label:{
                 HStack(spacing:8){
-                    Image(systemName:expanded ? "chevron.down":"chevron.right")
                     Image(systemName:expanded ? "folder.fill":"folder").foregroundStyle(accent)
                     Text(groupName(folder.id)).font(.headline).lineLimit(1)
                     Text(String(folder.entries.count)).font(.caption).foregroundStyle(.secondary)

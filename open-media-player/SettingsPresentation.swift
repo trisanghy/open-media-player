@@ -29,6 +29,24 @@ final class OMPSettingsPanelWindow:NSPanel{
     weak var independentOwner:NSWindow?
     override var canBecomeKey:Bool{true}
 }
+// Explicit foreground requests are one-shot. No reparenting, timer or level
+// polling: preserve the independent, user-confirmed smooth hosting path.
+extension NSWindow{
+    func ompRaiseUtility(_ id:String){
+        guard NSApp.modalWindow==nil else{return}
+        let target=NSApp.windows.first{window in
+            if id=="settings",let panel=window as? OMPSettingsPanelWindow{return panel.independentOwner === self && panel.isVisible}
+            if let panel=window as? OMPMovableDialogWindow{return panel.independentOwner === self && panel.dialogID==id && panel.isVisible}
+            return false
+        }
+        if let target{target.ompPresentInForeground(owner:self)}
+    }
+    func ompPresentInForeground(owner:NSWindow){
+        if level != owner.level{level=owner.level}
+        if !NSApp.isActive,owner.isVisible{NSApp.activate(ignoringOtherApps:true)}
+        makeKeyAndOrderFront(nil)
+    }
+}
 // Legacy modal child-panel engine may still need level synchronization.
 extension NSWindow{
     func ompSyncUtilityLevels(){
@@ -159,7 +177,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 }
                 return
             }
-            if owner.ompModalChild != nil || NSApp.modalWindow != nil{
+            if owner.attachedSheet != nil || NSApp.modalWindow != nil{
                 if retryObserver==nil{
                     retryObserver=NotificationCenter.default.publisher(for:NSWindow.didBecomeKeyNotification,object:owner)
                         .merge(with:NotificationCenter.default.publisher(for:NSWindow.didEndSheetNotification,object:owner))
@@ -210,8 +228,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             // Independent native panel, like the known-smooth Settings host.
             // Match the initial level for floating owners without child attachment
             // or continuous level synchronization while the panel is visible.
-            panel.level=owner.level
-            panel.makeKeyAndOrderFront(nil)
+            panel.ompPresentInForeground(owner:owner)
         }
         func windowShouldClose(_ sender:NSWindow)->Bool{
             guard sender === panel else{return true}
@@ -800,7 +817,7 @@ private final class OMPIndependentSettingsContent:ObservableObject{
 }
 private struct OMPIndependentSettingsRoot:View{
     @ObservedObject var model:OMPIndependentSettingsContent
-    var body:some View{model.value}
+    var body:some View{model.value.disclosureGroupStyle(OMPFullRowDisclosureStyle())}
 }
 private final class OMPIndependentSettingsHosting:NSHostingView<OMPIndependentSettingsRoot>{
     override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
@@ -888,7 +905,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
                 .sink{[weak self,weak model] _ in model?.presented=false;self?.schedule()}
             OMPSettingsNativePhases.mark("createIndependentHostingWindow",phase)
             let ordering=OMPSettingsNativePhases.clock()
-            panel.makeKeyAndOrderFront(nil)
+            panel.ompPresentInForeground(owner:owner)
             OMPSettingsNativePhases.mark("independentPanelOrder",ordering)
             onOpen?()
         }

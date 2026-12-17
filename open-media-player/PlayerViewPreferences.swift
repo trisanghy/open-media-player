@@ -664,7 +664,7 @@ extension PlayerView{
                 transportIcon(state.playing ? "pause.fill":"play.fill","Play / Pause",action:state.toggle)
                 transportIcon("stop.fill","Stop",action:state.stop)
                 transportIcon("forward.end.fill","Next",action:state.next)
-                transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
+                transportModeIcon(state.repeatMode.symbol,state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 Text(trackName).font(.caption.weight(.medium)).lineLimit(1)
                 Spacer(minLength:8)
                 OMPVolumeReader(model:state.volumeState,setVolume:{state.volume=$0}){value,binding in

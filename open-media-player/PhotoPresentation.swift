@@ -34,10 +34,13 @@ struct OMPFolderRow:View{
     var body:some View{
         VStack(alignment:.leading,spacing:5){
             HStack(spacing:8){
-                Button{if !expanded{children=state.childFolders(path)};expanded.toggle()}label:{Image(systemName:expanded ? "chevron.down":"chevron.right").frame(width:22,height:28).contentShape(Rectangle())}.buttonStyle(.plain)
-                Image(systemName:"folder").foregroundStyle(accent)
-                VStack(alignment:.leading,spacing:3){Text(URL(fileURLWithPath:path).lastPathComponent).font(.system(size:13,weight:.medium)).lineLimit(1);if depth==0{Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1)}}
-                Spacer(minLength:5)
+                Button{if !expanded{children=state.childFolders(path)};expanded.toggle()}label:{
+                    HStack(spacing:8){
+                        Image(systemName:expanded ? "folder.fill":"folder").foregroundStyle(accent)
+                        VStack(alignment:.leading,spacing:3){Text(URL(fileURLWithPath:path).lastPathComponent).font(.system(size:13,weight:.medium)).lineLimit(1);if depth==0{Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1)}}
+                        Spacer(minLength:5)
+                    }.frame(maxWidth:.infinity,minHeight:28,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityValue(expanded ? Text("Expanded"):Text("Collapsed"))
                 Toggle(I18n.text("Show folder"),isOn:Binding(get:{state.folderVisible(path) && !state.folderHiddenByParent(path)},set:{state.setFolderVisible(path,$0);onChange()})).toggleStyle(.switch).labelsHidden().disabled(state.folderHiddenByParent(path)).help(I18n.text("Show folder"))
                 if let onRemove{Button(action:onRemove){Image(systemName:"minus.circle")}.buttonStyle(.plain).help(I18n.text("Remove folder"))}
             }.padding(7).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))

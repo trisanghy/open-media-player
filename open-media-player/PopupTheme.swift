@@ -75,6 +75,19 @@ struct OMPMusicPalette {
 }
 // Shared translucent UI surfaces take their color from the already-rendered
 // artwork underneath. No material, extra blur, or artwork observer is needed.
+// A disclosure is a full-width button; no tiny arrow or nested tap gesture.
+struct OMPFullRowDisclosureStyle:DisclosureGroupStyle{
+    func makeBody(configuration:Configuration)->some View{
+        VStack(alignment:.leading,spacing:8){
+            Button{configuration.isExpanded.toggle()}label:{
+                configuration.label.frame(maxWidth:.infinity,alignment:.leading)
+                    .padding(.vertical,7).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityValue(configuration.isExpanded ? Text("Expanded"):Text("Collapsed"))
+            if configuration.isExpanded{configuration.content.frame(maxWidth:.infinity,alignment:.leading)}
+        }
+    }
+}
 enum OMPControlSurface{
     static var card:Color{Color.primary.opacity(0.085)}
     static var field:Color{Color.primary.opacity(0.075)}
@@ -150,6 +163,7 @@ extension View{
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
         // Native popover ordering belongs to AppKit; do not mutate its window level on view updates.
+        .disclosureGroupStyle(OMPFullRowDisclosureStyle())
         .accentColor((palette ?? OMPMusicPalette(theme:theme)).accent)
         .tint((palette ?? OMPMusicPalette(theme:theme)).accent)
         .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)

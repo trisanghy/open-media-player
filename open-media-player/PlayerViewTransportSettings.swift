@@ -120,7 +120,7 @@ extension PlayerView{
                     transportIcon("backward.end.fill","Previous",action:state.previous)
                     Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20*s,weight:.semibold)).foregroundStyle(.white).frame(width:48*s,height:48*s).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Circle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Play / Pause"))
                     transportIcon("forward.end.fill","Next",action:state.next)
-                    transportModeIcon(state.repeatMode == .one ? "repeat.1":"repeat",state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
+                    transportModeIcon(state.repeatMode.symbol,state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
                 }.frame(height:topRowHeight).padding(.top,topShift)
                 Group{
                     if state.current?.kind == .photos{
@@ -519,8 +519,7 @@ extension PlayerView{
                         var keys=openManagedGroups[source.id] ?? []
                         if expanded{keys.remove(group.id)}else{keys.insert(group.id)}
                         openManagedGroups[source.id]=keys
-                    }label:{HStack{Image(systemName:expanded ? "chevron.down":"chevron.right");Image(systemName:"folder");Text(groupName(group.id)).lineLimit(1);Text(String(group.entries.count)).font(.caption).foregroundStyle(.secondary)}}.buttonStyle(.plain)
-                    Spacer()
+                    }label:{HStack{Image(systemName:expanded ? "folder.fill":"folder");Text(groupName(group.id)).lineLimit(1);Text(String(group.entries.count)).font(.caption).foregroundStyle(.secondary);Spacer(minLength:0)}.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())}.buttonStyle(.plain).accessibilityValue(expanded ? Text("Expanded"):Text("Collapsed"))
                     Toggle(groupName(group.id),isOn:Binding(get:{state.groupEnabled(source.id,group.id)},set:{state.setStreamChild(source.id,group.id,$0,group:true);channelGroup="";clearMediaSelection()})).labelsHidden().toggleStyle(.switch).disabled(!state.sourceEnabled(source.id))
                 }.padding(5)
                 if expanded{
@@ -559,13 +558,16 @@ extension PlayerView{
                         HStack(spacing:8){
                             Button{
                                 if openManagedSources.contains(source.id){openManagedSources.remove(source.id)}else{openManagedSources.insert(source.id)}
-                            }label:{Image(systemName:openManagedSources.contains(source.id) ? "chevron.down":"chevron.right").frame(width:18)}.buttonStyle(.plain)
-                            Image(systemName:"list.bullet.rectangle").foregroundStyle(accent).frame(width:22)
-                            VStack(alignment:.leading,spacing:3){
-                                Text(source.name).font(.system(size:13,weight:.medium)).lineLimit(1)
-                                Text(I18n.text("{0} items",String(source.entries.count))).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength:5)
+                            }label:{
+                                HStack(spacing:8){
+                                    Image(systemName:openManagedSources.contains(source.id) ? "list.bullet.rectangle.fill":"list.bullet.rectangle").foregroundStyle(accent).frame(width:22)
+                                    VStack(alignment:.leading,spacing:3){
+                                        Text(source.name).font(.system(size:13,weight:.medium)).lineLimit(1)
+                                        Text(I18n.text("{0} items",String(source.entries.count))).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength:5)
+                                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityValue(openManagedSources.contains(source.id) ? Text("Expanded"):Text("Collapsed"))
                             Toggle(I18n.text("Enable source"),isOn:Binding(get:{state.sourceEnabled(source.id)},set:{enabled in
                                 state.setSourceEnabled(source.id,enabled)
                                 if !enabled && sourceID==source.id{sourceID="";channelGroup=""}

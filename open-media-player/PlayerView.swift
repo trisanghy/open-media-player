@@ -477,6 +477,7 @@ struct PlayerView: View {
             guard !Task.isCancelled,artworkTintCover === cover else{return}
             if artworkTint != next{artworkTint=next}
         }
+        .disclosureGroupStyle(OMPFullRowDisclosureStyle())
         .accentColor(accent)
         .tint(accent)
         // Start a process-owned IPC session, not a task that SwiftUI may

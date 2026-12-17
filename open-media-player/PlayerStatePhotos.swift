@@ -294,6 +294,13 @@ extension PlayerState{
     }
     func nextPhotoMusic(automatic:Bool=false){
         guard let item=photoMusic else{return}
+        if automatic && repeatMode == .stopAfterCurrent{
+            photoMusicEndHandled=true;userPausedPlayback=true
+            endObserver.invalidate();endEventGeneration=UUID()
+            if player.isPlaying || player.state == .paused{player.stop()}
+            photoMusicPlaying=false;photoMusicElapsed=max(photoMusicElapsed,photoMusicDuration)
+            return
+        }
         if automatic && repeatMode == .one{playPhotoMusic(item);return}
         let candidates=LibraryTools.shuffleCandidates(photoMusicQueue,current:item)
         if shuffle,let target=candidates.randomElement(){playPhotoMusic(target);return}

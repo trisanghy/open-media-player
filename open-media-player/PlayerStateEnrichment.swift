@@ -458,6 +458,16 @@ extension PlayerState{
     func next(automatic:Bool) {
         guard let current=(automatic ? self.current:streamSwitchTarget ?? pendingTrack ?? self.current) else{if let first=explicitPlaybackList ? playbackList.first(where:isVisibleInLibrary):(playbackList.first(where:isVisibleInLibrary) ?? items.first(where:isVisibleInLibrary)){transitionTrack(first)};return}
         let list=navigationList(current)
+        if automatic && repeatMode == .stopAfterCurrent{
+            // Retain the current item and its metadata; Play restarts it via endHandled.
+            // Stop a near-EOF fallback too, before shuffle or queue advancement.
+            endHandled=true;endObserver.invalidate();endEventGeneration=UUID()
+            userPausedPlayback=true
+            if player.isPlaying || player.state == .paused{player.stop()}
+            playing=false;elapsed=max(elapsed,duration)
+            updateDisplayPower(forceRelease:true)
+            return
+        }
         if automatic && repeatMode == .one{restartFromBeginning(current);return}
         if shuffle {
             let candidates=LibraryTools.shuffleCandidates(list,current:current,mixed:mixedPlaylist)

@@ -328,7 +328,10 @@ extension PlayerView{
     }
     var showMetadata:Bool{
         get{settingsPresentation.presented}
-        nonmutating set{if settingsPresentation.presented != newValue{settingsPresentation.presented=newValue}}
+        nonmutating set{
+            if settingsPresentation.presented != newValue{settingsPresentation.presented=newValue}
+            else if newValue{playerHostWindow?.ompRaiseUtility("settings")}
+        }
     }
     var preferredSlideshowEffect:String{slideshowEffect.isEmpty ? (slideshowFade ? "fade":"none"):slideshowEffect}
     var slideshowEffectBinding:Binding<String>{Binding(get:{preferredSlideshowEffect},set:{slideshowEffect=$0})}

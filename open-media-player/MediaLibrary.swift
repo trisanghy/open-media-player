@@ -227,9 +227,10 @@ enum OMPChannelFolders {
     }
 }
 enum OMPRepeatMode:Int,CaseIterable {
-    case off=0,all,one
-    var next:Self{Self(rawValue:(rawValue+1)%3) ?? .off}
-    var label:String{switch self{case .off:return "Repeat off";case .all:return "Repeat all";case .one:return "Repeat one"}}
+    case off=0,all,one,stopAfterCurrent
+    var next:Self{Self(rawValue:(rawValue+1)%Self.allCases.count) ?? .off}
+    var label:String{switch self{case .off:return "Repeat off";case .all:return "Repeat all";case .one:return "Repeat one";case .stopAfterCurrent:return "Stop after current"}}
+    var symbol:String{switch self{case .one:return "repeat.1";case .stopAfterCurrent:return "stop.circle";default:return "repeat"}}
 }
 // Display-only transform. Coordinates are in view points, positive Y down.
 // One navigation action per physical swipe. Momentum cannot trigger a second item.
@@ -429,6 +430,7 @@ final class OMPNormalizedSearchIndex{
 }
 enum LibraryTools {
     static func nextEntry(_ entries:[MediaEntry],current:MediaEntry,repeatMode:OMPRepeatMode,automatic:Bool,mixed:Bool=false)->MediaEntry?{
+        if automatic && repeatMode == .stopAfterCurrent{return nil}
         if automatic && repeatMode == .one{return current}
         let list=entries.filter{mixed || $0.kind==current.kind}
         guard let index=list.firstIndex(where:{$0.id==current.id}) else{return list.first}
