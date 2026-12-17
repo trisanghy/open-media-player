@@ -106,11 +106,15 @@ private struct OMPFixedGridCellLabelLayout:Layout{
         }
     }
     func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache)->CGSize{
+        let regionPhase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("grid:fixedLabelMeasure",regionPhase)}
         let w=max(1,width)
         measureText(subviews,width:w,cache:&cache)
         return CGSize(width:w,height:thumbHeight+cache.total+CGFloat(cache.count)*gap)
     }
     func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout Cache){
+        let regionPhase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("grid:fixedLabelPlace",regionPhase)}
         guard let image=subviews.first else{return}
         let w=max(1,width)
         measureText(subviews,width:w,cache:&cache)
@@ -634,6 +638,8 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
+            let regionPhase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("grid:recycledConfigure",regionPhase)}
             let nextPitch=max(1,value.tileHeight+value.gap)
             if contextKey != value.contextKey{
                 contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
@@ -686,6 +692,8 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;clearPool()
         }
         func stop(){
+            let regionPhase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("grid:recycledStop",regionPhase)}
             if let trimObserver{NotificationCenter.default.removeObserver(trimObserver);self.trimObserver=nil}
             detach();makeRow=nil;active.values.forEach{$0.removeFromSuperview()};active.removeAll();pool.removeAll()
         }
@@ -702,6 +710,8 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         }
         private func refresh(){
             guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
+            let regionPhase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("grid:recycledRefresh",regionPhase)}
             if rowCount<=0{
                 clearParked()
                 if !active.isEmpty{
