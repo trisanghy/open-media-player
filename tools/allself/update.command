@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.45. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.46. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.45.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.46.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.45')
+    return w.replace('4.57','5.46')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.45: the transcript that the native app already mirrors is also a
+# 5.46: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6632,7 +6632,7 @@ edit('main.swift',mirror_receipt_swift558)
 
 
 
-# 5.45: explicit CI/test modes only; normal installation never runs suites.
+# 5.46: explicit CI/test modes only; normal installation never runs suites.
 s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
 s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
 # Runtime preparation is optional, never part of the normal build.
@@ -6667,7 +6667,7 @@ if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.onc
 
 
 
-# 5.45: one shared configurable manual-chat limit. Count confirmed NEW
+# 5.46: one shared configurable manual-chat limit. Count confirmed NEW
 # sends on this conversation, not historical messages, and never clamp the
 # stored count when the user lowers or raises the limit.
 def chat_limit_web559(w):
@@ -6728,11 +6728,11 @@ edit('main.swift',chat_limit_swift559)
 
 
 
-# 5.45: static composed-DOM projection. Preserve card/grid layout without
+# 5.46: static composed-DOM projection. Preserve card/grid layout without
 # executing page code inside the native viewer or bypassing frame boundaries.
 RICH_LAYOUT560=r"""
  const layoutRich560=()=>{
-   const root=document.querySelector('#thread')||scope()||document.querySelector('main,[role=main]');
+   const root=document.querySelector('main,[role=main]')||document.querySelector('#thread')||scope();
    if(!root)return '';
    const tags=new Set('DIV SPAN P ARTICLE SECTION H1 H2 H3 H4 H5 H6 UL OL LI PRE CODE BLOCKQUOTE TABLE THEAD TBODY TFOOT TR TD TH STRONG B EM I U S DEL HR BR A IMG DETAILS SUMMARY DL DT DD SUP SUB FIGURE FIGCAPTION'.split(' '));
    const svgNS='http://www.w3.org/2000/svg';
@@ -6744,7 +6744,7 @@ RICH_LAYOUT560=r"""
    const fg=getComputedStyle(root).color;holder.style.color=fg;
    const rgb=fg.match(/\d+(?:\.\d+)?/g)||[];
    holder.style.backgroundColor=rgb.length>=3&&(+rgb[0]+ +rgb[1]+ +rgb[2])/3>150?'#212121':'#fff';
-   let nodes=0,budget=400000,clipped=false,widgets=0;const deadline=performance.now()+2200;
+   let nodes=0,budget=400000,clipped=false,widgets=0;const deadline=performance.now()+3500;
    const good=v=>v&&v.length<=180&&!/[;{}<>]|url\s*\(|var\s*\(|expression\s*\(/i.test(v);
    const children=n=>n.localName==='slot'&&n.assignedNodes({flatten:true}).length?n.assignedNodes({flatten:true}):n.shadowRoot?[...n.shadowRoot.childNodes]:[...n.childNodes];
    function copy(n,depth=0){
@@ -6768,7 +6768,7 @@ RICH_LAYOUT560=r"""
        for(const ch of children(n)){const v=copy(ch,depth+1);if(v)e.append(v)}
        return e;
      }
-     if(n.getAttribute('aria-hidden')==='true')return null;
+     if(n.getAttribute('aria-hidden')==='true'&&!n.matches('[data-turn-key],[data-user-message-bubble],[data-chatgpt-assistant-response],[data-final-response]'))return null;
      if(n.localName==='iframe'){
        try{
          const body=n.contentDocument?.body;
@@ -6818,7 +6818,8 @@ RICH_LAYOUT560=r"""
      if(!e.textContent.trim()&&!e.querySelector('img,hr,br,svg')&&!['hr','br'].includes(tag)&&parseFloat(st.borderBottomWidth)===0)return null;
      return e;
    }
-   const selected=[...root.querySelectorAll('[data-message-author-role],[data-testid^="conversation-turn-"],article[data-turn]')].filter(e=>!e.closest(skip));
+   const modern=[...document.querySelectorAll('[data-user-message-bubble],[data-chatgpt-assistant-response]')].filter(e=>!e.closest('nav,aside,form,[hidden],[inert]')&&getComputedStyle(e).display!=='none');
+   const selected=modern.length?modern:[...root.querySelectorAll('[data-turn-key],[data-message-author-role],[data-testid^="conversation-turn-"],article[data-turn]')].filter(e=>!e.closest(skip));
    const outer=selected.filter(e=>!selected.some(p=>p!==e&&p.contains(e)));
    const sources=outer.length?outer.slice(-16):[root];
    // Newest complete turn gets the budget first. Never publish a partially
@@ -6856,13 +6857,75 @@ def rich_label560(w):
 edit('main.swift',rich_label560)
 
 
+
+# 5.46: use Chrome's observed current message attributes rather than
+# guessing roles from old test IDs or localized page headings.
+MODERN_TURNS561=r"""
+ const modernTurns561=()=>{
+   const all=[...document.querySelectorAll('[data-user-message-bubble],[data-chatgpt-assistant-response]')];
+   const usable=all.filter(e=>!e.closest('nav,aside,form,[hidden],[inert]')&&getComputedStyle(e).display!=='none');
+   return usable.filter(e=>!usable.some(p=>p!==e&&p.contains(e))).map(e=>{
+     const user=e.hasAttribute('data-user-message-bubble');
+     const parent=e.closest('[data-turn-key]');
+     const key=parent?.getAttribute('data-turn-key')||'';
+     return {role:user?'user':'assistant',key,text:(e.innerText||e.textContent||'').trim()};
+   }).filter(e=>e.text);
+ };
+"""
+def modern_web561(w):
+    a=w.index('LABEL_RECEIPT_478_JS=r"""')
+    b=w.index('def label_probe478(',a)
+    part=w[a:b]
+    part=once(part,"const root=scope();if(!root)return '{}';",MODERN_TURNS561+"""
+const root=scope()||document.querySelector('main,[role=main]');if(!root)return '{}';""")
+    part=once(part,"return JSON.stringify({empty,roleless,rendered:",r'''const modernUsers=modernTurns561().filter(x=>x.role==='user');
+ const norm561=x=>String(x??'').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\s+/g,' ').trim();
+ const matches561=x=>!names.length&&norm561(prompt)!==''&&norm561(x.text)===norm561(prompt);
+ const modern={users:modernUsers.length,count:modernUsers.filter(matches561).length,latest:!!modernUsers.length&&matches561(modernUsers.at(-1))};
+ return JSON.stringify({empty,roleless,modern,rendered:''')
+    w=w[:a]+part+w[b:]
+    w=once(w,"for source in ('rendered','walked','fallback'):\n        x=data.get(source,{})","for source in ('rendered','walked','fallback','modern'):\n        x=data.get(source,{})")
+    w=once(w,"for source in ('walked','rendered','fallback'):\n        if source in ('rendered','fallback')","for source in ('modern','walked','rendered','fallback'):\n        if source in ('rendered','fallback')")
+    # Expired attempts must not block a new message indefinitely. Only clear
+    # the active receipt after the final verification window, not the draft.
+    w=once(w,"        log('Chưa xác minh được lượt gửi trong thời hạn; giữ journal, không bấm gửi lại tự động.')",r'''        if load(pending,{}).get('attempt')==rec.get('attempt'):
+            pending.unlink(missing_ok=True)
+        log('Hết thời hạn xác minh; đã dọn journal gửi cũ, không tự gửi lại.')''')
+    w=once(w,"    print('ALLSELF_ROLELESS_RECEIPT_557_SELFTEST_OK')",r'''    assert label_delta478(dict(modern=dict(count=2,latest=True)),{'modern':1})
+    assert not label_delta478(dict(modern=dict(count=1,latest=True)),{'modern':1})
+    print('ALLSELF_MODERN_TURN_561_SELFTEST_OK')
+    print('ALLSELF_ROLELESS_RECEIPT_557_SELFTEST_OK')''')
+    return w
+edit('web.py',modern_web561)
+
+def modern_mirror561(w):
+    w=once(w," const structured=turns();",MODERN_TURNS561+" const structured=turns();")
+    w=once(w," let rich='',richSource='';",r''' if(manual){
+   const modern=modernTurns561();
+   if(modern.length){
+     text=modern.slice(-24).map(p=>(p.role==='user'?'Bạn đã nói':'ChatGPT đã nói')+'\n'+p.text).join('\n\n');
+     mode='modern-turns';
+   }
+ }
+ let rich='',richSource='';''')
+    return w
+edit('mirror.py',modern_mirror561)
+
+def modern_swift561(w):
+    w=w.replace('Chưa xác minh tin trước · có thể nhập tin mới; không tự gửi lại','Tin trước chưa xác minh · có thể gửi tin mới')
+    w=w.replace('Web sẵn sàng · tin trước chưa xác minh, có thể nhập tin mới','Web sẵn sàng · có thể gửi tin mới')
+    w=once(w,'else if rc==0 && last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil}', 'else if rc==0 && last.hasPrefix("Không có tin nhắn chờ xác minh."){self.pendingDraft458=nil;self.nextCheck458=Double.greatestFiniteMagnitude}')
+    return w
+edit('main.swift',modern_swift561)
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.45').replace('allself-457.','allself-545.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_545_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_545_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'545'")
-fd,tmp=tempfile.mkstemp(prefix='.allself545-',dir=out.parent)
+s=s.replace('4.57','5.46').replace('allself-457.','allself-546.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_546_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_546_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'546'")
+fd,tmp=tempfile.mkstemp(prefix='.allself546-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
