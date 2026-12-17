@@ -21,6 +21,13 @@ import IOKit.pwr_mgt
 import Network
 import Darwin
 
+// Derive peak intervals after sampling; never modify the scored wake loop.
+private func ompBenchmarkMainGapPeak(_ gaps:[Double],maxGap:Double)->[String:Any]?{
+    guard let peakIndex=gaps.firstIndex(of:maxGap) else{return nil}
+    let peakStart=gaps.prefix(peakIndex).reduce(0.0,+)
+    return ["sampleIndex0":peakIndex,"startOffsetMs":peakStart,"endOffsetMs":peakStart+maxGap]
+}
+
 extension PlayerView{
     var playerPrimaryPresentation: AnyView {
         let startup=state.startupBuildBegin("startup_graph_primary_presentation_build_ms")
@@ -97,6 +104,7 @@ extension PlayerView{
             if !settingsAction{row["libraryRegionPhases"]=OMPLibraryRegionPhases.finish()}
             row["libraryHostVisible"]=hostVisible
             row["firstMainGapMs"]=gaps.first ?? 0
+            row["mainGapPeak"]=ompBenchmarkMainGapPeak(gaps,maxGap:gaps.max() ?? 0)
             rows.append(row)
         }
         let valid = !Task.isCancelled && NSApp.isActive && window.occlusionState.contains(.visible) &&
@@ -311,13 +319,7 @@ extension PlayerView{
                          "stateMatched":matched,"handlerMs":handler,"mainGapP95Ms":p95(gaps),
                          "mainGapMaxMs":maxGap,"gapOver33Pct":over,"samples":gaps.count]
             row["firstMainGapMs"]=gaps.first ?? 0
-            // Derive the peak interval after sampling, so the diagnostic cannot
-            // perturb the measured wake loop or alter its PASS thresholds.
-            if let peakIndex=gaps.firstIndex(of:maxGap){
-                let peakStart=gaps.prefix(peakIndex).reduce(0.0,+)
-                row["mainGapPeak"]=["sampleIndex0":peakIndex,"startOffsetMs":peakStart,
-                                    "endOffsetMs":peakStart+maxGap] as [String:Any]
-            }
+            row["mainGapPeak"]=ompBenchmarkMainGapPeak(gaps,maxGap:maxGap)
             if fullscreenAction,!nativePhases.isEmpty{row["fullscreenNativePhasesMs"]=nativePhases}
             if fullscreenAction,!deferredVideoPhases.isEmpty{row["fullscreenDeferredVideoPhasesMs"]=deferredVideoPhases}
             if fullscreenAction{
@@ -436,6 +438,8 @@ extension PlayerView{
                          "scrollReachedEdge":reached,"scrollDurationMs":(ProcessInfo.processInfo.systemUptime-start)*1000,
                          "scrollViewportWidth":Double(scroll.contentView.bounds.width),"scrollViewportHeight":Double(scroll.contentView.bounds.height),
                          "scrollDensity":safeFileDensity,"scrollDensityOverride":benchmarkDensityOverride != nil]
+            scrollRow["firstMainGapMs"]=gaps.first ?? 0
+            scrollRow["mainGapPeak"]=ompBenchmarkMainGapPeak(gaps,maxGap:maxGap)
             if let gridProbe{scrollRow["gridRefreshDiagnostics"]=gridProbe.report()}
             rows.append(scrollRow)
         }
