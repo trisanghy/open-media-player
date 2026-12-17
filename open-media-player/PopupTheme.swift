@@ -313,7 +313,7 @@ struct OMPSidebarActionStyle:ButtonStyle{
         let prominent:Bool
         let accent:Color
         @Environment(\.isEnabled) private var enabled
-        @State private var hovered=false
+        @OMPState private var hovered=false
         var body:some View{
             configuration.label
                 .padding(.horizontal,8).frame(minHeight:30)
