@@ -22,6 +22,24 @@ import Network
 import Darwin
 
 
+// Cache a true area-average separately from the dominant record tint.
+enum OMPCoverAverageTint{
+    private static let cache:NSCache<NSImage,NSColor>={let c=NSCache<NSImage,NSColor>();c.countLimit=64;return c}()
+    static func color(_ image:NSImage?)->NSColor?{
+        guard let image else{return nil}
+        if let hit=cache.object(forKey:image){return hit}
+        guard let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil),let space=CGColorSpace(name:CGColorSpace.sRGB),
+              let bitmap=CGContext(data:nil,width:16,height:16,bitsPerComponent:8,bytesPerRow:64,space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),let data=bitmap.data else{return nil}
+        bitmap.interpolationQuality = .high
+        bitmap.draw(cg,in:CGRect(x:0,y:0,width:16,height:16))
+        let bytes=data.assumingMemoryBound(to:UInt8.self)
+        var r=0.0,g=0.0,b=0.0,a=0.0
+        for i in stride(from:0,to:1024,by:4){r+=Double(bytes[i]);g+=Double(bytes[i+1]);b+=Double(bytes[i+2]);a+=Double(bytes[i+3])}
+        guard a>0 else{return nil}
+        let color=NSColor(srgbRed:CGFloat(min(1,r/a)),green:CGFloat(min(1,g/a)),blue:CGFloat(min(1,b/a)),alpha:1)
+        cache.setObject(color,forKey:image);return color
+    }
+}
 private enum OMPRecordTint {
     private static let cache: NSCache<NSImage, NSColor> = {
         let value=NSCache<NSImage, NSColor>();value.countLimit=96;return value

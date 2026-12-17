@@ -194,6 +194,9 @@ final class OMPSystemVolumeLink {
         self.timer=timer;RunLoop.main.add(timer,forMode:.common)
         refresh()
     }
+    // Explicit output selection should refresh immediately rather than waiting
+    // for the periodic safety tick. Existing CoreAudio I/O remains serialized.
+    func refreshRoute(){refresh()}
     private func refresh(){
         guard !reading,!inFlight,pending==nil else{return}
         reading=true

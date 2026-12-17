@@ -561,7 +561,11 @@ extension PlayerView{
                                 VStack(spacing:4){
                                     ForEach(audioOutputs){device in
                                         castRouteRow(device.name,icon:device.transport==kAudioDeviceTransportTypeAirPlay ? "airplay.audio":"speaker.wave.2",selected:selectedAudioOutput==device.id){
-                                            openSystemRouteChooser(audio:true)
+                                            if OMPSystemRoutePicker.select(device.id)==noErr{
+                                                selectedAudioOutput=OMPSystemRoutePicker.current()
+                                                state.systemVolumeLink?.refreshRoute()
+                                                showCastPicker=false
+                                            }else{openSystemRouteChooser(audio:true)}
                                         }.frame(height:40)
                                     }
                                     ForEach(extra,id:\.self){name in

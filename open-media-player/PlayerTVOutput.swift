@@ -62,6 +62,29 @@ struct OMPTVNativeVideo:NSViewRepresentable{
     }
 }
 
+// The cover tint updates only on artwork changes, not playback-clock ticks.
+private struct OMPTVTimeline:View{
+    let model:OMPCoverState
+    let clock:OMPPlaybackClock
+    let duration:Double
+    @State private var tint=Color(white:0.65)
+    var body:some View{
+        OMPPlaybackClockReader(clock:clock){elapsed in
+            GeometryReader{bar in
+                let fraction=duration.isFinite && duration>0 && elapsed.isFinite ? min(1,max(0,elapsed/duration)):0
+                ZStack(alignment:.leading){
+                    Capsule().fill(tint.opacity(0.16))
+                    Capsule().fill(tint.opacity(0.48)).frame(width:bar.size.width*CGFloat(fraction))
+                }
+            }
+        }.frame(height:3).padding(.horizontal,18).padding(.bottom,12)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .onReceive(model.images){image in
+                let color=OMPCoverAverageTint.color(image) ?? NSColor(white:0.65,alpha:1)
+                tint=Color(nsColor:color.blended(withFraction:0.25,of:.white) ?? color)
+            }
+    }
+}
 /* Passive TV presentation. Same fullscreen content as Mac, with only a timeline. */
 struct OMPTVPresentation:View{
     @ObservedObject var state:PlayerState
@@ -114,16 +137,7 @@ struct OMPTVPresentation:View{
                         }
                     }
                     .overlay(alignment:.bottom){
-                        OMPPlaybackClockReader(clock:state.playbackClock){elapsed in
-                            GeometryReader{bar in
-                                let fraction=state.duration.isFinite && state.duration>0 && elapsed.isFinite ? min(1,max(0,elapsed/state.duration)):0
-                                ZStack(alignment:.leading){
-                                    Capsule().fill(Color.white.opacity(0.22))
-                                    Capsule().fill(Color.white.opacity(0.92)).frame(width:bar.size.width*CGFloat(fraction))
-                                }
-                            }
-                        }.frame(height:4).padding(.horizontal,18).padding(.bottom,12)
-                            .allowsHitTesting(false).accessibilityHidden(true)
+                        OMPTVTimeline(model:state.coverState,clock:state.playbackClock,duration:state.duration)
                     }
                 }else if state.current?.kind == .photos{
                     if let photo=state.photo{
@@ -391,6 +405,27 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         connectTimeout=timeout;DispatchQueue.main.asyncAfter(deadline:.now()+90,execute:timeout)
     }
     private weak var displayState:PlayerState?
+    private var previousDisplayAudio:AudioDeviceID?
+    private var selectedDisplayAudio:AudioDeviceID?
+    // Screen routing and sound routing are independent in macOS. Only auto-select
+    // a unique, exact-name TV output; never guess among nearby receivers.
+    private func connectDisplayAudio(_ screen:NSScreen,state:PlayerState){
+        let current=OMPSystemRoutePicker.current()
+        let name=screen.localizedName.trimmingCharacters(in:.whitespacesAndNewlines)
+        let matches=OMPSystemRoutePicker.outputs().filter{output in
+            [kAudioDeviceTransportTypeAirPlay,kAudioDeviceTransportTypeHDMI,kAudioDeviceTransportTypeDisplayPort].contains(output.transport) && output.name.trimmingCharacters(in:.whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame
+        }
+        if matches.count==1,let target=matches.first,target.id != current,OMPSystemRoutePicker.select(target.id)==noErr{
+            previousDisplayAudio=current;selectedDisplayAudio=target.id
+        }
+        state.systemVolumeLink?.refreshRoute()
+    }
+    private func restoreDisplayAudio(){
+        if let previous=previousDisplayAudio,let selected=selectedDisplayAudio,OMPSystemRoutePicker.current()==selected,
+           OMPSystemRoutePicker.outputs().contains(where:{$0.id==previous}){_ = OMPSystemRoutePicker.select(previous)}
+        previousDisplayAudio=nil;selectedDisplayAudio=nil
+        displayState?.systemVolumeLink?.refreshRoute()
+    }
     private var spectrumTask:Task<Void,Never>?
     private var spectrumGeneration=UUID()
     private var lastSpectrumRequest = -Double.infinity
@@ -399,6 +434,7 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     func openDisplay(state:PlayerState,screen:NSScreen){
         closeDisplay()
         displayState=state
+        connectDisplayAudio(screen,state:state)
         let w=NSWindow(contentRect:screen.frame,styleMask:[.borderless],backing:.buffered,defer:false,screen:screen)
         w.isReleasedWhenClosed=false;w.delegate=self;w.backgroundColor = .black
         // The external display has its own macOS menu bar. Cover it without
@@ -429,6 +465,7 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
             if let main=state.mainVideoContainer{main.restoreHost();main.host.setViewportTransform(state.sharedMediaViewport.transform);state.reconnectVideoSurface(main.host,afterWindowMove:true)}
             else{state.videoHost?.removeFromSuperview()}
         }
+        restoreDisplayAudio()
         displayState=nil
         old?.delegate=nil;old?.contentView=nil;old?.close()
     }
