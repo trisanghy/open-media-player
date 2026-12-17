@@ -104,7 +104,11 @@ extension PlayerView{
         }
     }
     var canSwipePlayerFullscreen:Bool{
-        guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,!state.casting,!state.videoHostOnTV,state.current != nil,!swipeSession.settling else{return false}
+        guard trackpadGestures,!browsing,!viewportModalOpen,!pipActive,state.current != nil,!swipeSession.settling else{return false}
+        // A remote video placeholder still belongs to the Mac's navigation.
+        // It has no local zoomed surface, so the TV viewport must not veto navigation.
+        if isVideo && (state.videoHostOnTV || state.casting){return true}
+        guard !state.casting,!state.videoHostOnTV else{return false}
         // The music probe checks the actual gesture point against the lyric
         // and transport regions. A mouse hovering elsewhere must not veto touch.
         if state.current?.kind == .music{return !showingTrackList}
@@ -112,6 +116,11 @@ extension PlayerView{
     }
     func swipePlayerFullscreen(_ enter:Bool,_ size:CGSize){
         guard canSwipePlayerFullscreen else{return}
+        if isVideo && (state.videoHostOnTV || state.casting){
+            // Only navigate the Mac. Never close the remote display or stop playback.
+            if !enter{_ = navigateEscape()}
+            return
+        }
         // A second upward gesture in a fullscreen photo or local video
         // uses the same bounded transform as pinch/pan. Do not claim vertical
         // gestures once zoomed: the existing region policy gives them to pan.

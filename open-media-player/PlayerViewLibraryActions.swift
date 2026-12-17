@@ -25,8 +25,9 @@ extension PlayerView{
         ZStack(alignment:.bottom){
             VStack(spacing:0){
                 videoSwipeSurface
-                    .background(OMPViewportGestureProbe(enabled:trackpadGestures && !pipActive && !state.casting,handle:{event,size,anchor in
-                        handleViewportGesture(event,size:size,anchor:anchor,photo:false)
+                    .background(OMPViewportGestureProbe(enabled:trackpadGestures && !pipActive,handle:{event,size,anchor in
+                        guard !state.videoHostOnTV,!state.casting else{return false}
+                        return handleViewportGesture(event,size:size,anchor:anchor,photo:false)
                     },fullscreenFallback:videoFullscreen,fullscreenRegion:{_,_ in canSwipePlayerFullscreen},fullscreenSwipe:swipePlayerFullscreen).allowsHitTesting(false))
                     .background(mouseMediaProbe(photo:false))
                     .overlay{
