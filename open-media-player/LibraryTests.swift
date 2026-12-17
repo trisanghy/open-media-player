@@ -104,6 +104,17 @@ import Foundation
     for (needle,expected) in initialCases{
         precondition(LibraryTools.matchRankCandidate("alpha beta gamma delta",LibraryTools.prepareSearch(needle),useRust:false)==expected)
     }
+    // ASCII token spans preserve punctuation, literal precedence and fuzzy word matching.
+    let asciiWordCases:[(String,String,Int?)]=[
+        ("alpha-beta","alpha beta",0),("alpha\r\nbeta","alpha beta",0),
+        ("alpha_beta","alhpa beta",1),("alpha/beta","alph beta",1),
+        ("alpha.beta","alphax beta",1),("alpha beta","alxxa beta",nil),
+        ("alpha beta","alhpa betx",nil),("Track 001 Artist","track 001",0),
+        ("Đường về nhà","duon ve nha",1),("猫 犬 鳥 魚","猫犬鳥魚",0)
+    ]
+    for (haystack,needle,rank) in asciiWordCases{
+        precondition(LibraryTools.matchRankCandidate(haystack,LibraryTools.prepareSearch(needle),useRust:false)==rank)
+    }
     // Prepared searches are reused across every candidate in the UI.
     let preparedCases:[(String,Int?)]=[("nbtm",0),("N B T M",0),("nbmt",1),("nhugn buc",1),("ntm",nil),("zzzz",nil),("   ",0),("!",nil)]
     for (query,rank) in preparedCases{

@@ -611,12 +611,13 @@ enum LibraryTools {
         fileprivate let abbreviation:String
         fileprivate let abbreviationLength:Int
         fileprivate let checksInitials:Bool
+        fileprivate let asciiParts:[[UInt8]]?
     }
     static func prepareSearch(_ query:String)->PreparedSearch{
         let needle=normalized(query).trimmingCharacters(in:.whitespacesAndNewlines)
         let parts=needle.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
         let abbreviation=parts.joined()
-        return PreparedSearch(needle:needle,parts:parts,abbreviation:abbreviation,abbreviationLength:abbreviation.count,checksInitials:parts.count==1 || parts.allSatisfy{$0.count==1})
+        return PreparedSearch(needle:needle,parts:parts,abbreviation:abbreviation,abbreviationLength:abbreviation.count,checksInitials:parts.count==1 || parts.allSatisfy{$0.count==1},asciiParts:abbreviation.utf8.allSatisfy({$0<128}) ? parts.map{Array($0.utf8)}:nil)
     }
     // 0 = literal/initial match, 1 = one likely typo, nil = unrelated.
     static func matchRank(_ text:String,_ query:String)->Int? {
@@ -738,7 +739,7 @@ enum LibraryTools {
         #endif
         return texts.map{matchRankCandidate($0,query,useRust:scalarRust)}
     }
-    // Only used for ASCII initials; compare a window without building a String.
+    // Compare an ASCII word or initials window without building a String.
     private static func oneASCIIInitialTypo(_ haystack:[UInt8],start:Int,length:Int,_ needle:[UInt8])->Bool{
         let n=needle.count
         guard abs(length-n)<=1 else{return false}
@@ -757,10 +758,53 @@ enum LibraryTools {
         }
         return i==length && j==n
     }
+    // A normalized ASCII roster row can use byte spans instead of allocating
+    // a String for every path component. Unicode keeps the reference matcher.
+    private static func asciiWordRank(_ bytes:[UInt8],_ parts:[[UInt8]],_ query:PreparedSearch)->Int?{
+        var words=[Range<Int>]()
+        var start:Int?=nil
+        for (i,b) in bytes.enumerated(){
+            let word=(b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122)
+            if word{if start==nil{start=i}}
+            else if let s=start{words.append(s..<i);start=nil}
+        }
+        if let s=start{words.append(s..<bytes.count)}
+        guard !words.isEmpty else{return nil}
+        if query.checksInitials{
+            let initials=words.map{bytes[$0.lowerBound]},needle=parts.flatMap{$0}
+            if needle.count>=2 && needle.count<=initials.count{
+                for i in 0...(initials.count-needle.count){
+                    if initials[i..<(i+needle.count)].elementsEqual(needle){return 0}
+                }
+            }
+            if needle.count>=4 && needle.count<=32{
+                for length in (needle.count-1)...(needle.count+1) where length<=initials.count{
+                    for i in 0...(initials.count-length){
+                        if oneASCIIInitialTypo(initials,start:i,length:length,needle){return 1}
+                    }
+                }
+            }
+        }
+        guard parts.count<=words.count,query.abbreviationLength>=4 else{return nil}
+        for i in 0...(words.count-parts.count){
+            var errors=0,valid=true
+            for (offset,part) in parts.enumerated(){
+                let word=words[i+offset]
+                if bytes[word].elementsEqual(part){continue}
+                if errors==0 && part.count>=3 && word.count>=3 && oneASCIIInitialTypo(bytes,start:word.lowerBound,length:word.count,part){errors+=1}
+                else{valid=false;break}
+            }
+            if valid{return errors}
+        }
+        return nil
+    }
     private static func matchRankReference(_ haystack:String,_ query:PreparedSearch)->Int? {
         if haystack.contains(query.needle){return 0}
         let parts=query.parts
         guard !parts.isEmpty else{return nil}
+        if let asciiParts=query.asciiParts,haystack.utf8.allSatisfy({$0<128}){
+            return asciiWordRank(Array(haystack.utf8),asciiParts,query)
+        }
         let words=haystack.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
         guard !words.isEmpty else{return nil}
         if query.checksInitials{
