@@ -1,21 +1,21 @@
 {
-  "tag_name": "nightly-self-optimize-cbc531332a38f788c6e6991bb0a31c2604d4ade9",
-  "target_commitish": "cbc531332a38f788c6e6991bb0a31c2604d4ade9",
-  "published_at": "2026-12-17T09:15:13Z",
+  "tag_name": "nightly-self-optimize-0e5e27a48ab2f044ab14f79b8f5055fb8f10599b",
+  "target_commitish": "0e5e27a48ab2f044ab14f79b8f5055fb8f10599b",
+  "published_at": "2026-12-17T09:32:37Z",
   "draft": false,
   "prerelease": true,
   "assets": [
     {
-      "name": "OpenMediaPlayer-0.11.0.16-mac-arm64-cbc53133.dmg",
+      "name": "OpenMediaPlayer-0.11.0.17-mac-arm64-0e5e27a4.dmg",
       "state": "uploaded",
-      "size": 24115548,
-      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-self-optimize-cbc531332a38f788c6e6991bb0a31c2604d4ade9/OpenMediaPlayer-0.11.0.16-mac-arm64-cbc53133.dmg"
+      "size": 24118527,
+      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-self-optimize-0e5e27a48ab2f044ab14f79b8f5055fb8f10599b/OpenMediaPlayer-0.11.0.17-mac-arm64-0e5e27a4.dmg"
     },
     {
       "name": "SHA256SUMS.txt",
       "state": "uploaded",
       "size": 485,
-      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-self-optimize-cbc531332a38f788c6e6991bb0a31c2604d4ade9/SHA256SUMS.txt"
+      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-self-optimize-0e5e27a48ab2f044ab14f79b8f5055fb8f10599b/SHA256SUMS.txt"
     }
   ]
 }
