@@ -145,6 +145,7 @@ extension PlayerView{
         var cachedSetupFailures:[String]=[]
         var fixtureFailures:[String]=[]
         var firstFocusFailure:[String:Any]=[:]
+        var inFlightAction=""
         // Historical PASS is a completed optimization milestone, not fresh
         // regression evidence. The local ledger survives app/runner updates.
         let ledgerURL=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
@@ -205,9 +206,15 @@ extension PlayerView{
             let minimized=window.isMiniaturized,unoccluded=window.occlusionState.contains(.visible)
             let ok = !externalInput && !cancelled && active && visible && !minimized && unoccluded
             if !ok && firstFocusFailure.isEmpty{
+                let foreground=NSWorkspace.shared.frontmostApplication
                 firstFocusFailure=["externalInput":externalInput,"taskCancelled":cancelled,"appActive":active,
                                    "windowVisible":visible,"windowMinimized":minimized,"windowUnoccluded":unoccluded,
-                                   "lastAction":rows.last?["action"] as? String ?? ""]
+                                   "lastAction":rows.last?["action"] as? String ?? "",
+                                   "inFlightAction":inFlightAction,
+                                   "frontmostIsOMP":foreground?.processIdentifier==ProcessInfo.processInfo.processIdentifier,
+                                   "frontmostBundleID":foreground?.bundleIdentifier ?? "",
+                                   "windowKey":window.isKeyWindow,"windowCanBecomeKey":window.canBecomeKey,
+                                   "windowTitled":window.styleMask.contains(.titled)]
             }
             return ok
         }
@@ -219,7 +226,9 @@ extension PlayerView{
             rows.append(["action":name,"status":"SKIP","reason":reason])
         }
         func measure(_ name:String,kind:String="production_action",seconds:Double=0.65,
-                     action:()->Void,tick:((Int)->Void)?=nil,check:()->Bool) async{
+                     action:()->Void,tick:((Int)->Void)?=nil,observe:(()->Void)?=nil,check:()->Bool) async{
+            let previousAction=inFlightAction;inFlightAction=name
+            defer{inFlightAction=previousAction}
             guard focused() else{interrupted=true;skip(name,"focus_lost");return}
             if !name.hasPrefix("tv_") && cachedRow(name){
                 // Independent completed actions need not execute at all. For
@@ -278,6 +287,7 @@ extension PlayerView{
                 try? await Task.sleep(nanoseconds:8_333_333)
                 let now=ProcessInfo.processInfo.systemUptime
                 gaps.append((now-last)*1000);last=now
+                observe?()
                 if gaps.count.isMultiple(of:2),let tick{
                     tickIndex+=1
                     let tickStart=ProcessInfo.processInfo.systemUptime
@@ -362,6 +372,8 @@ extension PlayerView{
         // Repeated native pixel scroll events, never jump to the destination.
         // Recompute the edges as lazy SwiftUI rows realize their actual heights.
         func fullScroll(_ scroll:NSScrollView,label:String,down:Bool,itemCount:Int) async{
+            let previousAction=inFlightAction;inFlightAction=label
+            defer{inFlightAction=previousAction}
             guard focused() else{interrupted=true;skip(label,"focus_or_input_interrupted");return}
             if cachedRow(label){return}
             let gridProbe=label.contains("_grid_scroll_") ? OMPGridScrollProbe.begin(scroll):nil
@@ -672,9 +684,9 @@ extension PlayerView{
             let u=usage.ru_utime,s=usage.ru_stime
             return (Double(u.tv_sec)+Double(u.tv_usec)/1_000_000+Double(s.tv_sec)+Double(s.tv_usec)/1_000_000,Int64(usage.ru_maxrss))
         }
-        func tvMeasure(_ label:String,seconds:Double,action:()->Void,check:()->Bool) async{
+        func tvMeasure(_ label:String,seconds:Double,action:()->Void,observe:(()->Void)?=nil,check:()->Bool) async{
             let before=processUsage(),started=ProcessInfo.processInfo.systemUptime,first=rows.count
-            await measure("tv_"+label,kind:"external_native_display",seconds:seconds,action:action,check:check)
+            await measure("tv_"+label,kind:"external_native_display",seconds:seconds,action:action,observe:observe,check:check)
             let after=processUsage(),elapsed=max(0.001,ProcessInfo.processInfo.systemUptime-started)
             if rows.count>first{
                 var result=rows.removeLast()
@@ -741,9 +753,24 @@ extension PlayerView{
                         ((kind != .video && kind != .streams) || state.videoHostOnTV)
                     })
                     if kind != .streams,let second=entries.dropFirst().first{
-                        await tvMeasure(name+"_switch",seconds:3,action:{state.select(second,context:entries)},check:{
-                            fullTV() && ready(second) && ((kind != .video) || state.videoHostOnTV)
+                        // Match the new item AND prove its clock advances on TV.
+                        // A playing flag or a retained video surface alone is not fresh playback evidence.
+                        var firstSwitchClock:Double?
+                        var lastSwitchClock:Double?
+                        await tvMeasure(name+"_switch",seconds:3,action:{state.select(second,context:entries)},observe:{
+                            guard kind != .photos,fullTV(),ready(second) else{return}
+                            let clock=Double(state.player.time.intValue)
+                            guard clock>=0 else{return}
+                            if firstSwitchClock==nil || clock < (lastSwitchClock ?? clock){firstSwitchClock=clock}
+                            lastSwitchClock=clock
+                        },check:{
+                            let advanced=(lastSwitchClock ?? 0)-(firstSwitchClock ?? 0)
+                            return fullTV() && ready(second) && (kind == .photos || advanced>250) &&
+                                ((kind != .video) || state.videoHostOnTV)
                         })
+                        if kind != .photos,let i=tvRows.indices.last,tvRows[i]["action"] as? String=="tv_"+name+"_switch"{
+                            tvRows[i]["switchClockDeltaMs"]=(lastSwitchClock ?? 0)-(firstSwitchClock ?? 0)
+                        }
                     }else if kind != .streams{tvSkip(name+"_switch","no_second_fixture")}
                 }else{tvSkip(name+"_steady","external_window_not_ready")}
                 if tvOutput.windowOpen{
@@ -1016,7 +1043,7 @@ extension PlayerView{
                 "fullIPTVSetup":iptvSetup,
                 "tvBenchmarkStatus":tvStatus,"tvBenchmarkGeometry":tvGeometry,"tvBenchmarkSteps":tvRows,
                 "tvBenchmarkInput":"shared_single_display_shortcut_action_not_physical_click",
-                "tvBenchmarkOrder":"before_local_full_ui_v1",
+                "tvBenchmarkOrder":"before_local_full_ui_v1","tvSwitchPlaybackPolicy":"fresh_clock_progress_v1",
                 "tvBenchmarkMetric":"main_actor_wake_interval_and_process_cpu_peak_rss_not_display_fps",
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
