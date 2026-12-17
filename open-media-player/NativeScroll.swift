@@ -23,6 +23,7 @@ import Darwin
 
 // Observes native wheel/trackpad input without consuming or changing events.
 enum OMPScrollActivity {
+    static let libraryOffsetRestored=Notification.Name("OMPLibraryOffsetRestored")
     private static let lock=NSLock()
     private static var last=Double(-100)
     static func mark(){
@@ -589,6 +590,8 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
             if clip.bounds.origin != constrained.origin{
                 let applyStarted=OMPLibraryRegionPhases.clock()
                 clip.scroll(to:constrained.origin);view.reflectScrolledClipView(clip)
+                // Distinguish the exact restored clip position from user scrolling.
+                NotificationCenter.default.post(name:OMPScrollActivity.libraryOffsetRestored,object:clip)
                 OMPLibraryRegionPhases.recordSince("scrollMemory:apply",applyStarted)
             }
         }
