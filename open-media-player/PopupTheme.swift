@@ -90,14 +90,16 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
     let theme:String
     let texture:NSImage?
     final class Surface:NSView{
+        private let imageLayer=CALayer()
         private let shade=CAGradientLayer()
         private var previousTheme:String?
         private var previousTexture:NSImage?
         override init(frame:NSRect){
             super.init(frame:frame)
             wantsLayer=true
-            layer?.contentsGravity = .resize
-            layer?.magnificationFilter = .linear
+            imageLayer.contentsGravity = .resize
+            imageLayer.magnificationFilter = .linear
+            layer?.addSublayer(imageLayer)
             shade.startPoint=CGPoint(x:0.5,y:1)
             shade.endPoint=CGPoint(x:0.5,y:0)
             layer?.addSublayer(shade)
@@ -107,6 +109,7 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
         override func layout(){
             super.layout()
             CATransaction.begin();CATransaction.setDisableActions(true)
+            imageLayer.frame=bounds
             shade.frame=bounds
             CATransaction.commit()
         }
@@ -115,8 +118,9 @@ struct OMPNativeSharedBackdrop:NSViewRepresentable{
             previousTheme=theme;previousTexture=texture
             let light=theme=="Light Minimal"
             CATransaction.begin();CATransaction.setDisableActions(true)
-            layer?.backgroundColor=NSColor(OMPMusicPalette(theme:theme).dark).cgColor
-            layer?.contents=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            imageLayer.backgroundColor=NSColor(OMPMusicPalette(theme:theme).dark).cgColor
+            imageLayer.contents=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            imageLayer.frame=bounds
             shade.isHidden=texture==nil
             shade.colors=light ?
                 [NSColor.white.withAlphaComponent(0.51).cgColor,NSColor.white.withAlphaComponent(0.55).cgColor]:

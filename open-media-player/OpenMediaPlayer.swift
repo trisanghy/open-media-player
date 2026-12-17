@@ -14454,6 +14454,9 @@ struct PlayerView: View {
                         }
                         if showLibrary{
                             ZStack{
+                                // Hide the retained VLC drawable while browsing video.
+                                // Music uses the common root backdrop without an opaque cover.
+                                if video{dark}
                                 if libraryRegionsActive{libraryContent}
                             }
                                 .transition(.opacity)
