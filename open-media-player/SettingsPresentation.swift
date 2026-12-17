@@ -840,9 +840,8 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
         private func applyTheme(_ panel:NSWindow){
             let theme=key.first?.base as? String ?? UserDefaults.standard.string(forKey:"media.theme") ?? "Graphite Purple"
             panel.appearance=NSAppearance(named:theme=="Light Minimal" ? .aqua:.darkAqua)
-            let background=anchor?.window?.backgroundColor ?? NSColor(OMPMusicPalette(theme:theme).dark)
+            let background=NSColor(OMPMusicPalette(theme:theme).dark)
             if panel.backgroundColor != background{panel.backgroundColor=background}
-            if let owner=anchor?.window,panel.level != owner.level{panel.level=owner.level}
         }
         func reconcile(){
             guard active,let model=presentation else{return}
@@ -878,7 +877,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             panel.standardWindowButton(.closeButton)?.isHidden=true
             panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
             panel.standardWindowButton(.zoomButton)?.isHidden=true
-            // Opaque native window; SwiftUI draws the shared cached artwork surface.
+            // Opaque independent native window; the SwiftUI content draws the cached artwork.
             panel.isOpaque=true
             applyTheme(panel)
             let root=OMPIndependentSettingsContent(content(binding(model)))
@@ -893,7 +892,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
                 .sink{[weak self,weak model] _ in model?.presented=false;self?.schedule()}
             OMPSettingsNativePhases.mark("createIndependentHostingWindow",phase)
             let ordering=OMPSettingsNativePhases.clock()
-            OMPUtilityForeground.attach(panel,to:owner)
+            panel.makeKeyAndOrderFront(nil)
             OMPSettingsNativePhases.mark("independentPanelOrder",ordering)
             onOpen?()
         }
@@ -908,7 +907,6 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             ownerClose=nil
             self.panel=nil;root=nil;mountedKey=nil
             let owner=panel.independentOwner
-            OMPUtilityForeground.detach(panel)
             panel.delegate=nil;panel.independentOwner=nil
             panel.orderOut(nil)
             panel.contentView=nil
