@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.359: recover stalled baseline setup and report native window blockers.
+# Unified supervisor V13.360: try verified external foreground activation after native recovery fails.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -8138,12 +8138,64 @@ wait_ui_input_quiet(){
   log "UI_INPUT_QUIET_DEFER action=$action attempt=$attempt reason=input_still_active"
   return 1
 }
+# Try a distinct foreground path only for the owned benchmark process.
+# Do not unlock a session, synthesize input, or accept activation as a score.
+ui_focus_external(){
+  local action="$1" attempt="$2" original current console result
+  [ "${UI_EXTERNAL_FOCUS_DISABLED:-0}" = 0 ] || return 0
+  [ "$(json benchmarkAppActive)" = false ] || return 0
+  [ "$(json benchmarkHostAttached)" = true ] && [ "$(json benchmarkHostOnActiveSpace)" = true ] && [ "$(json benchmarkHostHasScreen)" = true ] || return 0
+  if ! ui_hid_quiet; then
+    log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=input_busy_or_unknown"
+    return 0
+  fi
+  console=$(ui_console_uid) || console=""
+  if [ "$console" != "$(id -u)" ]; then
+    log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=console_session_unavailable"
+    return 0
+  fi
+  check_superseded
+  original=$(owned_benchmark_identity "$PID") || { log 'UI_EXTERNAL_FOCUS_DEFER reason=identity_unverified'; return 0; }
+  current=$(owned_benchmark_identity "$PID") || return 0
+  [ "$original" = "$current" ] || return 0
+  if result=$(bounded 8 /usr/bin/osascript - "$PID" 2>>"$REPORT" <<'APPLE'
+on run argv
+  set wantedPID to (item 1 of argv) as integer
+  tell application "System Events"
+    set foreground to every application process whose frontmost is true
+    if (count of foreground) is not 1 then return "NO_FOREGROUND_SESSION"
+    set frontID to bundle identifier of item 1 of foreground
+    if frontID is missing value or frontID is "com.apple.loginwindow" or frontID is "com.apple.ScreenSaver.Engine" then return "SESSION_UNAVAILABLE"
+    set matches to every application process whose unix id is wantedPID and bundle identifier is "org.openprojects.mediaplayer.preview"
+    if (count of matches) is not 1 then return "TARGET_UNVERIFIED"
+    set frontmost of item 1 of matches to true
+    if frontmost of item 1 of matches then return "REQUESTED"
+    return "NOT_FRONTMOST"
+  end tell
+end run
+APPLE
+  ); then
+    log "UI_EXTERNAL_FOCUS action=$action attempt=$attempt result=$result"
+    case "$result" in REQUESTED|NOT_FRONTMOST) ;; *) UI_EXTERNAL_FOCUS_DISABLED=1;; esac
+  else
+    UI_EXTERNAL_FOCUS_DISABLED=1
+    log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=automation_denied_or_failed"
+  fi
+  # The next IPC status and the app's original score guards decide validity.
+  return 0
+}
+ui_console_uid(){ /usr/bin/stat -f %u /dev/console 2>/dev/null; }
 prepare_ui_window(){
   local action="$1" attempt="$2" ready=0 poll
   for poll in 1 2 3 4 5 6; do
     request status || return 2
     if [ "$(json benchmarkWindowReady)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
       ready=1; break
+    fi
+    # The previous round proved that in-process show and LaunchServices
+    # reopen alone can leave a regular attached window inactive indefinitely.
+    if [ "$attempt" = 2 ] && [ "$poll" = 3 ]; then
+      ui_focus_external "$action" "$attempt"
     fi
     case "$poll" in
       3|5)
