@@ -539,6 +539,13 @@ private let ompLegacyStationaryDirtyScrollCommit=ProcessInfo.processInfo.environ
 // Retain the v7 active-scroll-only dirty policy for A/B and rollback.
 private let ompLegacyIdleStationaryDirtyCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "active_dirty" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyIdleStationaryDirtyCommit")
+// .58 sidebar_toggle: 50.76 ms of a 51.68 ms refresh was the
+// explicit no-previous-range commit after a geometry invalidation.
+private let ompLegacyGeometryResetCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "geometry_explicit" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyGeometryResetCommit")
+private func ompGridCoalescesGeometryReset(dirty:Bool,geometryReset:Bool,hasActiveRows:Bool,hasFocus:Bool,rollback:Bool)->Bool{
+    dirty && geometryReset && hasActiveRows && !hasFocus && !rollback
+}
 private func ompGridUsesDeferredCommit(dirty:Bool,hasPreviousRange:Bool,legacy:Bool)->Bool{
     !dirty && hasPreviousRange && !legacy
 }
@@ -635,6 +642,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var queued=false
         private var dirty=true
         private var lastRange:Range<Int>?
+        private var geometryInvalidatedRange=false
         private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
@@ -643,11 +651,20 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let nextPitch=max(1,value.tileHeight+value.gap)
             if contextKey != value.contextKey{
                 contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
+                geometryInvalidatedRange=false
             }else if keyboardRow != value.keyboardRow{
                 keyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
             }
-            if rowCount != value.rows.count || pitch != nextPitch || rowWidth != value.rowWidth ||
-                rowHeight != value.tileHeight || tileWidth != value.tileWidth{lastRange=nil}
+            let geometryChanged=pitch != nextPitch || rowWidth != value.rowWidth ||
+                rowHeight != value.tileHeight || tileWidth != value.tileWidth
+            if geometryChanged{
+                // Column changes may change rowCount too; existing hosts
+                // still need the complete dirty rebind, not a pure-scroll path.
+                geometryInvalidatedRange=geometryInvalidatedRange || lastRange != nil
+                lastRange=nil
+            }else if rowCount != value.rows.count{
+                geometryInvalidatedRange=false;lastRange=nil
+            }
             rowCount=value.rows.count;pitch=nextPitch;rowWidth=value.rowWidth;rowHeight=value.tileHeight;tileWidth=value.tileWidth
             let locale=context.environment.locale,scheme=context.environment.colorScheme
             let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
@@ -689,7 +706,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         }
         private func clearPool(){clearParked();pool.removeAll()}
         private func detach(){
-            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;clearPool()
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil;geometryInvalidatedRange=false;clearPool()
         }
         func stop(){
             let regionPhase=OMPLibraryRegionPhases.clock()
@@ -713,6 +730,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let regionPhase=OMPLibraryRegionPhases.clock()
             defer{OMPLibraryRegionPhases.recordSince("grid:recycledRefresh",regionPhase)}
             if rowCount<=0{
+                geometryInvalidatedRange=false
                 clearParked()
                 if !active.isEmpty{
                     for host in active.values{
@@ -757,17 +775,25 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let dirtyRollback=updateExisting && (ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
             let stationaryRollback=updateExisting && ompLegacyStationaryDirtyScrollCommit
             let scrollBusy=updateExisting && hadPreviousRange && !rangeChanged && OMPScrollActivity.busy
-            let deferredCommit=pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
+            // Only reuse the implicit transaction policy for an established,
+            // unfocused surface whose range was invalidated by geometry.
+            // Keep initial attachment, context replacement and all legacy
+            // rollback modes explicit; preserve rebinds and host lifecycle.
+            let deferredGeometry=ompGridCoalescesGeometryReset(dirty:updateExisting,
+                geometryReset:geometryInvalidatedRange && !hadPreviousRange,hasActiveRows:!active.isEmpty,
+                hasFocus:hasDirtyFocus,rollback:dirtyRollback || stationaryRollback ||
+                    ompLegacyIdleStationaryDirtyCommit || ompLegacyGeometryResetCommit)
+            let deferredCommit=deferredGeometry || pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
                 hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
                 hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
                 idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit)
-            dirty=false;lastRange=range
+            dirty=false;lastRange=range;geometryInvalidatedRange=false
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
-            let dirtyReason=probe != nil && updateExisting ? ompGridDirtyCommitReason(
+            let dirtyReason=probe != nil && updateExisting ? (deferredGeometry ? "implicit_dirty_geometry_reset":ompGridDirtyCommitReason(
                 hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
                 hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
-                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit):nil
+                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit)):nil
             // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
             // is still reflected in the existing gap metric.
             // The scroll probe only exists during grid traversals. Attribute
@@ -799,7 +825,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 // An implicit scope is not a measured commit; end-to-end
                 // wake gaps still include the run-loop's eventual CA flush.
                 let phase=deferredCommit ? "implicitScopeRestore":"transactionCommit"
-                let regionKey=deferredCommit ? phase:(!hadPreviousRange ? "commitNoPreviousRange":(hasDirtyFocus ? "commitFocused":"commitOther"))
+                let regionKey=deferredGeometry ? "geometryScopeRestore":(deferredCommit ? phase:(!hadPreviousRange ? "commitNoPreviousRange":(hasDirtyFocus ? "commitFocused":"commitOther")))
                 timed(phase,regionKey:regionKey){finishTransaction()}
             }
             // For pure scrolling, exchange outgoing and incoming rows on
