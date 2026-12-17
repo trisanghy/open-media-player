@@ -549,18 +549,25 @@ private let ompLegacyColdMountCommit=ProcessInfo.processInfo.environment["OMP_GR
 private func ompGridCoalescesColdMount(dirty:Bool,hasPreviousRange:Bool,hasExistingHosts:Bool,hasFocus:Bool,scrollBusy:Bool,rollback:Bool)->Bool{
     dirty && !hasPreviousRange && !hasExistingHosts && !hasFocus && !scrollBusy && !rollback
 }
-// .60: eight new row hosts consumed 48.70 ms of layout in grid_mode.
-// Keep one spare row per edge during cold, stationary mounting, then
-// retain the existing two-row overscan once actual scroll activity starts.
+// .62 grid_mode: six cold hosts spent 35.97 ms in row layout while
+// the synchronous refresh took 1.31 ms. Avoid mounting offscreen spare
+// rows on an empty, stationary, unfocused grid. Restore two spare rows
+// on actual scrolling and retain the .62 one-spare policy for rollback.
 private let ompLegacyColdGridOverscan=ProcessInfo.processInfo.environment["OMP_GRID_COLD_OVERSCAN"] == "legacy" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyColdGridOverscan")
+private let ompOneSpareColdGridOverscan=ProcessInfo.processInfo.environment["OMP_GRID_COLD_OVERSCAN"] == "one" ||
+    UserDefaults.standard.bool(forKey:"media.library.oneSpareColdGridOverscan")
 private struct OMPGridColdOverscan{
     private var origin:CGFloat?
-    mutating func reset(){origin=nil}
-    mutating func rows(cold:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool)->Int{
+    private var visibleOnly=false
+    mutating func reset(){origin=nil;visibleOnly=false}
+    mutating func rows(cold:Bool,scrollOrigin:CGFloat,scrollBusy:Bool,legacy:Bool,allowVisibleOnly:Bool)->Int{
         if legacy || scrollBusy || !scrollOrigin.isFinite{reset();return 2}
-        if cold{origin=scrollOrigin}
-        if origin==scrollOrigin{return 1}
+        if cold{origin=scrollOrigin;visibleOnly=allowVisibleOnly}
+        if origin==scrollOrigin{
+            if !allowVisibleOnly{visibleOnly=false}
+            return visibleOnly ? 0:1
+        }
         reset();return 2
     }
 }
@@ -791,13 +798,16 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
             let first=Int(max(0,min(CGFloat(rowCount-1),floor(visible.minY/pitch))))
             let end=Int(max(CGFloat(first+1),min(CGFloat(rowCount),ceil(visible.maxY/pitch))))
+            let responder=window?.firstResponder as? NSView
+            let allowVisibleOnly = !ompOneSpareColdGridOverscan && !hadPendingKeyboardRow &&
+                keyboardRow==nil && responder !== self && responder?.isDescendant(of:self) != true &&
+                (!active.isEmpty || (pool.isEmpty && parked.isEmpty))
             let overscan=coldOverscan.rows(cold:active.isEmpty,scrollOrigin:native.bounds.minY,
-                scrollBusy:OMPScrollActivity.busy,legacy:ompLegacyColdGridOverscan)
+                scrollBusy:OMPScrollActivity.busy,legacy:ompLegacyColdGridOverscan,allowVisibleOnly:allowVisibleOnly)
             let range=max(0,first-overscan)..<min(rowCount,end+overscan)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty
             let pureScroll=ompGridUsesDeferredCommit(dirty:updateExisting,hasPreviousRange:lastRange != nil,legacy:ompLegacyRecycledGridCommit)
-            let responder=window?.firstResponder as? NSView
             // V298 measured all four dirty commits in stationary row ranges.
             // During native scroll activity, the overscan range may stay
             // unchanged even while the clip moves. Batch this case too,
