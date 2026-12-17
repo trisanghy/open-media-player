@@ -546,7 +546,7 @@ extension PlayerView{
                 VStack(alignment:.leading,spacing:8){
                     Text(I18n.text("Folders")).font(.headline)
                     ForEach(state.folderPaths,id:\.self){path in
-                        OMPFolderRow(state:state,path:path,depth:0,onChange:{if !state.folderVisible(folderFilter)||state.folderHiddenByParent(folderFilter){folderFilter=""};clearMediaSelection()},onRemove:{state.removeFolder(path);if folderFilter==path{folderFilter=""};clearMediaSelection()})
+                        OMPFolderRow(state:state,path:path,depth:0,onChange:{if !state.folderVisible(folderFilter)||state.folderHiddenByParent(folderFilter){folderFilter=""};clearMediaSelection()},onRemove:{state.removeFolder(path);if folderFilter==path{folderFilter=""};clearMediaSelection()},accent:accent)
                     }
                     HStack{
                         Button(I18n.text("Add folder"),action:state.chooseFolders)

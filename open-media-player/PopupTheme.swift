@@ -126,10 +126,16 @@ private struct OMPGlassPopupSurface:View,Equatable{
 extension View{
     func ompPopupSurface(theme:String,palette:OMPMusicPalette?=nil,model:OMPCoverState?=nil,music:Bool=false,owner:NSWindow?=nil)->some View{
         background{
-            if let model{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
-            else{OMPGlassPopupSurface(theme:theme).equatable()}
+            // Extend only the cached background underneath native title-bar chrome,
+            // just like Settings. Content retains its own safe area and hit testing.
+            Group{
+                if let model{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
+                else{OMPGlassPopupSurface(theme:theme).equatable()}
+            }.ignoresSafeArea(.container,edges:.top)
+                .allowsHitTesting(false).accessibilityHidden(true)
         }
         // Native popover ordering belongs to AppKit; do not mutate its window level on view updates.
+        .accentColor((palette ?? OMPMusicPalette(theme:theme)).accent)
         .tint((palette ?? OMPMusicPalette(theme:theme)).accent)
         .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }

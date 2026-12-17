@@ -28,19 +28,20 @@ struct OMPFolderRow:View{
     let depth:Int
     let onChange:()->Void
     let onRemove:(()->Void)?
+    var accent:Color = .accentColor
     @OMPState private var expanded=false
     @OMPState private var children:[String]=[]
     var body:some View{
         VStack(alignment:.leading,spacing:5){
             HStack(spacing:8){
                 Button{if !expanded{children=state.childFolders(path)};expanded.toggle()}label:{Image(systemName:expanded ? "chevron.down":"chevron.right").frame(width:22,height:28).contentShape(Rectangle())}.buttonStyle(.plain)
-                Image(systemName:"folder").foregroundStyle(.purple)
+                Image(systemName:"folder").foregroundStyle(accent)
                 VStack(alignment:.leading,spacing:3){Text(URL(fileURLWithPath:path).lastPathComponent).font(.system(size:13,weight:.medium)).lineLimit(1);if depth==0{Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1)}}
                 Spacer(minLength:5)
                 Toggle(I18n.text("Show folder"),isOn:Binding(get:{state.folderVisible(path) && !state.folderHiddenByParent(path)},set:{state.setFolderVisible(path,$0);onChange()})).toggleStyle(.switch).labelsHidden().disabled(state.folderHiddenByParent(path)).help(I18n.text("Show folder"))
                 if let onRemove{Button(action:onRemove){Image(systemName:"minus.circle")}.buttonStyle(.plain).help(I18n.text("Remove folder"))}
             }.padding(7).background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
-            if expanded{ForEach(children,id:\.self){child in OMPFolderRow(state:state,path:child,depth:depth+1,onChange:onChange,onRemove:nil).padding(.leading,14)}}
+            if expanded{ForEach(children,id:\.self){child in OMPFolderRow(state:state,path:child,depth:depth+1,onChange:onChange,onRemove:nil,accent:accent).padding(.leading,14)}}
         }
     }
 }
