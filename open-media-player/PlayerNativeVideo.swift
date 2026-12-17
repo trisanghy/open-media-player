@@ -125,7 +125,13 @@ final class OMPVideoHost: NSView {
         layer.sublayerTransform=CATransform3DMakeAffineTransform(transform)
         CATransaction.commit()
     }
-    func invalidateSizing(){lastSizing=nil;viewportKey=nil;resetViewportGeometry();needsLayout=true;applySizingIfNeeded()}
+    func invalidateSizing(preserveNativeFit:Bool=false){
+        // A geometry-only fullscreen change need not resend identical native
+        // fit aspect/crop/scale values to libVLC. The existing sizing key still
+        // detects media, vout, mode and player changes; all other callers force.
+        if !preserveNativeFit || !nativeOutput || sizingMode != "fit" || Self.legacyNativeFitGeometry || lastSizing?.hasVideoOut != true{lastSizing=nil}
+        viewportKey=nil;resetViewportGeometry();needsLayout=true;applySizingIfNeeded()
+    }
     func syncVideoSurface(forceRedraw:Bool=false){
         guard bounds.width>1,bounds.height>1 else{return}
         let children:[NSView]=[native,frames]

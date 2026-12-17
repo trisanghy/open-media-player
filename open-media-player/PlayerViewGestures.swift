@@ -74,7 +74,15 @@ extension PlayerView{
             }
             OMPFullscreenDeferredPhases.measure(phaseToken,"enterNotch"){refreshNotchInset()}
             if let host=state.videoHost{
-                OMPFullscreenDeferredPhases.measure(phaseToken,"enterSizing"){host.invalidateSizing()}
+                OMPFullscreenDeferredPhases.measure(phaseToken,"enterSizing"){
+                    // In-place IPTV native fit already has a geometry-independent
+                    // sizing key. Preserve it only for the still-connected player.
+                    let stableIPTV=state.current?.kind == .streams && state.streamSwitchTarget==nil &&
+                        !state.casting && !state.videoHostAway && host.window === window &&
+                        host.sizingPlayer === state.player && state.connectedVideoPlayer === state.player &&
+                        !state.needsVideoSurfaceReconnect(host)
+                    host.invalidateSizing(preserveNativeFit:stableIPTV)
+                }
                 OMPFullscreenDeferredPhases.measure(phaseToken,"enterReconnect"){state.reconnectVideoSurface(host)}
             }
             NSLog("OMP fullscreen window=%@ content=%@ screen=%@ titled=%@",NSStringFromRect(window.frame),NSStringFromRect(window.contentView?.bounds ?? .zero),NSStringFromRect(window.screen?.frame ?? .zero),String(window.styleMask.contains(.titled)))
