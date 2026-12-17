@@ -82,6 +82,7 @@ extension PlayerView{
             if let window=note.object as? NSWindow,window === playerHostWindow{
                 arrowPlayback.cancel()
                 if musicFullscreen{NSCursor.setHiddenUntilMouseMoves(false)}
+                musicControlsHover=false;musicArtworkHover=false;musicLyricsHover=false
                 maybeAutoPiP()
             }
         case NSWindow.willCloseNotification:

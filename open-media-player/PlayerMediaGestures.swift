@@ -134,15 +134,14 @@ final class OMPDirectFullscreenSwipe:NSGestureRecognizer{
     override func touchesCancelled(with event:NSEvent){state = .failed}
     override func reset(){super.reset();origin=nil;latest = .zero}
 }
-// Accept only events already delivered by AppKit to this OMP window.
-// For non-key windows additionally require the actual topmost window at
-// the pointer. Never activate/order the host or monitor other apps globally.
+// AppKit has already routed the event to this exact window. Do not reject
+// legitimate background scrolling due to transparent overlays or a second
+// window-server hit test. Never capture another application's events.
 func ompAcceptsHoveredGesture(_ event:NSEvent,window:NSWindow)->Bool{
     guard event.window === window,window.isVisible,!window.isMiniaturized,
           window.ompModalChild==nil,NSApp.modalWindow==nil else{return false}
     if NSApp.isActive && window.isKeyWindow{return true}
-    return window.occlusionState.contains(.visible) &&
-        NSWindow.windowNumber(at:NSEvent.mouseLocation,belowWindowWithWindowNumber:0)==window.windowNumber
+    return window.frame.contains(NSEvent.mouseLocation)
 }
 // Mouse input stays independent from the trackpad preference and recognizer.
 // Own a complete left-button sequence so releasing a drag never toggles play.
@@ -245,6 +244,8 @@ struct OMPViewportGestureProbe:NSViewRepresentable{
         private var verticalY:CGFloat=0
         private var verticalActive=false
         private var suppressVerticalMomentum=false
+        // Only set during delivery of an event proven to belong to this host.
+        private var routedWheel=false
         func regionAllows(_ p:NSPoint)->Bool{
             guard enabled,let view,let window=view.window,
                   window.ompModalChild==nil,NSApp.modalWindow==nil,
@@ -257,7 +258,7 @@ struct OMPViewportGestureProbe:NSViewRepresentable{
             let screenPoint=window.convertPoint(toScreen:view.convert(p,to:nil))
             let hovered=window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible) &&
                 NSWindow.windowNumber(at:screenPoint,belowWindowWithWindowNumber:0)==window.windowNumber
-            guard activeHost || hovered else{return false}
+            guard activeHost || hovered || routedWheel else{return false}
             let anchor=CGPoint(x:p.x-view.bounds.midX,y:view.isFlipped ? p.y-view.bounds.midY:view.bounds.midY-p.y)
             return fullscreenRegion?(view.bounds.size,anchor)==true
         }
@@ -284,6 +285,8 @@ struct OMPViewportGestureProbe:NSViewRepresentable{
         }
         func verticalScroll(_ event:NSEvent,p:NSPoint,size:CGSize,anchor:CGPoint)->Bool{
             guard event.type == .scrollWheel else{return false}
+            routedWheel=event.window === view?.window && view?.window != nil
+            defer{routedWheel=false}
             return verticalScroll(phase:event.phase,momentum:event.momentumPhase,precise:event.hasPreciseScrollingDeltas,
                                   inverted:event.isDirectionInvertedFromDevice,dx:event.scrollingDeltaX,dy:event.scrollingDeltaY,p:p){
                 _=self.handle?(event,size,anchor)
@@ -300,7 +303,7 @@ struct OMPViewportGestureProbe:NSViewRepresentable{
                 verticalAxis=0;verticalX=0;verticalY=0;verticalActive=false;suppressVerticalMomentum=false
                 return false
             }
-            if phase.contains(.began){
+            if phase.contains(.began) || (!verticalActive && phase.contains(.changed)){
                 verticalAxis=regionAllows(p) ? 0:-1;verticalX=0;verticalY=0
                 verticalActive=true;suppressVerticalMomentum=false
             }

@@ -374,7 +374,7 @@ extension PlayerView{
         return true
     }
     func handleMusicSwipe(_ event:NSEvent,width:CGFloat)->Bool{
-        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showEditMetadata,!showSpectrumPicker,!showLyricTypography,!musicControlsHover,state.current?.kind == .music else{return false}
+        guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showEditMetadata,!showSpectrumPicker,!showLyricTypography,(!musicControlsHover || !NSApp.isActive || event.window?.isKeyWindow != true),state.current?.kind == .music else{return false}
         return handleHorizontalMediaSwipe(event,width:width)
     }
     func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,musicActionScale:CGFloat=1,@ViewBuilder content:()->Content)->some View{
