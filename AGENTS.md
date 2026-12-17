@@ -13,3 +13,7 @@ This branch is exclusively for OMP self-optimization in trisanghy/open-media-pla
 - Giữ quy tắc version, CI và phát hành hiện có; chỉ sửa nhánh được phép, không tự merge main/Stable hay công bố release thử nghiệm. Chính sách này không cấp quyền triển khai production.
 - Tiếp tục tìm cơ hội cải thiện sau khi đạt mục tiêu, nhưng không đổi vô ích. Thực hiện nghiên cứu trong mỗi phiên/vòng runner thực tế, không giả định agent chạy ngầm ngoài phiên.
 
+
+## Mandatory macOS DMG update workflow
+
+Read and follow `.agents/skills/omp-dmg-update/SKILL.md` before providing any OMP Lab or Self Optimize install/update command. Never merely open a DMG in Finder or require manual drag-and-drop; one command must install and relaunch the verified application. This does not change branch permissions.
