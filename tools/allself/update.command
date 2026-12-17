@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.42. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.43. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.42.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.43.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.42')
+    return w.replace('4.57','5.43')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.42: the transcript that the native app already mirrors is also a
+# 5.43: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6631,13 +6631,48 @@ def mirror_receipt_swift558(w):
 edit('main.swift',mirror_receipt_swift558)
 
 
+
+# 5.43: explicit CI/test modes only; normal installation never runs suites.
+s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
+s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
+# Runtime preparation is optional, never part of the normal build.
+s=once(s,r'''echo 'All Self · chuẩn bị Live View (không cần Homebrew)'
+if ! "$PY" "$STAGE/telegram_bot.py" stream-setup487 "$ROOT/telegram"; then
+  echo 'Chưa chuẩn bị được Live View; app vẫn cài bình thường, /st sẽ tự thử lại.'
+fi''',r'''if [ "${ALLSELF_PREPARE_STREAM:-0}" = 1 ]; then
+  echo 'All Self · chuẩn bị Live View (không cần Homebrew)'
+  if ! "$PY" "$STAGE/telegram_bot.py" stream-setup487 "$ROOT/telegram"; then
+    echo 'Chưa chuẩn bị được Live View; app vẫn cài bình thường, /st sẽ tự thử lại.'
+  fi
+fi''')
+# Build and sign first. Only ask the old app to exit normally before swapping;
+# never kill the benchmark or discard the existing app on failure.
+s=once(s,r'''if /usr/bin/pgrep -x AllSelfDirect >/dev/null || /usr/bin/pgrep -x AllSelfV2 >/dev/null || /usr/bin/pgrep -x AllSelfWeb >/dev/null; then echo 'Dừng tối ưu và thoát All Self cũ trước khi cài.';exit 1;fi
+if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.once" >/dev/null 2>&1; then echo 'Worker 4.19 còn đăng ký; dừng bằng app cũ trước.';exit 1;fi
+''','')
+s=once(s,'/usr/bin/codesign --verify --strict "$BUILD" >>"$LOG" 2>&1\n',r'''/usr/bin/codesign --verify --strict "$BUILD" >>"$LOG" 2>&1
+if /usr/bin/pgrep -x AllSelfDirect >/dev/null || /usr/bin/pgrep -x AllSelfV2 >/dev/null; then echo 'All Self legacy đang chạy; giữ app cũ, hãy thoát trước khi cài.';exit 1;fi
+if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.once" >/dev/null 2>&1; then echo 'Worker đang đăng ký; giữ app cũ, hãy dừng tối ưu trước khi cài.';exit 1;fi
+if /usr/bin/pgrep -x AllSelfWeb >/dev/null; then
+  echo 'All Self · đóng app cũ bình thường'
+  /usr/bin/osascript -e 'with timeout of 10 seconds' -e 'tell application id "org.openprojects.allself.omp.web" to quit' -e 'end timeout' >/dev/null 2>&1 || true
+  for i in {1..20}; do
+    /usr/bin/pgrep -x AllSelfWeb >/dev/null || break
+    sleep 1
+  done
+  if /usr/bin/pgrep -x AllSelfWeb >/dev/null; then echo 'App cũ chưa thoát; giữ nguyên app và dữ liệu.';exit 1;fi
+fi
+if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.once" >/dev/null 2>&1; then echo 'Worker vẫn đang đăng ký; giữ app cũ.';exit 1;fi
+''')
+
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.42').replace('allself-457.','allself-542.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_542_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_542_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'542'")
-fd,tmp=tempfile.mkstemp(prefix='.allself542-',dir=out.parent)
+s=s.replace('4.57','5.43').replace('allself-457.','allself-543.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_543_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_543_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'543'")
+fd,tmp=tempfile.mkstemp(prefix='.allself543-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
@@ -6646,7 +6681,9 @@ finally:
 print('Đã tạo:',out)
 PY
 /bin/bash -n "$out"
-/bin/bash "$out" --selftest
+if [ "${GITHUB_ACTIONS:-false}" = true ] || [ "${ALLSELF_INSTALL_SELFTEST:-0}" = 1 ]; then
+  /bin/bash "$out" --selftest
+fi
 if [ "${2:-}" = --build-only ]; then exit 0; fi
 if [ "$(uname -s)" != Darwin ]; then exit 0; fi
 exec /bin/bash "$out"
