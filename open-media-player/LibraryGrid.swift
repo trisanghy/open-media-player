@@ -543,6 +543,12 @@ private let ompLegacyIdleStationaryDirtyCommit=ProcessInfo.processInfo.environme
 // explicit no-previous-range commit after a geometry invalidation.
 private let ompLegacyGeometryResetCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "geometry_explicit" ||
     UserDefaults.standard.bool(forKey:"media.library.legacyGeometryResetCommit")
+// .61 grid_mode: a cold explicit commit consumed 45.20 ms of a 46.45 ms refresh.
+private let ompLegacyColdMountCommit=ProcessInfo.processInfo.environment["OMP_GRID_TRANSACTION"] == "cold_explicit" ||
+    UserDefaults.standard.bool(forKey:"media.library.legacyColdMountCommit")
+private func ompGridCoalescesColdMount(dirty:Bool,hasPreviousRange:Bool,hasExistingHosts:Bool,hasFocus:Bool,scrollBusy:Bool,rollback:Bool)->Bool{
+    dirty && !hasPreviousRange && !hasExistingHosts && !hasFocus && !scrollBusy && !rollback
+}
 // .60: eight new row hosts consumed 48.70 ms of layout in grid_mode.
 // Keep one spare row per edge during cold, stationary mounting, then
 // retain the existing two-row overscan once actual scroll activity starts.
@@ -773,6 +779,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 detach();clip=native;native.postsBoundsChangedNotifications=true
                 NotificationCenter.default.addObserver(self,selector:#selector(clipChanged(_:)),name:NSView.boundsDidChangeNotification,object:native)
             }
+            let hadPendingKeyboardRow=pendingKeyboardRow != nil
             if let row=pendingKeyboardRow,row>=0,row<rowCount{
                 pendingKeyboardRow=nil
                 let center=convert(NSPoint(x:0,y:(CGFloat(row)+0.5)*pitch),to:native)
@@ -804,25 +811,30 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let dirtyRollback=updateExisting && (ompLegacyRecycledGridCommit || ompLegacyDirtyScrollCommit)
             let stationaryRollback=updateExisting && ompLegacyStationaryDirtyScrollCommit
             let scrollBusy=updateExisting && hadPreviousRange && !rangeChanged && OMPScrollActivity.busy
-            // Only reuse the implicit transaction policy for an established,
-            // unfocused surface whose range was invalidated by geometry.
-            // Keep initial attachment, context replacement and all legacy
-            // rollback modes explicit; preserve rebinds and host lifecycle.
+            // Coalesce established unfocused geometry resets. Cold mounting
+            // is eligible separately only without any existing/pooled hosts,
+            // focus or scroll activity. Keep context replacement explicit.
             let deferredGeometry=ompGridCoalescesGeometryReset(dirty:updateExisting,
                 geometryReset:geometryInvalidatedRange && !hadPreviousRange,hasActiveRows:!active.isEmpty,
                 hasFocus:hasDirtyFocus,rollback:dirtyRollback || stationaryRollback ||
                     ompLegacyIdleStationaryDirtyCommit || ompLegacyGeometryResetCommit)
-            let deferredCommit=deferredGeometry || pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
+            let deferredCold=ompGridCoalescesColdMount(dirty:updateExisting,
+                hasPreviousRange:hadPreviousRange || geometryInvalidatedRange,
+                hasExistingHosts:!active.isEmpty || !pool.isEmpty || !parked.isEmpty,
+                hasFocus:hasDirtyFocus,scrollBusy:OMPScrollActivity.busy || hadPendingKeyboardRow,
+                rollback:dirtyRollback || stationaryRollback || ompLegacyIdleStationaryDirtyCommit ||
+                    ompLegacyGeometryResetCommit || ompLegacyColdMountCommit)
+            let deferredCommit=deferredCold || deferredGeometry || pureScroll || ompGridCoalescesDirtyScroll(dirty:updateExisting,
                 hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
                 hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
                 idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit)
             dirty=false;lastRange=range;geometryInvalidatedRange=false
             let probe=OMPGridScrollProbe.current(scroll)
             let probeStart=probe.map{_ in ProcessInfo.processInfo.systemUptime}
-            let dirtyReason=probe != nil && updateExisting ? (deferredGeometry ? "implicit_dirty_geometry_reset":ompGridDirtyCommitReason(
+            let dirtyReason=probe != nil && updateExisting ? (deferredCold ? "implicit_dirty_cold_mount":(deferredGeometry ? "implicit_dirty_geometry_reset":ompGridDirtyCommitReason(
                 hasPreviousRange:hadPreviousRange,rangeChanged:rangeChanged,scrollBusy:scrollBusy,
                 hasFocus:hasDirtyFocus,legacy:dirtyRollback,stationaryRollback:stationaryRollback,
-                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit)):nil
+                idleStationaryRollback:ompLegacyIdleStationaryDirtyCommit))):nil
             // Disjoint synchronous costs only; deferred AppKit/SwiftUI layout
             // is still reflected in the existing gap metric.
             // The scroll probe only exists during grid traversals. Attribute
@@ -854,7 +866,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 // An implicit scope is not a measured commit; end-to-end
                 // wake gaps still include the run-loop's eventual CA flush.
                 let phase=deferredCommit ? "implicitScopeRestore":"transactionCommit"
-                let regionKey=deferredGeometry ? "geometryScopeRestore":(deferredCommit ? phase:(!hadPreviousRange ? "commitNoPreviousRange":(hasDirtyFocus ? "commitFocused":"commitOther")))
+                let regionKey=deferredCold ? "coldMountScopeRestore":(deferredGeometry ? "geometryScopeRestore":(deferredCommit ? phase:(!hadPreviousRange ? "commitNoPreviousRange":(hasDirtyFocus ? "commitFocused":"commitOther"))))
                 timed(phase,regionKey:regionKey){finishTransaction()}
             }
             // For pure scrolling, exchange outgoing and incoming rows on
