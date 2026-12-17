@@ -14,7 +14,7 @@ SOURCE_SHA="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 APP_VERSION="$(/bin/bash ./version.sh "$SOURCE_SHA")"
 echo "Building Open Media Player $APP_VERSION ($SOURCE_SHA)"
 # Explicit ordered list; historic release trees may not have PlayerTools.
-swift_sources=(MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift OpenMediaPlayer.swift)
+swift_sources=(MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift LibraryGrid.swift PlaybackTransport.swift MusicLayout.swift MusicArtwork.swift SystemPlaybackControls.swift OpenMediaPlayer.swift)
 if [[ -f PlayerTools.swift ]]; then swift_sources+=(PlayerTools.swift); fi
 # Parse first-party Swift sources before extracting dependencies.
 # Catch compact enum comparisons that the Swift parser can accept but type checking rejects.
