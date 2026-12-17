@@ -1,12 +1,14 @@
 #!/bin/bash
-# All Self Web updater 5.33. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.34. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.33.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.34.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
-python3 - "$base" "$out" <<'PY'
+# Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
+python3 -c 'import pathlib,sys; source=pathlib.Path(sys.argv[1]); raw=source.read_bytes(); start=b"\n: <<\x27PY\x27 # ALLSELF_UPDATER_PY\n"; end=b"\nPY\n"; assert raw.count(start)==1; payload=raw.split(start,1)[1].split(end,1)[0]; sys.argv=[str(source),*sys.argv[2:]]; exec(compile(payload.decode("utf-8"),str(source)+":embedded-python","exec"),{"__name__":"__main__","__file__":str(source)})' "$0" "$base" "$out"
+: <<'PY' # ALLSELF_UPDATER_PY
 import base64,hashlib,io,os,pathlib,re,sys,tempfile,zipfile
 src,out=map(pathlib.Path,sys.argv[1:]); s=src.read_text(encoding='utf-8')
 m=re.search(r"^b=base64\.b64decode\('([A-Za-z0-9+/=]+)'\)$",s,re.M)
@@ -79,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.33')
+    return w.replace('4.57','5.34')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -307,7 +309,7 @@ def patch463(w):
         i=w.index(a);j=w.index(b,i);w=w[:i]+new+'\n\n'+w[j:]
     region('def manual_candidate():','def explicit_omp_chat(url):','''def manual_home(url):
     u=urlsplit(url)
-    return u.scheme=='https' and u.netloc=='chatgpt.com' and (u.path in ('','/') or bool(re.fullmatch(r'/g/[A-Za-z0-9_-]+(?:/project)?',u.path.rstrip('/'))))
+    return project_home(url) or (u.scheme=='https' and u.netloc=='chatgpt.com' and u.path in ('','/'))
 
 def manual_candidate():
     j=load(ROOT/MANUAL_JOURNAL,{})
@@ -331,8 +333,7 @@ end tell"""
 def active_chat_tab(snap):
     try:rows=parse_snapshot(apple(ACTIVE_463,timeout=4))
     except (RuntimeError,sp.TimeoutExpired,ValueError,OSError,AttributeError):return None
-    # The active tab tuple is a fresh atomic Chrome read; a prior tab-list snapshot can already be stale.
-    if len(rows)!=1:return None
+    if len(rows)!=1 or rows[0] not in snap:return None
     t=rows[0]
     return t if manual_home(t[2]) or manual_route_key(t[2]) else None
 
@@ -653,9 +654,10 @@ def patch467(w):
     # Read the current Chrome selection first, not the historical send receipt.
     # A route change on the same tab is a normal navigation, not a failure.
     if sp.run(['/usr/bin/pgrep','-x','Google Chrome'],capture_output=True,timeout=3).returncode:return None
-    active=active_chat_tab(None)
-    if active or visible_only:return active
+    if visible_only:return visible_chat_tab551()
     snap=snapshot_retry()
+    active=active_chat_tab(snap)
+    if active:return active
     pin=load(ROOT/MANUAL_JOURNAL,{})
     t=exact_tab(snap,*pin_ids(pin))
     if t and (manual_home(t[2]) or manual_route_key(t[2])):return t
@@ -5854,7 +5856,7 @@ def telegram_supervisor549(w):
     return w
 edit('telegram_bot.py',telegram_supervisor549)
 
-# 5.33: remove ASO's private local AI diagnostic and its packaged runtime client.
+# 5.34: remove ASO's private local AI diagnostic and its packaged runtime client.
 # Preserve ChatGPT report transport, OMP, Telegram, and the immutable legacy base.
 def remove_local_ai550(w):
     w=once(w,'am.addItem(withTitle:"AI Local · Chẩn đoán",action:#selector(localAI),keyEquivalent:"").target=self;','')
@@ -5876,14 +5878,25 @@ s=s.replace(ai_resource,'')
 if 'local_ai.py' in s:raise SystemExit('Bộ cài vẫn tham chiếu AI Local.')
 
 
-# 5.33: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
+# 5.34: generic ChatGPT projects, active-tab-only mirror, no passive tab takeover.
 def follow_visible551(w):
-    old="""    project_id=urlsplit(PREFIX).path.split('/')[-1].removesuffix('-omp')
-    match=re.fullmatch(r'/g/'+re.escape(project_id)+r'(?:-[A-Za-z0-9_-]+)?/c/([A-Za-z0-9_-]+)',u.path.rstrip('/'))"""
-    new="""    # A conversation ID is valid in any ChatGPT project/GPT, not just OMP.
-    # Explicit OMP ownership remains a separate predicate for destructive actions.
-    match=re.fullmatch(r'/g/[A-Za-z0-9_-]+/c/([A-Za-z0-9_-]+)',u.path.rstrip('/'))"""
-    w=once(w,old,new)
+    w=once(w,'def active_chat_tab(snap):',r'''def visible_home551(url):
+    u=urlsplit(url)
+    return manual_home(url) or (u.scheme=='https' and u.netloc=='chatgpt.com' and bool(re.fullmatch(r'/g/[A-Za-z0-9_-]+(?:/project)?',u.path.rstrip('/'))))
+
+def visible_route551(url):
+    u=urlsplit(url)
+    return u.scheme=='https' and u.netloc=='chatgpt.com' and bool(re.fullmatch(r'/(?:g/[A-Za-z0-9_-]+/)?c/[A-Za-z0-9_-]+',u.path.rstrip('/')))
+
+def visible_chat_tab551():
+    # One fresh atomic selection, with no fallback to an old send journal.
+    try:rows=parse_snapshot(apple(ACTIVE_463,timeout=4))
+    except (RuntimeError,sp.TimeoutExpired,ValueError,OSError,AttributeError):return None
+    if len(rows)!=1:return None
+    t=rows[0]
+    return t if visible_home551(t[2]) or visible_route551(t[2]) else None
+
+def active_chat_tab(snap):''')
     w=once(w,"    targets=visibility_targets(snapshot,pins)\n    if not targets:\n        active=active_chat_tab(snapshot)\n        if active:targets=[active]","    # Passive hide is restricted to app-owned windows, never an adopted user tab.\n    targets=visibility_targets(snapshot,[p for p in pins if isinstance(p,dict) and not p.get('external_tab')])")
     w=once(w,"            try:idle_single_manual()\n            except (RuntimeError,ValueError,OSError,sp.TimeoutExpired) as e:log('SINGLE_TAB guard: '+str(e)[:150])\n","            # Never prune user tabs during passive mirror polling.\n")
     w=once(w,"    print('ALLSELF_ROUTE_467_SELFTEST_OK')",'''    # Fresh active selection must win over the old tab-list and saved journal.
@@ -5898,7 +5911,7 @@ def follow_visible551(w):
         current=('9','8',route)
         with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'apple',return_value='\\t'.join(current)),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list')):
             assert manual_target(visible_only=True)==current
-    assert manual_route_key(routes[1])=='old-chat'
+    assert visible_route551(routes[1]) and manual_route_key(routes[1]) is None
     assert not explicit_omp_chat(routes[1])
     for route in ('https://example.com/c/regular-chat','https://chatgpt.com.evil.test/c/regular-chat','https://chatgpt.com/settings'):
         with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)),patch.object(me,'apple',return_value='\\t'.join(('9','8',route))),patch.object(me,'snapshot_retry',side_effect=AssertionError('stale tab list')):
@@ -5908,13 +5921,48 @@ def follow_visible551(w):
     return w
 edit('web.py',follow_visible551)
 
+
+# Read-only projection for foreign projects; leave send/rotation ownership unchanged.
+def mirror_scope552(w):
+    w=once(w,"and web.manual_home(t[2])):\n        data={'state':'composer','route':t[2],'confirmed_turns':0}","and web.visible_home551(t[2])):\n        data={'state':'composer','route':t[2],'confirmed_turns':0,'read_only':not web.manual_home(t[2])}")
+    w=once(w,"    # Snapshot never alters Chrome window visibility or ordering.\n    return data",'''    if manual and not test and not resend:
+        data['read_only']=not bool(web.manual_route_key(t[2]))
+        if data['read_only']:data['confirmed_turns']=0
+    # Snapshot never alters Chrome window visibility or ordering.
+    return data''')
+    w=once(w,"    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')",'''    foreign=('1','2','https://chatgpt.com/g/g-p-other/c/old-chat')
+    with patch.object(web,'manual_target',return_value=foreign),patch.object(web,'js',return_value=new),patch.object(web,'manual_display_count',return_value=7):
+        d=snapshot(manual=True)
+        assert d['state']=='chat' and d['route']==foreign[2] and d['text']=='New chat'
+        assert d['read_only'] and d['confirmed_turns']==0
+    home=('1','2','https://chatgpt.com/g/g-p-other/project')
+    with patch.object(web,'manual_target',return_value=home),patch.object(web,'js') as read:
+        d=snapshot(manual=True)
+        assert d['state']=='composer' and d['read_only'];read.assert_not_called()
+    print('ALLSELF_MIRROR_SCOPE_552_SELFTEST_OK')
+    print('ALLSELF_MIRROR_ROUTE_467_SELFTEST_OK')''')
+    return w
+edit('mirror.py',mirror_scope552)
+
+def swift_scope552(w):
+    w=once(w,'    var lastMirrorDiagnostic=""','    var lastMirrorDiagnostic=""\n    var mirrorReadOnly552=false')
+    w=once(w,'            let observedRoute=data["route"] as? String ?? ""','''            let observedRoute=data["route"] as? String ?? ""
+            if state == "chat" || state == "composer" {self.mirrorReadOnly552=data["read_only"] as? Bool ?? false}''')
+    w=once(w,'    @objc func sendManual(){\n        guard chatTransportAvailable526','''    @objc func sendManual(){
+        guard !mirrorReadOnly552 else{chatStatus.stringValue="Chat ngoài OMP: chỉ đồng bộ · mở chat OMP hoặc chat thường để gửi";return}
+        guard chatTransportAvailable526''')
+    w=once(w,'                self.setChat(text,route:route,html:data["html"] as? String ?? "")','''                self.setChat(text,route:route,html:data["html"] as? String ?? "")
+                if self.mirrorReadOnly552 {self.chatStatus.stringValue += " · Chỉ đồng bộ"}''')
+    return w
+edit('main.swift',swift_scope552)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.33').replace('allself-457.','allself-533.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_533_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_533_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'533'")
-fd,tmp=tempfile.mkstemp(prefix='.allself533-',dir=out.parent)
+s=s.replace('4.57','5.34').replace('allself-457.','allself-534.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_534_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_534_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'534'")
+fd,tmp=tempfile.mkstemp(prefix='.allself534-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
