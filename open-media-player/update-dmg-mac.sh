@@ -37,24 +37,24 @@ else
     *) echo "Unknown Nightly channel" >&2; exit 1 ;;
   esac
 fi
-# Public static manifests are maintained only after the release publish gate.
-# No GitHub token or git installation is needed on the user's Mac.
-# Prefer the API when available to detect releases published outside this workflow.
-if ! /usr/bin/curl -fsSL --connect-timeout 5 --max-time 12 --proto '=https' --proto-redir '=https' "$api_url" -o "$work/releases.json"; then
-  echo "GitHub Releases API unavailable; checking published $manifest_channel manifest." >&2
-  /usr/bin/curl -fsSL --connect-timeout 8 --max-time 20 --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/$repo/updates/omp-$manifest_channel/update-release.json" -o "$work/releases.json" || { echo "No verified update metadata available. Existing app retained." >&2; exit 1; }
-fi
+# The published channel manifest is authoritative; the general Releases list
+# may be cached, paginated or contain older releases even when HTTP succeeds.
+manifest_url="https://raw.githubusercontent.com/$repo/updates/omp-$manifest_channel/update-release.json"
+scan_nonce="$(date +%s)"
+fetch_metadata(){ /usr/bin/curl -fsSL --connect-timeout 5 --max-time 12 -H 'Cache-Control: no-cache, no-store, max-age=0' -H 'Pragma: no-cache' --proto '=https' --proto-redir '=https' "$1" -o "$2"; }
 cat > "$work/parse.js" <<'JXA'
 ObjC.import('Foundation');
 function run(argv) {
   var raw=$.NSString.stringWithContentsOfFileEncodingError(argv[0], $.NSUTF8StringEncoding, null);
   var payload=JSON.parse(ObjC.unwrap(raw)), channel=argv[1], prefix=argv[2];
-  var releases=Array.isArray(payload)?payload:[payload];
+  var releases=Array.isArray(payload)?payload:[payload], requested=argv[3]||'latest';
+  // The fallback listing may contain releases out of publication order.
   releases.sort(function(a,b){return String(b.published_at||'').localeCompare(String(a.published_at||''));});
   for(var i=0;i<releases.length;i++){
     var r=releases[i], sha=String(r.target_commitish||''), tag=String(r.tag_name||'');
     if(r.draft || !/^[0-9a-f]{40}$/.test(sha) || !/^[A-Za-z0-9._-]+$/.test(tag))continue;
     if(channel==='stable' ? r.prerelease : (!r.prerelease || tag!==prefix+sha))continue;
+    if(requested!=='latest' && requested!==sha)continue;
     var base='https://github.com/trisanghy/open-media-player/releases/download/'+tag+'/';
     var assets=r.assets||[], checksum=null, dmg=null, version='';
     for(var j=0;j<assets.length;j++){
@@ -64,15 +64,56 @@ function run(argv) {
       var m=/^OpenMediaPlayer-([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)-mac-arm64-([0-9a-f]{8})\.dmg$/.exec(name);
       if(m && m[2]===sha.slice(0,8)){dmg=a;version=m[1];}
     }
-    if(dmg && checksum)return [version,sha,String(r.published_at||'').slice(0,10),dmg.browser_download_url,checksum,dmg.name,tag].join('\t');
+    if(dmg && checksum)return [version,sha,String(r.published_at||''),dmg.browser_download_url,checksum,dmg.name,tag].join('\t');
   }
   throw Error('No verified '+channel+' DMG is available for this channel.');
 }
 JXA
-record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/releases.json" "$channel" "$prefix")"
+# Compare both sources, including a valid but stale manifest.
+record=""; manifest_record=""; api_record=""
+[[ "$requested" == latest || "$requested" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid requested revision." >&2; exit 2; }
+if fetch_metadata "$manifest_url?omp_scan=$scan_nonce" "$work/manifest.json"; then
+  manifest_record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/manifest.json" "$channel" "$prefix" "$requested" 2>"$work/manifest-error.txt")" || manifest_record=""
+fi
+if [[ "$channel" == nightly && "$requested" != latest ]]; then api_url="$api/tags/$prefix$requested"; fi
+case "$api_url" in *\?*) api_scan="$api_url&omp_scan=$scan_nonce";; *) api_scan="$api_url?omp_scan=$scan_nonce";; esac
+if fetch_metadata "$api_scan" "$work/releases.json"; then
+  api_record="$(/usr/bin/osascript -l JavaScript "$work/parse.js" "$work/releases.json" "$channel" "$prefix" "$requested" 2>"$work/api-error.txt")" || api_record=""
+fi
+record="$manifest_record"
+if [[ -n "$api_record" ]]; then
+  api_date="$(printf '%s\n' "$api_record" | cut -f3)"
+  manifest_date="$(printf '%s\n' "$manifest_record" | cut -f3)"
+  if [[ -z "$record" || "$api_date" > "$manifest_date" ]]; then record="$api_record"; fi
+fi
+[[ -n "$record" ]] || { echo "No verified $manifest_channel DMG metadata available. Existing app retained." >&2; exit 1; }
 IFS=$'\t' read -r version sha date dmg_url checksum_url dmg_name tag <<< "$record"
 [[ -n "$version" && "$sha" =~ ^[0-9a-f]{40}$ && -n "$tag" && -n "$dmg_url" && -n "$checksum_url" ]] || exit 1
-if [[ "$mode" == list ]]; then printf 'OMP_VERSION\t%s\t%s\t%s\t%s DMG\n' "$version" "$sha" "$date" "$channel"; exit 0; fi
+if [[ "$mode" == list ]]; then
+  printf 'OMP_VERSION\t%s\t%s\t%s\t%s DMG\n' "$version" "$sha" "${date:0:10}" "$channel"
+  # Equal-version automatic upgrades require confirmed ancestry.
+  current_sha="${OMP_CURRENT_SHA:-}"; current_version="${OMP_CURRENT_VERSION:-}"
+  if [[ "$current_sha" =~ ^[0-9a-f]{40}$ && "$current_sha" != "$sha" && "$version" == "$current_version" ]]; then
+    compare_url="https://api.github.com/repos/$repo/compare/$current_sha...$sha?omp_scan=$scan_nonce"
+    if fetch_metadata "$compare_url" "$work/compare.json"; then
+      compare_status="$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.import("Foundation");return JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],4,null))).status;}' "$work/compare.json" 2>/dev/null || true)"
+      if [[ "$compare_status" == ahead ]]; then printf 'OMP_FORWARD_SHA\t%s\n' "$sha"; fi
+    fi
+  fi
+  if [[ "$channel" == nightly ]]; then
+    case "$prefix" in
+      nightly-lab-) source_branch=experiment/open-media-player-lab ;;
+      nightly-self-optimize-) source_branch=experiment/open-media-player-self-optimize ;;
+      nightly-main-) source_branch=main ;;
+      *) source_branch="" ;;
+    esac
+    if [[ -n "$source_branch" ]] && /usr/bin/curl -fsSL --connect-timeout 8 --max-time 15 -H 'Cache-Control: no-cache' "https://api.github.com/repos/$repo/commits/$source_branch" -o "$work/head.json"; then
+      head_sha="$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.import("Foundation");return JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(a[0],4,null))).sha;}' "$work/head.json" 2>/dev/null || true)"
+      if [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then printf 'OMP_SOURCE_HEAD\t%s\n' "$head_sha"; fi
+    fi
+  fi
+  exit 0
+fi
 [[ "$requested" == latest || "$requested" == "$sha" ]] || { echo "Release changed; scan again before installing." >&2; exit 1; }
 # With no explicit destination, locate the single installed copy.
 if [[ $# -lt 4 ]]; then
