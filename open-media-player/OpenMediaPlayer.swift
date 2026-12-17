@@ -5203,6 +5203,9 @@ final class PlayerState: ObservableObject {
     private var streamOpeningDeadline:Date?
     private var streamStartupTimedOut=false
     private var streamStartupRetries=0
+    private var streamFaultSince:TimeInterval?
+    private var streamHealthySince:TimeInterval?
+    private var streamRuntimeRetries=0
     private var pendingVideo = false
     private var videoPendingSince:Date?
     // Bounded, local diagnostics. Never record file paths, URLs, tokens or media content.
@@ -6243,13 +6246,44 @@ final class PlayerState: ObservableObject {
                 streamOpeningDeadline=nil
                 if streamStartupRetries<1,videoSurfaceVisible{
                     debugEvent("IPTV startup timeout; retry with fresh session")
+                    let runtimeRetries=streamRuntimeRetries
                     loadNow(item,restartFromBeginning:true)
-                    streamStartupRetries=1
+                    streamStartupRetries=1;streamRuntimeRetries=runtimeRetries
                     return
                 }
                 streamStartupTimedOut=true;playing=false
                 debugEvent("IPTV startup timeout; manual retry available")
             }
+        }
+        // Startup success clears the opening deadline, but a later HLS
+        // buffer/output loss previously had no bounded recovery path.
+        if let item=current,item.kind == .streams,!casting,!userPausedPlayback,
+           !pendingVideo,!startupPausePending,!streamStartupTimedOut,streamOpeningDeadline==nil,
+           videoRecoveryAllowed,videoSurfaceVisible,!backgroundVideoAudioOnly,
+           !videoHostAway,tvPresentationWindow==nil,seekTarget==nil{
+            let now=ProcessInfo.processInfo.systemUptime
+            let healthy=state == .playing && running && videoOutputReady
+            if healthy{
+                streamFaultSince=nil
+                if streamHealthySince==nil{streamHealthySince=now}
+                if let since=streamHealthySince,now-since>=15{streamRuntimeRetries=0}
+            }else{
+                streamHealthySince=nil
+                if streamFaultSince==nil{streamFaultSince=now}
+                if let since=streamFaultSince,now-since>=6{
+                    streamFaultSince=nil
+                    if streamRuntimeRetries<1{
+                        debugEvent("IPTV runtime stall; reconnect with fresh session")
+                        loadNow(item,restartFromBeginning:true)
+                        streamRuntimeRetries=1;streamStartupRetries=1
+                        return
+                    }
+                    streamStartupTimedOut=true
+                    debugEvent("IPTV runtime stall after reconnect; manual retry available")
+                }
+            }
+        }else{
+            streamFaultSince=nil;streamHealthySince=nil
         }
         if current?.kind == .video,localVideoDemand,suspendedVideo==nil,(state == .playing || state == .paused){applySubtitleTiming()}
         if OMPLaunchFlags.smokeReport != nil, !smokeRecorded {
@@ -7105,6 +7139,7 @@ final class PlayerState: ObservableObject {
         var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
         streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0
+        streamFaultSince=nil;streamHealthySince=nil;streamRuntimeRetries=0
         cancelKeyboardPhotos()
         musicSwipePresentationID=visualSwipe && item.kind == .music ? item.id:nil
         debugEvent("load "+item.kind.rawValue+" ext="+(item.url.isFileURL ? item.url.pathExtension:"remote"))
@@ -7352,6 +7387,10 @@ final class PlayerState: ObservableObject {
             return prepared
         }
         let media = VLCMedia(url:item.url)
+        if item.kind == .streams,!casting,
+           let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
+            media.addOption(":network-caching=2500")
+        }
         if item.kind != .music {
             // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
             if !useFrameOutput && !casting {
@@ -14126,9 +14165,12 @@ private final class OMPSettingsNativeAnchorView:NSView{
     override func viewDidMoveToWindow(){super.viewDidMoveToWindow();moved?()}
 }
 private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
-    @ObservedObject var presentation:OMPSettingsPresentation
+    @Binding var presented:Bool
     let onOpen:()->Void
     let sheet:(Binding<Bool>)->AnyView
+    var targetSize=NSSize(width:760,height:500)
+    var prewarm=true
+    var onDismiss:()->Void={}
     final class Coordinator{
         // Native child-panel candidate; env override keeps exact sheet path.
         private let usePanel=ProcessInfo.processInfo.environment["OMP_SETTINGS_ENGINE"] != "sheet" &&
@@ -14140,8 +14182,11 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             !UserDefaults.standard.bool(forKey:"media.settings.mountBeforeAttach")
         weak var anchor:OMPSettingsNativeAnchorView?
         weak var parent:NSWindow?
-        var presentation:OMPSettingsPresentation?
+        var presented:Binding<Bool>?
+        var targetSize=NSSize(width:760,height:500)
+        var prewarm=true
         var onOpen:(()->Void)?
+        var onDismiss:(()->Void)?
         var content:((Binding<Bool>)->AnyView)?
         var controller:NSHostingController<AnyView>?
         var window:NSWindow?
@@ -14162,14 +14207,14 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
         }
         func reconcile(){
-            guard active,let model=presentation else{return}
+            guard active,let presented else{return}
             if ending{return}
-            if !model.presented{
+            if !presented.wrappedValue{
                 if usePanel,let window,let parent,window.parent === parent{
                     closePanel(window,owner:parent,animated:true)
                     return
                 }
-                if usePanel,window==nil,anchor?.window != nil{
+                if prewarm,usePanel,window==nil,anchor?.window != nil{
                     let host=NSHostingController(rootView:AnyView(EmptyView()))
                     if #available(macOS 13.0,*){host.sizingOptions=[]}
                     let panel=makePanel()
@@ -14188,15 +14233,16 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             guard let owner=anchor?.window,let content else{return}
             if let window,let parent,(parent.attachedSheet === window || (usePanel && window.parent === parent && window.isVisible)){
                 let phase=OMPSettingsNativePhases.clock()
-                controller?.rootView=content(binding(model))
+                controller?.rootView=content(presented)
                 OMPSettingsNativePhases.mark("refreshAttachedRoot",phase)
                 return
             }
             // Another native sheet is still closing. Wait for its actual end
             // rather than replacing it or attaching a second modal.
-            if owner.attachedSheet != nil{
+            if owner.ompModalChild != nil{
                 if sheetObserver==nil{
                     sheetObserver=NotificationCenter.default.publisher(for:NSWindow.didEndSheetNotification,object:owner)
+                        .merge(with:NotificationCenter.default.publisher(for:Notification.Name("OMPChildPanelDidClose"),object:owner))
                         .sink{[weak self] _ in self?.schedule()}
                 }
                 return
@@ -14207,7 +14253,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             // using a titlebar-derived rect in a full-size content window.
             if usePanel,let window{preparePanelGeometry(window)}
             let rootPhase=OMPSettingsNativePhases.clock()
-            let root=content(binding(model))
+            let root=content(presented)
             OMPSettingsNativePhases.mark("makeRoot",rootPhase)
             let attachEmpty=usePanel && mountAfterAttach
             let host:NSHostingController<AnyView>
@@ -14223,7 +14269,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 let phase=OMPSettingsNativePhases.clock()
                 host=NSHostingController(rootView:attachEmpty ? AnyView(EmptyView()):root)
                 if #available(macOS 13.0,*){host.sizingOptions=[]}
-                modal=usePanel ? makePanel():NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
+                modal=usePanel ? makePanel():NSWindow(contentRect:NSRect(origin:.zero,size:targetSize),
                                styleMask:[.titled],backing:.buffered,defer:false)
                 modal.titleVisibility = .hidden
                 modal.titlebarAppearsTransparent=true
@@ -14235,7 +14281,6 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             // A retained window already has the fixed content geometry.
             // Avoid asking AppKit to negotiate it again on every reopen.
-            let targetSize=NSSize(width:760,height:500)
             if !usePanel && modal.contentRect(forFrameRect:modal.frame).size != targetSize{
                 let phase=OMPSettingsNativePhases.clock()
                 modal.setContentSize(targetSize)
@@ -14243,7 +14288,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }
             parent=owner
             if usePanel{
-                openPanel(modal,owner:owner,model:model,mountRoot:attachEmpty ? root:nil)
+                openPanel(modal,owner:owner,mountRoot:attachEmpty ? root:nil)
                 onOpen?()
                 return
             }
@@ -14254,10 +14299,11 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 let requestedClose=self.ending
                 self.ending=false;self.parent=nil
                 // Preserve a new open request arriving during dismissal.
-                if !requestedClose,self.presentation?.presented==true{self.presentation?.presented=false}
+                if !requestedClose,self.presented?.wrappedValue==true{self.presented?.wrappedValue=false}
                 let phase=OMPSettingsNativePhases.clock()
                 self.controller?.rootView=AnyView(EmptyView())
                 OMPSettingsNativePhases.mark("unmountRoot",phase)
+                self.onDismiss?()
                 self.schedule()
             }
             OMPSettingsNativePhases.mark("beginSheet",attachPhase)
@@ -14266,7 +14312,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         private func preparePanelGeometry(_ panel:NSWindow){
             // fullSizeContentView extends through the title bar, so compare
             // actual host bounds, not the decorated-window content rect.
-            let target=NSSize(width:760,height:500)
+            let target=targetSize
             let actual=panel.contentView?.bounds.size ?? panel.frame.size
             guard abs(actual.width-target.width)>0.5 || abs(actual.height-target.height)>0.5 else{return}
             let phase=OMPSettingsNativePhases.clock()
@@ -14277,7 +14323,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             OMPSettingsNativePhases.mark("preparePanelGeometry",phase)
         }
         private func makePanel()->NSPanel{
-            let panel=OMPSettingsPanelWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
+            let panel=OMPSettingsPanelWindow(contentRect:NSRect(origin:.zero,size:targetSize),
                 styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent=true
@@ -14288,7 +14334,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panel.animationBehavior = .none // explicit async fade below
             return panel
         }
-        private func openPanel(_ panel:NSWindow,owner:NSWindow,model:OMPSettingsPresentation,mountRoot:AnyView?){
+        private func openPanel(_ panel:NSWindow,owner:NSWindow,mountRoot:AnyView?){
             let phase=OMPSettingsNativePhases.clock()
             var stage=OMPSettingsNativePhases.clock()
             panelAnimationGeneration += 1
@@ -14323,8 +14369,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 return nil
             }
             ownerCloseObserver=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner)
-                .sink{[weak self,weak model] _ in
-                    model?.presented=false
+                .sink{[weak self] _ in
+                    self?.presented?.wrappedValue=false
                     self?.schedule()
                 }
             OMPSettingsNativePhases.mark("panelGuards",stage)
@@ -14375,6 +14421,8 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 self.controller?.rootView=AnyView(EmptyView())
                 OMPSettingsNativePhases.mark("unmountRoot",unmount)
                 if owner.isVisible && NSApp.isActive{owner.makeKey()}
+                self.onDismiss?()
+                NotificationCenter.default.post(name:Notification.Name("OMPChildPanelDidClose"),object:owner)
                 self.schedule()
             }
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion{
@@ -14385,18 +14433,18 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             }else{finish()}
             OMPSettingsNativePhases.mark("detachChildPanelRequest",phase)
         }
-        private func binding(_ model:OMPSettingsPresentation)->Binding<Bool>{
-            Binding(get:{model.presented},set:{if model.presented != $0{model.presented=$0}})
-        }
         func stop(){
             active=false;sheetObserver=nil
             panelAnimationGeneration += 1
             removePanelGuards()
-            if let parent,let window,usePanel,window.parent === parent{parent.removeChildWindow(window)}
+            if let parent,let window,usePanel,window.parent === parent{
+                parent.removeChildWindow(window)
+                NotificationCenter.default.post(name:Notification.Name("OMPChildPanelDidClose"),object:parent)
+            }
             if let parent,let window,parent.attachedSheet === window{ending=true;parent.endSheet(window)}
             window?.orderOut(nil)
             controller?.rootView=AnyView(EmptyView())
-            anchor?.moved=nil;anchor=nil;parent=nil;content=nil;onOpen=nil;presentation=nil
+            anchor?.moved=nil;anchor=nil;parent=nil;content=nil;onOpen=nil;onDismiss=nil;presented=nil
             window=nil;controller=nil
         }
     }
@@ -14410,14 +14458,15 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
     }
     func updateNSView(_ view:OMPSettingsNativeAnchorView,context:Context){
         let coordinator=context.coordinator
-        coordinator.presentation=presentation;coordinator.onOpen=onOpen;coordinator.content=sheet
-        // No hidden page reconstruction, even during frequent playback updates.
-        if presentation.presented || coordinator.parent != nil || coordinator.window==nil{coordinator.schedule()}
+        coordinator.presented=$presented;coordinator.onOpen=onOpen;coordinator.content=sheet
+        coordinator.targetSize=targetSize;coordinator.prewarm=prewarm;coordinator.onDismiss=onDismiss
+        // Prewarm settings only. Other dialogs create their host lazily.
+        if presented || coordinator.parent != nil || (prewarm && coordinator.window==nil){coordinator.schedule()}
     }
     static func dismantleNSView(_ view:OMPSettingsNativeAnchorView,coordinator:Coordinator){coordinator.stop()}
 }
 private struct OMPSettingsSheetAnchor:View{
-    let presentation:OMPSettingsPresentation
+    @ObservedObject var presentation:OMPSettingsPresentation
     let onOpen:()->Void
     let sheet:(Binding<Bool>)->AnyView
     private static let legacy=UserDefaults.standard.bool(forKey:"media.settings.legacySwiftUISheet")
@@ -14426,7 +14475,7 @@ private struct OMPSettingsSheetAnchor:View{
             if Self.legacy{
                 OMPLegacySettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
             }else{
-                OMPNativeSettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
+                OMPNativeSettingsSheetAnchor(presented:$presentation.presented,onOpen:onOpen,sheet:sheet)
             }
         }.frame(width:0,height:0).accessibilityHidden(true)
     }
@@ -14439,6 +14488,18 @@ private struct OMPSettingsSheetHost:ViewModifier{
         content.background(alignment:.topLeading){
             OMPSettingsSheetAnchor(presentation:presentation,onOpen:onOpen,sheet:sheet)
         }
+    }
+}
+// Other app-owned dialogs share the native, lazily mounted settings panel.
+private extension View{
+    func ompNativeDialog<Dialog:View>(isPresented:Binding<Bool>,width:CGFloat,height:CGFloat,
+        onDismiss:@escaping ()->Void={},@ViewBuilder dialog:@escaping ()->Dialog)->AnyView{
+        AnyView(background(alignment:.topLeading){
+            OMPNativeSettingsSheetAnchor(presented:isPresented,onOpen:{},
+                sheet:{_ in AnyView(dialog())},targetSize:NSSize(width:width,height:height),
+                prewarm:false,onDismiss:onDismiss)
+                .frame(width:0,height:0).accessibilityHidden(true)
+        })
     }
 }
 // Page selection is consumed by the sheet only. Switching pages should not
@@ -18440,28 +18501,6 @@ struct PlayerView: View {
             lyricSearching=false
         }
     }
-    private var songEditorOverlay:some View{
-        GeometryReader{geometry in
-            ZStack{
-                if showEditMetadata{
-                    ZStack{
-                        Color.black.opacity(0.38).contentShape(Rectangle()).onTapGesture{closeSongEditor()}
-                        songEditorDialog
-                            .frame(width:min(860,max(1,geometry.size.width-32)),
-                                   height:min(620,max(1,geometry.size.height-32)))
-                            .background(dark,in:RoundedRectangle(cornerRadius:16))
-                            .environment(\.colorScheme,themeScheme)
-                            .overlay{RoundedRectangle(cornerRadius:16).strokeBorder(Color.secondary.opacity(0.22),lineWidth:1).allowsHitTesting(false)}
-                            .shadow(color:.black.opacity(0.30),radius:16,y:7)
-                    }
-                    // Only the insertion/removal fades; tab selection never animates the host layout.
-                    .transition(reduceMotion ? .identity:.opacity.animation(.easeInOut(duration:0.18)))
-                }
-            }
-            .frame(maxWidth:.infinity,maxHeight:.infinity)
-        }
-        .allowsHitTesting(showEditMetadata)
-    }
     private var songEditorDialog:some View{
         VStack(alignment:.leading,spacing:10){
             Text(I18n.text("Edit song information")).font(.headline)
@@ -20342,7 +20381,7 @@ struct PlayerView: View {
                 Button{showCoverZIPComparison=true}label:{Label(coverLabel("Đối chiếu hai ZIP ảnh","Compare two cover ZIPs"),systemImage:"rectangle.split.2x1")}.buttonStyle(.borderless)
             }
         }.padding(.top,4).disabled(coverExchangeBusy)
-            .sheet(isPresented:$showCoverZIPComparison){OMPCoverComparisonView(vietnamese:uiLanguage=="vi")}
+            .sheet(isPresented:$showCoverZIPComparison){dialogRoot(OMPCoverComparisonView(vietnamese:uiLanguage=="vi"))}
     }
     @ViewBuilder private var settingsGeneralPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -21300,27 +21339,33 @@ struct PlayerView: View {
     // Keep the native presentation chain on a stable zero-size sibling,
     // instead of wrapping the entire layout/content graph in sheet and alert
     // modifiers. Use the same attachment pattern as OMPSettingsSheetAnchor.
+    private func dialogRoot<Dialog:View>(_ content:Dialog)->some View{
+        content.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(dark).tint(accent)
+            .environment(\.locale,Locale(identifier:uiLanguage))
+            .environment(\.colorScheme,themeScheme)
+    }
     private var playerPrimaryPresentationAnchor: AnyView {
         let startup=state.startupBuildBegin("startup_graph_primary_modal_anchor_build_ms")
         defer{state.startupBuildEnd("startup_graph_primary_modal_anchor_build_ms",startup)}
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
-        .sheet(isPresented:$showAirPlayGuide,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompDismissibleSheet($showAirPlayGuide)}
+        .ompNativeDialog(isPresented:$showAirPlayGuide,width:520,height:440,onDismiss:airPlayGuideDismissed){dialogRoot(airPlayGuidePanel.ompDismissibleSheet($showAirPlayGuide))}
         .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .sheet(isPresented:$defaultPrompt) { defaultGroupSheet.ompDismissibleSheet($defaultPrompt) }
+        .ompNativeDialog(isPresented:$defaultPrompt,width:460,height:320){dialogRoot(defaultGroupSheet.ompDismissibleSheet($defaultPrompt))}
         .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
             Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .sheet(isPresented:$showLyricTypography){lyricTypographyPanel.ompDismissibleSheet($showLyricTypography)}
-        .sheet(isPresented:$showSlideshow,onDismiss:slideshowSheetDismissed){slideshowSheet.ompDismissibleSheet($showSlideshow)}
-        .sheet(isPresented:$showListEditor,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompDismissibleSheet($showListEditor)}
+        .ompNativeDialog(isPresented:$showLyricTypography,width:340,height:460){dialogRoot(lyricTypographyPanel.ompDismissibleSheet($showLyricTypography))}
+        .ompNativeDialog(isPresented:$showSlideshow,width:520,height:580,onDismiss:slideshowSheetDismissed){dialogRoot(slideshowSheet.ompDismissibleSheet($showSlideshow))}
+        .ompNativeDialog(isPresented:$showListEditor,width:440,height:160,onDismiss:{newCollectionItem=nil}){dialogRoot(listEditorSheet.ompDismissibleSheet($showListEditor))}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
             Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
         }message:{Text(strings.text("Original files will not be deleted."))}
-        .sheet(isPresented:$showEditMedia){
-            VStack(alignment:.leading,spacing:12){
+        .ompNativeDialog(isPresented:$showEditMedia,width:440,height:220){
+            dialogRoot(VStack(alignment:.leading,spacing:12){
                 Text(strings.text("Edit media information")).font(.headline)
                 TextField(strings.text("Name"),text:$mediaDisplayTitle).textFieldStyle(.roundedBorder)
                 if let item=editingMedia{Text(item.url.isFileURL ? item.url.path:item.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)}
@@ -21339,8 +21384,11 @@ struct PlayerView: View {
             }.padding(22).frame(width:440)
             .ompDismissibleSheet($showEditMedia)
             .sheet(isPresented:$showAdvancedPhotoMetadata){
-                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)})}
-            }
+                if let item=editingMedia,item.kind == .photos{dialogRoot(OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}))}
+            })
+        }
+        .ompNativeDialog(isPresented:Binding(get:{showEditMetadata},set:{if !$0{closeSongEditor()}else{showEditMetadata=true}}),width:860,height:620){
+            dialogRoot(songEditorDialog.ompDismissibleSheet(Binding(get:{showEditMetadata},set:{if !$0{closeSongEditor()}else{showEditMetadata=true}})))
         })
     }
     private var playerPrimaryPresentation: AnyView {
@@ -21354,9 +21402,7 @@ struct PlayerView: View {
                         state.recordStartupElapsed("startup_modal_hosts_appear_elapsed_ms")
                     }
                 }
-            }
-            .allowsHitTesting(!showEditMetadata)
-            .overlay{songEditorOverlay})
+            })
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
     @MainActor private func benchmarkUI() async -> [String:Any]{
@@ -22573,12 +22619,12 @@ struct PlayerView: View {
     private var secondaryPresentationAnchor:AnyView {
         AnyView(Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
-        .sheet(isPresented:$showFolders){sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders)}
-        .sheet(isPresented:$showSubtitles) {
-            subtitleSheet.ompDismissibleSheet($showSubtitles)
+        .ompNativeDialog(isPresented:$showFolders,width:620,height:470){dialogRoot(sourceManagerSheet(close:{showFolders=false}).ompDismissibleSheet($showFolders))}
+        .ompNativeDialog(isPresented:$showSubtitles,width:660,height:540){
+            dialogRoot(subtitleSheet.ompDismissibleSheet($showSubtitles))
         }
-        .sheet(isPresented:$showStreamSources){sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources)}
-        .sheet(isPresented:$showURL) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL) })
+        .ompNativeDialog(isPresented:$showStreamSources,width:620,height:470){dialogRoot(sourceManagerSheet(close:{showStreamSources=false}).ompDismissibleSheet($showStreamSources))}
+        .ompNativeDialog(isPresented:$showURL,width:440,height:160){dialogRoot(VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompDismissibleSheet($showURL))})
     }
     var body: some View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
