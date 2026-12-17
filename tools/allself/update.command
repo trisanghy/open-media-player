@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.41. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.42. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.41.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.42.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.41')
+    return w.replace('4.57','5.42')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.41: the transcript that the native app already mirrors is also a
+# 5.42: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6522,26 +6522,7 @@ def mirror_receipt_web558(w):
     def clean(s):return ' '.join(re.sub(r'[\u200b-\u200d\ufeff]','',s).split())
     needle=clean(prompt)
     if not needle or not isinstance(text,str):return (0,False)
-    roles=re.compile(r'^(Bạn đã nói|Bạn nói|You said|BẠN / BÁO CÁO|ChatGPT đã nói|ChatGPT trả lời|ChatGPT said|CHATGPT)(?:\s*:\s*(.*)|\s*)
-with zipfile.ZipFile(packed,'w') as z:
-    for i,data in entries.values():z.writestr(i,data)
-b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
-s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.41').replace('allself-457.','allself-541.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_541_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_541_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'541'")
-fd,tmp=tempfile.mkstemp(prefix='.allself541-',dir=out.parent)
-try:
-    with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
-    os.chmod(tmp,0o700);os.replace(tmp,out)
-finally:
-    if os.path.exists(tmp):os.unlink(tmp)
-print('Đã tạo:',out)
-PY
-/bin/bash -n "$out"
-/bin/bash "$out" --selftest
-if [ "${2:-}" = --build-only ]; then exit 0; fi
-if [ "$(uname -s)" != Darwin ]; then exit 0; fi
-exec /bin/bash "$out"
-,re.I)
+    roles=re.compile(r'^(Bạn đã nói|Bạn nói|You said|BẠN / BÁO CÁO|ChatGPT đã nói|ChatGPT trả lời|ChatGPT said|CHATGPT)(?:\s*:\s*(.*)|\s*)$',re.I)
     footer=re.compile(r'^(?:ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response|Hỏi ChatGPT|Ask ChatGPT)(?:[ .:!]|$)',re.I)
     users=[];section=None
     for raw in text.splitlines():
@@ -6655,8 +6636,8 @@ with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.41').replace('allself-457.','allself-541.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_541_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_541_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'541'")
-fd,tmp=tempfile.mkstemp(prefix='.allself541-',dir=out.parent)
+s=s.replace('4.57','5.42').replace('allself-457.','allself-542.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_542_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_542_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'542'")
+fd,tmp=tempfile.mkstemp(prefix='.allself542-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
