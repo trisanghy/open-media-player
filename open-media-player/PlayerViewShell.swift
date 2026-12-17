@@ -188,7 +188,7 @@ extension PlayerView{
             }.padding(.horizontal,8).frame(height:32).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("What to watch today?"))
             .accessibilityLabel(I18n.text("What to watch today?"))
-            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme)}
+            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)}
     }
     func header(compact:Bool)->some View {
         let startup=state.startupBuildBegin("startup_graph_header_build_ms")
@@ -441,7 +441,7 @@ extension PlayerView{
                 let id=savedFilePickerID;closeSavedFilePicker()
                 if let id{DispatchQueue.main.async{importSavedFilesFromFinder(id)}}
             },play:addSavedLibraryFiles,collectionMode:true)
-                .ompPopupSurface(theme:theme).ompDismissibleSheet($showSavedFilePicker)
+                .ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showSavedFilePicker)
         }
         .ompMovablePanel(isPresented:$showPhotoMusicPicker,id:"photo-music",title:I18n.text("Choose background music…"),width:660,height:500,onDismiss:closePhotoMusicPicker){
             OMPPhotoMusicPicker(rows:photoMusicPickerRows,initialSelection:photoMusicPickerSelection,accent:accent,cancel:closePhotoMusicPicker,importFiles:{
@@ -449,7 +449,7 @@ extension PlayerView{
                 DispatchQueue.main.async{state.choosePhotoMusic()}
             },play:{rows in
                 state.setPhotoMusicQueue(rows);closePhotoMusicPicker()
-            }).ompPopupSurface(theme:theme).ompDismissibleSheet($showPhotoMusicPicker)
+            }).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showPhotoMusicPicker)
         }
         .background{
             if OMPLaunchFlags.layoutReport != nil{

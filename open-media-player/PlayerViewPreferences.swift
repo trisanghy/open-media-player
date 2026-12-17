@@ -203,7 +203,7 @@ extension PlayerView{
                     transportPopoverRow("Rotate right"){rotationSession.reset();var next=mediaViewport;next.rotate(90);next.x=0;next.y=0;mediaViewport=next;showVideoSizing=false}
                     transportPopoverRow("Reset view"){resetMediaViewport();showVideoSizing=false}
                     Text(I18n.text("Pinch to zoom, twist to rotate, swipe left or right to change media. When zoomed, scroll to pan.")).font(.caption).foregroundStyle(.secondary).padding(7)
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
+                }.padding(8).frame(width:220).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }
     }
@@ -260,7 +260,7 @@ extension PlayerView{
                     if !state.sleepResult.isEmpty {
                         Text(state.sleepResult == "Sleep timer finished" ? sleepLabel("Sleep timer finished","Đã hết giờ") : state.sleepResult == "Power request sent" ? sleepLabel("Power request sent","Đã gửi yêu cầu nguồn") : sleepLabel("Power request failed; playback stopped","Không thực hiện được yêu cầu nguồn; đã dừng phát")).font(.caption).foregroundStyle(.secondary)
                     }
-                }.padding(14).frame(width:310).ompPopupSurface(theme:theme)
+                }.padding(14).frame(width:310).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)
                 .onAppear{state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.playing){_ in state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.slideshowRunning){_ in state.refreshSystemDisplayAssertion()}
@@ -292,7 +292,7 @@ extension PlayerView{
                     }
                     Divider()
                     transportPopoverRow("Off"){state.disableSubtitles();showTransportCC=false}
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
+                }.padding(8).frame(width:220).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)
             }
     }
     func ccColor(_ hex:String)->Color{
@@ -650,7 +650,7 @@ extension PlayerView{
                     }
                 }
 
-            }.padding(14).frame(width:320).ompPopupSurface(theme:theme)
+            }.padding(14).frame(width:320).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)
                 .environment(\.colorScheme,themeScheme)
         }
     }

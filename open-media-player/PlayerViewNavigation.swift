@@ -78,9 +78,11 @@ extension PlayerView{
     var coverMessage:String{get{songEditorState.coverMessage} nonmutating set{songEditorState.coverMessage=newValue}}
     var editorTab:String{get{songEditorState.editorTab} nonmutating set{songEditorState.editorTab=newValue}}
     var editorCover:NSImage?{get{songEditorState.editorCover} nonmutating set{songEditorState.editorCover=newValue}}
-    var accent:Color{OMPMusicPalette(theme:theme).accent}
-    var panel:Color{OMPMusicPalette(theme:theme).panel}
-    var dark:Color{OMPMusicPalette(theme:theme).dark}
+    var activeArtworkTint:OMPArtworkTint?{albumArtworkBackground && state.current?.kind == .music ? artworkTint:nil}
+    var activePalette:OMPMusicPalette{OMPMusicPalette(theme:theme,artwork:activeArtworkTint)}
+    var accent:Color{activePalette.accent}
+    var panel:Color{activePalette.panel}
+    var dark:Color{activePalette.dark}
     var themeScheme:ColorScheme{theme == "Light Minimal" ? .light:.dark}
     // The root owns the shared background; library routes must not cover it.
     func libraryCardFill(selected:Bool=false)->LinearGradient{

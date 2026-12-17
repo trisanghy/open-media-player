@@ -25,10 +25,34 @@ import Darwin
 // A child panel is a real visible modal surface, not a synthetic sheet flag.
 // Keep the original sheet path available for comparison and rollback.
 final class OMPSettingsPanelWindow:NSPanel{
-    // Logical ownership for keyboard routing and diagnostics, not AppKit
-    // child-window attachment. Nil for the legacy child-panel A/B path.
+    // Logical owner for routing and diagnostics; also used for foreground ordering.
     weak var independentOwner:NSWindow?
     override var canBecomeKey:Bool{true}
+}
+// Keep utility panels above their actual player, including floating and
+// borderless fullscreen owners, while preserving movable non-sheet content.
+private enum OMPUtilityForeground{
+    static func attach(_ panel:NSPanel,to owner:NSWindow){
+        panel.level=owner.level
+        if NSApp.isActive{
+            if owner.isMiniaturized{owner.deminiaturize(nil)}
+            owner.orderFront(nil)
+        }
+        if panel.parent !== owner{
+            panel.parent?.removeChildWindow(panel)
+            owner.addChildWindow(panel,ordered:.above)
+        }
+        panel.makeKeyAndOrderFront(nil)
+    }
+    static func detach(_ panel:NSPanel){panel.parent?.removeChildWindow(panel)}
+}
+extension NSWindow{
+    func ompSyncUtilityLevels(){
+        for child in childWindows ?? [] where child is OMPSettingsPanelWindow || child is OMPMovableDialogWindow{
+            if child.level != level{child.level=level}
+            child.ompSyncUtilityLevels()
+        }
+    }
 }
 // Dialog positions are local to each window and restored in screen coordinates.
 enum OMPPopupWindowPosition{
@@ -116,8 +140,9 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
         private func applyTheme(_ panel:NSWindow){
             let theme=UserDefaults.standard.string(forKey:"media.theme") ?? "Graphite Purple"
             panel.appearance=NSAppearance(named:theme=="Light Minimal" ? .aqua:.darkAqua)
-            let background=NSColor(OMPMusicPalette(theme:theme).dark)
+            let background=anchor?.window?.backgroundColor ?? NSColor(OMPMusicPalette(theme:theme).dark)
             if panel.backgroundColor != background{panel.backgroundColor=background}
+            if let owner=anchor?.window,panel.level != owner.level{panel.level=owner.level}
         }
         func schedule(after delay:TimeInterval=0){
             guard active,!queued else{return}
@@ -194,7 +219,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 return nil
             }
             mountedKey=refreshKey
-            panel.makeKeyAndOrderFront(nil)
+            OMPUtilityForeground.attach(panel,to:owner)
         }
         func windowShouldClose(_ sender:NSWindow)->Bool{
             guard sender === panel else{return true}
@@ -210,6 +235,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             moveObserver=nil;closeObserver=nil
             let parent=owner
             self.panel=nil;owner=nil;mountedKey=nil;root=nil
+            OMPUtilityForeground.detach(panel)
             panel.delegate=nil;panel.independentOwner=nil
             panel.orderOut(nil)
             panel.contentView=nil
@@ -810,8 +836,9 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
         private func applyTheme(_ panel:NSWindow){
             let theme=key.first?.base as? String ?? UserDefaults.standard.string(forKey:"media.theme") ?? "Graphite Purple"
             panel.appearance=NSAppearance(named:theme=="Light Minimal" ? .aqua:.darkAqua)
-            let background=NSColor(OMPMusicPalette(theme:theme).dark)
+            let background=anchor?.window?.backgroundColor ?? NSColor(OMPMusicPalette(theme:theme).dark)
             if panel.backgroundColor != background{panel.backgroundColor=background}
+            if let owner=anchor?.window,panel.level != owner.level{panel.level=owner.level}
         }
         func reconcile(){
             guard active,let model=presentation else{return}
@@ -847,8 +874,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             panel.standardWindowButton(.closeButton)?.isHidden=true
             panel.standardWindowButton(.miniaturizeButton)?.isHidden=true
             panel.standardWindowButton(.zoomButton)?.isHidden=true
-            // Same opaque theme canvas as OCP/KSO. No artwork or extra
-            // live desktop sampling behind this settings window.
+            // Opaque native window; SwiftUI draws the shared cached artwork surface.
             panel.isOpaque=true
             applyTheme(panel)
             let root=OMPIndependentSettingsContent(content(binding(model)))
@@ -863,7 +889,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
                 .sink{[weak self,weak model] _ in model?.presented=false;self?.schedule()}
             OMPSettingsNativePhases.mark("createIndependentHostingWindow",phase)
             let ordering=OMPSettingsNativePhases.clock()
-            panel.makeKeyAndOrderFront(nil)
+            OMPUtilityForeground.attach(panel,to:owner)
             OMPSettingsNativePhases.mark("independentPanelOrder",ordering)
             onOpen?()
         }
@@ -878,6 +904,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             ownerClose=nil
             self.panel=nil;root=nil;mountedKey=nil
             let owner=panel.independentOwner
+            OMPUtilityForeground.detach(panel)
             panel.delegate=nil;panel.independentOwner=nil
             panel.orderOut(nil)
             panel.contentView=nil

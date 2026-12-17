@@ -34,7 +34,7 @@ extension PlayerView{
                 }
             }
             .ompMovablePanel(isPresented:$showEditMetadata,id:"song-editor",title:I18n.text("Edit song information"),width:860,height:620,refreshKey:songEditorHostKey,onDismiss:closeSongEditor){
-                OMPSongEditorRoot(model:songEditorState){songEditorDialog}.ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMetadata)
+                OMPSongEditorRoot(model:songEditorState){songEditorDialog}.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showEditMetadata)
             })
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.

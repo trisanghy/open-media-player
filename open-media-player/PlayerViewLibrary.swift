@@ -415,7 +415,7 @@ extension PlayerView{
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
                         }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
-                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme)}
+                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)}
                     }
                     if !isIPTVManager || iptvAdvanced{
                     Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)

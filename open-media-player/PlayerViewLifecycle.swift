@@ -154,6 +154,7 @@ extension PlayerView{
             .onReceive(Self.windowLifecycleNotifications,perform:handleWindowLifecycleNotification)
             .onChange(of:alwaysOnTop){_ in applyAlwaysOnTop()}
             .onChange(of:theme){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
+            .onChange(of:activeArtworkTint){_ in if let window=playerHostWindow{configureBlendedTitleBar(window)}}
     }
     var playerWindowLifecycle: AnyView {
         let startup=state.startupBuildBegin("startup_graph_window_lifecycle_build_ms")
@@ -428,15 +429,15 @@ extension PlayerView{
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
-        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showAirPlayGuide)}
+        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showAirPlayGuide)}
         .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($defaultPrompt) }
+        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($defaultPrompt) }
         .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
             Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showLyricTypography)}
-        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSlideshow)}
-        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showListEditor)}
+        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showLyricTypography)}
+        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showSlideshow)}
+        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showListEditor)}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
             Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
@@ -459,9 +460,9 @@ extension PlayerView{
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
-            .ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMedia)
+            .ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow).ompDismissibleSheet($showEditMedia)
             .ompMovablePanel(isPresented:$showAdvancedPhotoMetadata,id:"photo-metadata",title:I18n.text("Advanced photo metadata"),width:720,height:680){
-                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme)}
+                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)}
             }
         })
     }

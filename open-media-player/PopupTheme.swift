@@ -23,15 +23,52 @@ import Darwin
 
 // Shared player presentation: both the interactive Mac player and the passive
 // TV window use these same layout metrics, spectrum layers and lyric content.
+// Sample once per cover publication, not on the playback clock.
+struct OMPArtworkTint:Hashable{
+    let red:Double
+    let green:Double
+    let blue:Double
+    static func sample(_ image:NSImage?)->Self?{
+        guard let image,let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil) else{return nil}
+        let side=8
+        var bytes=[UInt8](repeating:0,count:side*side*4)
+        let ok=bytes.withUnsafeMutableBytes{ (raw:UnsafeMutableRawBufferPointer) -> Bool in
+            guard let ctx=CGContext(data:raw.baseAddress,width:side,height:side,bitsPerComponent:8,bytesPerRow:side*4,space:CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else{return false}
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg,in:CGRect(x:0,y:0,width:CGFloat(side),height:CGFloat(side)))
+            return true
+        }
+        guard ok else{return nil}
+        var r=0.0,g=0.0,b=0.0,total=0.0
+        for i in stride(from:0,to:bytes.count,by:4){
+            let alpha=Double(bytes[i+3])/255
+            guard alpha>0.1 else{continue}
+            let x=min(1,Double(bytes[i])/255/alpha),y=min(1,Double(bytes[i+1])/255/alpha),z=min(1,Double(bytes[i+2])/255/alpha)
+            let weight=alpha*(0.4+max(x,max(y,z))-min(x,min(y,z)))
+            r+=x*weight;g+=y*weight;b+=z*weight;total+=weight
+        }
+        guard total>0 else{return nil}
+        return Self(red:r/total,green:g/total,blue:b/total)
+    }
+    func color(floor:Double,range:Double)->Color{
+        Color(red:floor+red*range,green:floor+green*range,blue:floor+blue*range)
+    }
+}
 struct OMPMusicPalette {
     let theme:String
+    let artwork:OMPArtworkTint?
+    init(theme:String,artwork:OMPArtworkTint?=nil){self.theme=theme;self.artwork=artwork}
+    private var light:Bool{theme=="Light Minimal"}
     var accent: Color {
+        if let artwork{return light ? artwork.color(floor:0.06,range:0.34):artwork.color(floor:0.50,range:0.47)}
         switch theme {case "Midnight Blue":return Color(red:0.42,green:0.65,blue:0.93);case "Forest Green":return Color(red:0.55,green:0.78,blue:0.67);case "Pure Black":return .white;case "Light Minimal":return Color(red:0.45,green:0.28,blue:0.75);default:return Color(red:0.63,green:0.66,blue:0.80)}
     }
     var panel: Color {
+        if let artwork{return light ? artwork.color(floor:0.81,range:0.17):artwork.color(floor:0.095,range:0.22)}
         switch theme {case "Midnight Blue":return Color(red:0.13,green:0.16,blue:0.21);case "Forest Green":return Color(red:0.14,green:0.24,blue:0.2);case "Pure Black":return Color(white:0.11);case "Light Minimal":return .white;default:return Color(red:0.15,green:0.145,blue:0.17)}
     }
     var dark: Color {
+        if let artwork{return light ? artwork.color(floor:0.84,range:0.14):artwork.color(floor:0.045,range:0.17)}
         switch theme {case "Midnight Blue":return Color(red:0.075,green:0.092,blue:0.13);case "Forest Green":return Color(red:0.07,green:0.14,blue:0.11);case "Pure Black":return .black;case "Light Minimal":return Color(white:0.94);default:return Color(red:0.085,green:0.08,blue:0.10)}
     }
 
@@ -87,11 +124,29 @@ private struct OMPGlassPopupSurface:View,Equatable{
     }
 }
 extension View{
-    func ompPopupSurface(theme:String)->some View{
-        background{OMPGlassPopupSurface(theme:theme).equatable()}
-            .tint(OMPMusicPalette(theme:theme).accent)
-            .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
+    func ompPopupSurface(theme:String,palette:OMPMusicPalette?=nil,model:OMPCoverState?=nil,music:Bool=false,owner:NSWindow?=nil)->some View{
+        background{
+            if let model{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
+            else{OMPGlassPopupSurface(theme:theme).equatable()}
+        }
+        .background(OMPPopupWindowLevel(owner:owner).frame(width:0,height:0).allowsHitTesting(false))
+        .tint((palette ?? OMPMusicPalette(theme:theme)).accent)
+        .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
     }
+}
+private struct OMPPopupWindowLevel:NSViewRepresentable{
+    let owner:NSWindow?
+    final class Probe:NSView{
+        weak var owner:NSWindow?
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();apply()}
+        func apply(){
+            guard let owner,let window,window !== owner,
+                  window is NSPanel || String(describing:type(of:window)).contains("Popover") else{return}
+            if window.level.rawValue<owner.level.rawValue{window.level=owner.level}
+        }
+    }
+    func makeNSView(context:Context)->Probe{let view=Probe(frame:.zero);view.owner=owner;return view}
+    func updateNSView(_ view:Probe,context:Context){view.owner=owner;view.apply()}
 }
 struct OMPPopupThemeFallback:View{
     @AppStorage("media.theme") private var theme="Graphite Purple"

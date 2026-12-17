@@ -209,6 +209,7 @@ struct PlayerView: View {
     @OMPState var restoringSession=false
     @AppStorage("media.theme") var theme = "Graphite Purple"
     @AppStorage("media.albumArtworkBackground") var albumArtworkBackground=true
+    @OMPState var artworkTint:OMPArtworkTint?=nil
     @OMPState var query = ""
     @OMPState var showURL = false
     @OMPState var showStreamSources=false
@@ -458,6 +459,11 @@ struct PlayerView: View {
     var body: some View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
         AnyView(playerPrimaryPresentation
+        .onReceive(state.coverState.images){image in
+            let next=OMPArtworkTint.sample(image)
+            if artworkTint != next{artworkTint=next}
+        }
+        .tint(accent)
         // Start a process-owned IPC session, not a task that SwiftUI may
         // cancel when the presentation subtree is replaced or hidden.
         .onAppear{

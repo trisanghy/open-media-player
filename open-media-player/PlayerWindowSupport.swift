@@ -434,6 +434,7 @@ final class OMPPhotoWindowSnapshot{
         for type in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton]{
             if let button=window.standardWindowButton(type),!button.isHidden{button.isHidden=true}
         }
+        window.ompSyncUtilityLevels()
         markPhase("windowChrome", &phaseStart)
         // Let AppKit coalesce layout and display on its normal update cycle.
         // The geometry and fullscreen state still change in this transaction.
@@ -455,6 +456,7 @@ final class OMPPhotoWindowSnapshot{
         guard let window else{return}
         let frameChanged=window.frame != frame
         if window.level != level{window.level=level}
+        window.ompSyncUtilityLevels()
         if window.collectionBehavior != behavior{window.collectionBehavior=behavior}
         markPhase("windowLevel", &phaseStart)
         changeStyle(style,in:window,isolate:isolateContent)

@@ -196,7 +196,7 @@ extension PlayerView{
                                 if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
                                 Picker(I18n.text("Speed"),selection:$state.speed){ForEach([Float(0.5),0.75,1,1.25,1.5,2],id:\.self){Text(String(format:"%g×",$0)).tag($0)}}
                                 transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
-                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme)
+                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
@@ -257,6 +257,7 @@ extension PlayerView{
         guard let target=window ?? playerHostWindow,!pipActive,!contentFullscreen,!target.styleMask.contains(.fullScreen) else{return}
         let level:NSWindow.Level=alwaysOnTop ? .floating:.normal
         if target.level != level{target.level=level}
+        target.ompSyncUtilityLevels()
     }
     var loginAndWindowOptions:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -597,7 +598,7 @@ extension PlayerView{
             AnyHashable(trackpadGestures),AnyHashable(horizontalMediaSwipe),AnyHashable(shortcutData),
             AnyHashable(windowTransportButtonScale),AnyHashable(fullscreenTransportButtonScale),
             AnyHashable(windowTransportHeightScale),AnyHashable(fullscreenTransportHeightScale)]
-        key += [AnyHashable(albumArtworkBackground),AnyHashable(musicBackdropActive),AnyHashable(photoFullscreen),AnyHashable(videoFullscreen)]
+        key += [AnyHashable(albumArtworkBackground),AnyHashable(musicBackdropActive),AnyHashable(activeArtworkTint),AnyHashable(photoFullscreen),AnyHashable(videoFullscreen)]
         key += [AnyHashable(slideshowAutoStart),AnyHashable(slideshowStartupSource),AnyHashable(slideshowFullscreen),
             AnyHashable(slideshowRepeat),AnyHashable(slideshowRandom),AnyHashable(slideshowPairPortraits),
             AnyHashable(slideshowSeconds),AnyHashable(preferredSlideshowEffect),AnyHashable(slideshowEffectDuration),

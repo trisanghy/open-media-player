@@ -495,7 +495,7 @@ extension PlayerView{
     }
     var songEditorHostKey:[AnyHashable]{
         guard showEditMetadata else{return []}
-        return [AnyHashable(theme),AnyHashable(uiLanguage),AnyHashable(effectsEnabled),
+        return [AnyHashable(theme),AnyHashable(uiLanguage),AnyHashable(effectsEnabled),AnyHashable(activeArtworkTint),AnyHashable(musicBackdropActive),
             AnyHashable(state.current?.id ?? ""),AnyHashable(state.lyrics.isEmpty),AnyHashable(state.plainLyrics.isEmpty),
             AnyHashable(editFullscreenLyricSize),AnyHashable(lyricFontSize),AnyHashable(lyricLineSpacing),
             AnyHashable(fullscreenLyricFontSize),AnyHashable(fullscreenLyricLineSpacing),
