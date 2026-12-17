@@ -29,6 +29,7 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+$ ]]
           installer="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V${version}.command"
           test -s "$installer"
+          python3 tests/receipt_roleless.py "$installer"
           # Regression: a user's existing /lc30 must not change selftest expectations.
           testhome="$RUNNER_TEMP/allself-lc30"
           mkdir -p "$testhome/Library/Application Support/AllSelfWeb420"

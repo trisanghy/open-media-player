@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.38. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.40. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.38.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.40.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.39')
+    return w.replace('4.57','5.40')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6396,13 +6396,13 @@ edit('web.py',manual_continuity557)
 def watch_dom557(w):
     a=w.index('WATCH477_JS=r"""');b=w.index('def watch477(',a)
     part=w[a:b]
-    part=once(part," const key='__allselfReceipt477';",MIRROR_FALLBACK553+"\n const key='__allselfReceipt477';")
-    part=once(part," const primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(readable);"," const editorVisible557=e=>!e.closest('[hidden],[inert],nav,aside')&&getComputedStyle(e).display!=='none';\n const primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(editorVisible557);")
+    part=once(part,"const key='__allselfReceipt477';",MIRROR_FALLBACK553+"\nconst key='__allselfReceipt477';")
+    part=once(part,"const primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(readable);","const editorVisible557=e=>!e.closest('[hidden],[inert],nav,aside')&&getComputedStyle(e).display!=='none';\nconst primary=()=>[...document.querySelectorAll('#prompt-textarea')].filter(editorVisible557);")
     part=once(part,".filter(e=>readable(e)&&!e.parentElement?.closest('[contenteditable=true]'));return a.length===1?a[0]:null}",".filter(e=>editorVisible557(e)&&!e.parentElement?.closest('[contenteditable=true]'));return a.length===1?a[0]:null}")
     part=once(part,"const raw=plainThread().split(/\\r?\\n/).map(clean).filter(Boolean);","const raw=(fallbackText553()||plainThread()).split(/\\r?\\n/).map(clean).filter(Boolean);")
     # Explicit click plus a cleared composer and a newly appended reply
     # must be proven; a vanished input or a changed URL is not success.
-    part=once(part,"   const ed=editor();state.empty=!!ed&&!value(ed);","   if(!sameRoute(location.href,route))return;\n   const ed=editor();state.empty=!!ed&&!value(ed);")
+    part=once(part,"  const ed=editor();state.empty=!!ed&&!value(ed);","  if(!sameRoute(location.href,route))return;\n  const ed=editor();state.empty=!!ed&&!value(ed);")
     w=w[:a]+part+w[b:]
     return w
 edit('web.py',watch_dom557)
@@ -6422,13 +6422,104 @@ def rich_current557(w):
     return w
 edit('mirror.py',rich_current557)
 
+# Compare the same role-less transcript before and after a submit. Chrome's
+# Work interface can omit all author-role attributes and accessible labels.
+def receipt_roleless557(w):
+    a=w.index('LABEL_RECEIPT_478_JS=r"""')
+    b=w.index('def label_probe478(',a)
+    part=w[a:b]
+    part=once(part,"const empty=editors.length===1&&!clean(editors[0].value??editors[0].innerText??editors[0].textContent??'');",r'''const editorValue=e=>('value' in e)?e.value:(e.textContent??'');
+const empty=editors.length===1&&!clean(editorValue(editors[0]));
+// Each exact standalone message is counted once, including repeated prompts.
+// A baseline from this same route is required before the click; the editor
+// must subsequently clear. Do not use this proof for attachments.
+function rolelessCount557(raw,prompt){
+ const needle=clean(prompt);
+ const lines=String(raw??'').split(/\r?\n/).map(clean).filter(s=>s&&!/^(?:ChatGPT có thể mắc lỗi|ChatGPT can make mistakes|Phản hồi mới nhất|Latest response)(?:[ .:!]|$)/i.test(s));
+ const history=lines.join('\n');let count=0,last=-1,offset=0;
+ if(!needle)return {count,history,prefix:''};
+ for(let i=0;i<lines.length;i++){
+   let joined='';
+   for(let j=i;j<lines.length&&j<i+80;j++){
+     joined+=(joined?' ':'')+lines[j];
+     if(joined===needle){count++;last=offset;for(let k=i;k<j;k++)offset+=lines[k].length+1;i=j;break}
+     if(joined.length>=needle.length||!needle.startsWith(joined+' '))break;
+   }
+   offset+=lines[i].length+1;
+ }
+ return {count,history,prefix:last<0?'':history.slice(0,last)};
+}
+const roleless=names.length?null:rolelessCount557(fallbackText553(),prompt);''')
+    part=once(part,"return JSON.stringify({empty,rendered:userLabels478(root.innerText??'',prompt,names),walked:userLabels478(plainThread(),prompt,names),fallback:userLabels478(fallbackText553(),prompt,names)});","return JSON.stringify({empty,roleless,rendered:userLabels478(root.innerText??'',prompt,names),walked:userLabels478(plainThread(),prompt,names),fallback:userLabels478(fallbackText553(),prompt,names)});")
+    w=w[:a]+part+w[b:]
+    w=once(w,"    return base\n\ndef label_delta478",'''    raw=data.get('roleless')
+    if not names and isinstance(raw,dict) and type(raw.get('count')) is int and isinstance(raw.get('history'),str):
+        # A project home is a blank composer; its welcome text disappears
+        # when the first submit creates a conversation.
+        base['roleless']=0 if manual_home(t[2]) else raw['count']
+        base['roleless_anchor']='' if manual_home(t[2]) else raw['history'][-600:]
+    return base
+
+def label_delta478''')
+    w=once(w,"    for source in ('walked','rendered','fallback'):\n        if source in ('rendered','fallback') and data.get('empty') is not True:continue",'''    raw=data.get('roleless',{})
+    old=base.get('roleless')
+    anchor=base.get('roleless_anchor')
+    if data.get('empty') is True and type(old) is int and isinstance(anchor,str) and isinstance(raw,dict) and type(raw.get('count')) is int and isinstance(raw.get('prefix'),str) and raw['count']>old:
+        if (anchor and anchor in raw['prefix']) or (not anchor and old==0):return True
+    for source in ('walked','rendered','fallback'):
+        if source in ('rendered','fallback') and data.get('empty') is not True:continue''')
+    w=once(w,"    print('ALLSELF_LABEL_RECEIPT_478_SELFTEST_OK')",'''    before=dict(empty=False,roleless=dict(count=2,prefix='alo\\nold\\n',history='alo\\nold\\nalo\\nreply'))
+    after=dict(empty=True,roleless=dict(count=3,prefix='alo\\nold\\nalo\\nreply\\n',history='alo\\nold\\nalo\\nreply\\nalo'))
+    rolebase={'roleless':2,'roleless_anchor':'alo\\nold\\nalo\\nreply'}
+    with patch.object(me,'label_probe478',return_value=before):
+        assert label_baseline478(t,'alo',[])==rolebase
+        assert label_baseline478(t,'alo',['file.png'])=={}
+        assert label_baseline478(('1','2',PROJECT),'alo',[])=={'roleless':0,'roleless_anchor':''}
+    assert label_delta478(after,rolebase)
+    assert not label_delta478(before,rolebase)
+    assert not label_delta478(dict(after,empty=False),rolebase)
+    assert not label_delta478(dict(after,roleless=dict(count=3,prefix='alo\\nother\\n',history='alo\\nother\\nalo\\nold\\nalo\\nreply')),rolebase)
+    assert not label_delta478(after,{'roleless':3,'roleless_anchor':'old'})
+    assert not label_delta478(after,{})
+    rec=dict(wid='1',tid='2',route=t[2],prompt='alo',files=[],label_baseline478=rolebase,submit_requested477=True)
+    with patch.object(me,'label_probe478',return_value=after):
+        assert label_receipt478(t,rec)
+        assert not label_receipt478(t,dict(rec,submit_requested477=False))
+        assert not label_receipt478(('1','2',PREFIX+'/c/different'),rec)
+    print('ALLSELF_ROLELESS_RECEIPT_557_SELFTEST_OK')
+    print('ALLSELF_LABEL_RECEIPT_478_SELFTEST_OK')''')
+    return w
+edit('web.py',receipt_roleless557)
+
+def selected_reset557(w):
+    w=once(w,"patch.object(me,'manual_candidate',side_effect=[None,new]),patch.object(me,'discover_omp_tab'", "patch.object(me,'manual_candidate',side_effect=[None,new]),patch.object(me,'snapshot_retry',return_value=[new]),patch.object(me,'discover_omp_tab'")
+    w=once(w,"        adopt_manual_tab(fresh);enforce_manual_single(fresh)",'''        # The reset selected a specific tab. Publish it to the mirror before
+        # minimizing; the previous minimized tab must not win the next poll.
+        with open(ROOT/'mirror-selection-553.lock','a') as selection_lock:
+            fcntl.flock(selection_lock,fcntl.LOCK_EX)
+            old=load(ROOT/'mirror-selection-553.json',{})
+            background=old.get('background',[]) if isinstance(old,dict) else []
+            save(ROOT/'mirror-selection-553.json',dict(ids=list(fresh[:2]),background=background))
+        adopt_manual_tab(fresh);enforce_manual_single(fresh)''')
+    w=once(w,"    snapshot=tabs()\n    # Passive hide is restricted", "    snapshot=snapshot_retry(seconds=3)\n    # Passive hide is restricted")
+    w=once(w,"            assert '0/5' in explicit_chat_reset470()\n            nav.assert_called_once_with", "            assert '0/5' in explicit_chat_reset470()\n            assert load(ROOT/'mirror-selection-553.json',{})['ids']==list(home[:2])\n            nav.assert_called_once_with")
+    return w
+edit('web.py',selected_reset557)
+
+def swift_route557(w):
+    w=once(w,"            if rc==0{self.pendingDraft458=nil;self.nextCheck458=Double.greatestFiniteMagnitude}","            if rc==0{self.pendingDraft458=nil;self.nextCheck458=Double.greatestFiniteMagnitude;self.setChat(\"\",route:\"\")}")
+    w=once(w,"                // The new DOM is not ready yet. Do not clear the rendered transcript.\n                self.manualBusy=false", "                // Do not present the previous conversation as the newly selected one.\n                self.setChat(\"\",route:observedRoute)\n                self.manualBusy=false")
+    w=once(w,'case "loading":self.manualBusy=false;self.refreshControls();self.chatStatus.stringValue="Đang chuyển hội thoại Chrome · giữ nội dung gần nhất"','case "loading":self.manualBusy=false;self.refreshControls();self.chatStatus.stringValue="Đang tải hội thoại Chrome"')
+    return w
+edit('main.swift',swift_route557)
+
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.39').replace('allself-457.','allself-539.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_539_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_539_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'539'")
-fd,tmp=tempfile.mkstemp(prefix='.allself539-',dir=out.parent)
+s=s.replace('4.57','5.40').replace('allself-457.','allself-540.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_540_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_540_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'540'")
+fd,tmp=tempfile.mkstemp(prefix='.allself540-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
