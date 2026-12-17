@@ -598,7 +598,7 @@ extension PlayerView{
             AnyHashable(trackpadGestures),AnyHashable(horizontalMediaSwipe),AnyHashable(shortcutData),
             AnyHashable(windowTransportButtonScale),AnyHashable(fullscreenTransportButtonScale),
             AnyHashable(windowTransportHeightScale),AnyHashable(fullscreenTransportHeightScale)]
-        key += [AnyHashable(albumArtworkBackground),AnyHashable(musicBackdropActive),AnyHashable(activeArtworkTint),AnyHashable(photoFullscreen),AnyHashable(videoFullscreen)]
+        key += [AnyHashable(albumArtworkBackground),AnyHashable(musicBackdropActive),AnyHashable(photoFullscreen),AnyHashable(videoFullscreen)]
         key += [AnyHashable(slideshowAutoStart),AnyHashable(slideshowStartupSource),AnyHashable(slideshowFullscreen),
             AnyHashable(slideshowRepeat),AnyHashable(slideshowRandom),AnyHashable(slideshowPairPortraits),
             AnyHashable(slideshowSeconds),AnyHashable(preferredSlideshowEffect),AnyHashable(slideshowEffectDuration),
