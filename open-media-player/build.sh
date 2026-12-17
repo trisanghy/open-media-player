@@ -204,14 +204,14 @@ prepare_rust_search(){
     rust_version="$("$rustc_path" -vV)" || rust_version=""
     rust_libdir="$("$rustc_path" --print target-libdir --target "$target")" || rust_libdir=""
     if [[ -n "$rust_version" && -d "$rust_libdir" ]]; then
-      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v4' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
+      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v5' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh validate-rust-report.py RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
       if [[ "$rust_key" =~ ^[a-f0-9]{64}$ ]]; then
         rust_cache="$fast/rust-hybrid-$arch"
         if [[ -f "$rust_cache/key" && "$(cat "$rust_cache/key")" == "$rust_key" &&
               -s "$rust_cache/libomp_rust_search.a" && -s "$rust_cache/report.json" &&
               -s "$rust_cache/native-libs.txt" && -s "$rust_cache/SHA256SUMS" ]] &&
            (cd "$rust_cache" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) &&
-           grep -Eq '"status"[[:space:]]*:[[:space:]]*"AB_COMPLETE"' "$rust_cache/report.json"; then
+           python3 validate-rust-report.py "$rust_cache/report.json"; then
           archive="$rust_cache/libomp_rust_search.a"
           native_libs="$(cat "$rust_cache/native-libs.txt")"
           cp "$rust_cache/report.json" "$report"
@@ -261,15 +261,22 @@ prepare_rust_search(){
   if ! xcrun swiftc -target "$arch-apple-macos13.0" -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift MediaEnrichment.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
     printf '%s\n' '{"status":"RUST_SWIFT_LINK_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: RUST_SWIFT_LINK_FAILED; using Swift"
-    tail -20 "$native_log.swift" || true
+    tail -80 "$native_log.swift" || true
     return 0
   fi
   swift_s=$((SECONDS-phase_start))
   echo "OMP_BUILD_STAGE 61 Đối chiếu Rust và Swift A/B"
   phase_start=$SECONDS
-  if ! dist/omp-rust-search-check "$report"; then
+  if ! dist/omp-rust-search-check "$report" > "$native_log.ab" 2>&1; then
+    tail -80 "$native_log.ab" || true
     printf '%s\n' '{"status":"PARITY_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: PARITY_FAILED; using Swift"
+    return 0
+  fi
+  cat "$native_log.ab"
+  if ! python3 validate-rust-report.py "$report"; then
+    printf '%s\n' '{"status":"PARITY_REPORT_INVALID"}' > "$report"
+    echo "OMP_RUST_SEARCH: PARITY_REPORT_INVALID; using Swift"
     return 0
   fi
   ab_s=$((SECONDS-phase_start))
@@ -308,6 +315,21 @@ OMP_RUST_REPORT
   echo "BUILD_TIMING rust_search_cache=$cache_hit rust_compile_seconds=$rust_s swift_parity_compile_seconds=$swift_s parity_ab_seconds=$ab_s rust_prepare_total_seconds=$total_s"
   echo "OMP_RUST_SEARCH: Native Rust modules A/B evaluated (cache=$cache_hit, link=$rust_engine)"
 }
+# Native Self Optimize CI must prove the benchmark completed before compiling
+# the app. Local installs retain Swift fallback; a valid report may reject
+# individual Rust modules for parity or performance without failing CI.
+require_rust_report(){
+  local arch="$1" report="$APP/Contents/Resources/omp-rust-search-$1.json"
+  [[ "$arch" == "$HOST_ARCH" ]] || return 0
+  if [[ "${OMP_REQUIRE_RUST_AB:-0}" != 1 && ( "${CI:-false}" != true || "${GITHUB_REF:-}" != refs/heads/experiment/open-media-player-self-optimize ) ]]; then
+    return 0
+  fi
+  if ! python3 validate-rust-report.py "$report"; then
+    echo "ERROR: Native Self Optimize CI requires a completed Rust A/B report; refusing preview." >&2
+    return 1
+  fi
+  echo "OMP_RUST_GATE: complete validated A/B report"
+}
 # Reuse a first-party object only for an exact source/toolchain/architecture key.
 compile_frame_output(){
   local arch="$1" target="$2" out="$3" key dir obj expected actual reusable
@@ -342,6 +364,7 @@ if [[ -n "$fast" ]]; then
   # Stable source paths and mtimes are required by Swift's incremental driver.
   # Keep only one generation of five Swift files and the Objective-C bridge.
   prepare_rust_search "$BUILD_ARCH"
+  require_rust_report "$BUILD_ARCH"
   compile_dir="$compiler/inputs"
   # Link inputs are part of executable identity. Do not trust Swift's
   # incremental driver to notice an independently rebuilt static archive.
@@ -440,6 +463,7 @@ for arch in "${TARGET_ARCHS[@]}"; do
   target="$arch-apple-macos13.0"
   echo "LOCAL COMPILE: $target"
   prepare_rust_search "$arch"
+  require_rust_report "$arch"
   echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
   rm -f "dist/FrameOutput-$arch.o"
   compile_frame_output "$arch" "$target" "dist/FrameOutput-$arch.o"
