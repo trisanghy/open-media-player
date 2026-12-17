@@ -138,7 +138,19 @@ struct PlayerView: View {
         var pendingOrigin:String?
     }
     @OMPState var swipeSession=SwipeSession()
-    @OMPState var swipeFraction:CGFloat=0
+    // Keep high-frequency drag progress out of PlayerView's state graph.
+    // The session remains stable; only the offset modifiers subscribe.
+    static let legacySwipeMotion=ProcessInfo.processInfo.environment["OMP_SWIPE_MOTION"] == "legacy" ||
+        UserDefaults.standard.bool(forKey:"media.gesture.legacySwipeMotion")
+    @OMPState var swipeMotion=OMPSwipeMotion()
+    @OMPState var legacySwipeFraction:CGFloat=0
+    var swipeFraction:CGFloat{
+        get{Self.legacySwipeMotion ? legacySwipeFraction:swipeMotion.fraction}
+        nonmutating set{
+            if Self.legacySwipeMotion{legacySwipeFraction=newValue}
+            else{swipeMotion.update(newValue)}
+        }
+    }
     struct MediaSwipeSnapshot{
         let item:MediaEntry
         let title:String

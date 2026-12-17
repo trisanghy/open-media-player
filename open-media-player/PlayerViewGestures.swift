@@ -20,6 +20,28 @@ import MetalKit
 import IOKit.pwr_mgt
 import Network
 
+// Per-player, main-thread motion model. Do not observe it on PlayerView:
+// a drag tick changes only the offset, not the library or sidebar content.
+final class OMPSwipeMotion:ObservableObject{
+    @Published private(set) var fraction:CGFloat=0
+    func update(_ value:CGFloat){
+        guard fraction != value else{return}
+        fraction=value
+    }
+}
+private struct OMPSwipeMotionOffset:ViewModifier{
+    @ObservedObject var motion:OMPSwipeMotion
+    let width:CGFloat
+    let base:CGFloat
+    let legacyFraction:CGFloat?
+    func body(content:Content)->some View{
+        content.offset(x:Self.displacement(fraction:legacyFraction ?? motion.fraction,base:base,width:width))
+    }
+    static func displacement(fraction:CGFloat,base:CGFloat,width:CGFloat)->CGFloat{
+        (base+fraction)*width
+    }
+}
+
 extension PlayerView{
     func maybeAutoPiP(){
         guard !OMPBenchmark.active else{return}
@@ -385,6 +407,10 @@ extension PlayerView{
         guard trackpadGestures,horizontalMediaSwipe,!browsing,!viewportModalOpen,!showingTrackList,!showSpectrumPicker,(!musicControlsHover || !NSApp.isActive || event.window?.isKeyWindow != true),state.current?.kind == .music else{return false}
         return handleHorizontalMediaSwipe(event,width:width)
     }
+    private func swipeMotionOffset(_ width:CGFloat,base:CGFloat=0)->OMPSwipeMotionOffset{
+        OMPSwipeMotionOffset(motion:swipeMotion,width:width,base:base,
+            legacyFraction:Self.legacySwipeMotion ? swipeFraction:nil)
+    }
     func swipePage<Content:View>(musicSize:CGFloat?=nil,musicCompact:Bool=false,musicActionScale:CGFloat=1,@ViewBuilder content:()->Content)->some View{
         // Build the view value now, rather than capturing a non-escaping
         // builder in GeometryReader's stored closure.
@@ -392,30 +418,30 @@ extension PlayerView{
         return GeometryReader{geo in
             ZStack{
                 page.frame(width:geo.size.width,height:geo.size.height)
-                    .offset(x:(swipeFraction+(swipeHasOutgoing ? CGFloat(swipePreviewDirection):0))*geo.size.width)
+                    .modifier(swipeMotionOffset(geo.size.width,base:swipeHasOutgoing ? CGFloat(swipePreviewDirection):0))
                 if swipeHasOutgoing,let item=swipePreview,[MediaKind.video,.streams].contains(item.kind),!state.player.hasVideoOut{
                     OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item))
                         .frame(width:geo.size.width,height:geo.size.height)
-                        .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
+                        .modifier(swipeMotionOffset(geo.size.width,base:CGFloat(swipePreviewDirection)))
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
                 if let snapshot=swipeOutgoingPhoto,!reduceMotion{
                     photoSwipeSnapshotPage(snapshot)
                         .frame(width:geo.size.width,height:geo.size.height)
-                        .offset(x:swipeFraction*geo.size.width)
+                        .modifier(swipeMotionOffset(geo.size.width))
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }else if let snapshot=swipeOutgoingMedia,!reduceMotion{
                     OMPSwipePreview(item:snapshot.item,accent:accent,title:snapshot.title,artist:snapshot.artist,initialImage:snapshot.image,musicSize:musicSize,musicCompact:musicCompact,musicActionScale:musicActionScale,musicPanel:panel,favorite:state.favorites.contains(snapshot.item.id))
                         .id(snapshot.item.id)
                         .frame(width:geo.size.width,height:geo.size.height)
-                        .offset(x:swipeFraction*geo.size.width)
+                        .modifier(swipeMotionOffset(geo.size.width))
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }else if let item=swipePreview,!reduceMotion{
                     OMPArtworkRevisionReader(id:item.id){
                         OMPSwipePreview(item:item,accent:accent,title:state.mediaDisplay(item),artist:state.songArtist(item),photoBackground:state.slideshowRunning ? slideshowBackground:(photoFullscreen ? .black:dark),photoInset:state.slideshowRunning || !photoFullscreen ? 12:0,photoRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,initialImage:state.musicPreviewArtwork(item),musicSize:musicSize,musicCompact:musicCompact,musicActionScale:musicActionScale,musicPanel:panel,favorite:state.favorites.contains(item.id))
                     }.id(item.id)
                         .frame(width:geo.size.width,height:geo.size.height)
-                        .offset(x:(CGFloat(swipePreviewDirection)+swipeFraction)*geo.size.width)
+                        .modifier(swipeMotionOffset(geo.size.width,base:CGFloat(swipePreviewDirection)))
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
@@ -666,7 +692,7 @@ extension PlayerView{
                         if let image=snapshot.image{Image(nsImage:image).resizable().scaledToFit()}
                     }
                     .frame(width:geo.size.width,height:geo.size.height)
-                    .offset(x:swipeFraction*geo.size.width)
+                    .modifier(swipeMotionOffset(geo.size.width))
                 }.allowsHitTesting(false).accessibilityHidden(true)
             }
         }.frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity).clipped()
