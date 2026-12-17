@@ -56,10 +56,12 @@ enum OMPPopupWindowPosition{
 struct OMPSettingsTitleDrag:NSViewRepresentable{
     final class Surface:NSView{
         override var mouseDownCanMoveWindow:Bool{false}
+        override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
         override func mouseDown(with event:NSEvent){
-            guard let window,window is OMPSettingsPanelWindow else{return}
+            guard let window,window is OMPSettingsPanelWindow || window is OMPMovableDialogWindow else{return}
             window.performDrag(with:event)
-            OMPPopupWindowPosition.save(window,id:"settings")
+            if window is OMPSettingsPanelWindow{OMPPopupWindowPosition.save(window,id:"settings")}
+            else{OMPPopupWindowPosition.save(window,id:"song-editor")}
         }
     }
     func makeNSView(context:Context)->Surface{Surface(frame:.zero)}
@@ -135,7 +137,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
             panel.title=title;panel.titleVisibility = .hidden;panel.isReleasedWhenClosed=false
             panel.isOpaque=false;panel.backgroundColor = .clear
-            panel.isMovable=true;panel.isMovableByWindowBackground=true
+            panel.isMovable=true;panel.isMovableByWindowBackground=id != "song-editor"
             panel.hidesOnDeactivate=false;panel.isFloatingPanel=false
             panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
             panel.animationBehavior = .none
@@ -782,7 +784,6 @@ struct OMPSettingsSidebar:View{
         ("metadata","Artwork & lyrics","music.note"),
         ("subtitles","Subtitles","captions.bubble"),
         ("updates","Updates","arrow.triangle.2.circlepath"),
-        ("debug","Debug","ladybug"),
         ("credits","Credits & Discover apps","info.circle")
     ]
     var body:some View{
@@ -791,7 +792,7 @@ struct OMPSettingsSidebar:View{
             ForEach(Self.pages.indices,id:\.self){index in
                 let page=Self.pages[index]
                 OMPSettingsNavRow(key:page.0,title:strings.text(page.1),glyph:page.2,
-                                  selected:selection.page==page.0,accent:accent,selection:selection).equatable()
+                                  selected:selection.page==page.0 || (page.0=="credits" && selection.page=="debug"),accent:accent,selection:selection).equatable()
             }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             .environment(\.locale,Locale(identifier:language))

@@ -82,6 +82,57 @@ struct OMPPopupThemeFallback:View{
     @AppStorage("media.theme") private var theme="Graphite Purple"
     var body:some View{OMPGlassPopupSurface(theme:theme).equatable()}
 }
+
+ // A single retained AppKit layer surface for the player and its utility windows.
+ // Cover blur is prepared by the existing shared texture cache; movement only
+ // composites that raster. No live desktop sampling or SwiftUI material pass.
+struct OMPNativeSharedBackdrop:NSViewRepresentable{
+    let theme:String
+    let texture:NSImage?
+    final class Surface:NSView{
+        private let shade=CAGradientLayer()
+        private var previousTheme:String?
+        private var previousTexture:NSImage?
+        override init(frame:NSRect){
+            super.init(frame:frame)
+            wantsLayer=true
+            layer?.contentsGravity = .resize
+            layer?.magnificationFilter = .linear
+            shade.startPoint=CGPoint(x:0.5,y:1)
+            shade.endPoint=CGPoint(x:0.5,y:0)
+            layer?.addSublayer(shade)
+        }
+        required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        override func layout(){
+            super.layout()
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            shade.frame=bounds
+            CATransaction.commit()
+        }
+        func apply(theme:String,texture:NSImage?){
+            guard previousTheme != theme || previousTexture !== texture else{return}
+            previousTheme=theme;previousTexture=texture
+            let light=theme=="Light Minimal"
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            layer?.backgroundColor=NSColor(OMPMusicPalette(theme:theme).dark).cgColor
+            layer?.contents=texture?.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            shade.isHidden=texture==nil
+            shade.colors=light ?
+                [NSColor.white.withAlphaComponent(0.51).cgColor,NSColor.white.withAlphaComponent(0.55).cgColor]:
+                [NSColor.black.withAlphaComponent(0.38).cgColor,NSColor.black.withAlphaComponent(0.47).cgColor]
+            shade.frame=bounds
+            CATransaction.commit()
+        }
+    }
+    func makeNSView(context:Context)->Surface{
+        let view=Surface(frame:.zero)
+        view.apply(theme:theme,texture:texture)
+        return view
+    }
+    func updateNSView(_ view:Surface,context:Context){view.apply(theme:theme,texture:texture)}
+}
+
 struct OMPLibraryBackdrop:View,Equatable {
     let theme:String
     var body:some View {

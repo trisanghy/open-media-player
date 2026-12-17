@@ -584,6 +584,53 @@ private struct OMPCoverBackdropReader:View,Equatable{
             .onReceive(model.images){next in if image !== next{image=next}}
     }
 }
+
+ // Share the same cover source across every tab and mounted utility window.
+ // The native view owns only the already blurred texture, not the player graph.
+private struct OMPSharedNativeBackdrop:View,Equatable{
+    let model:OMPCoverState
+    let theme:String
+    let music:Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @OMPState private var cover:NSImage?
+    @OMPState private var prepared:NSImage?
+    @OMPState private var preparedKey:Key?
+    private struct Key:Hashable{
+        let image:ObjectIdentifier?
+        let light:Bool
+    }
+    init(model:OMPCoverState,theme:String,music:Bool){
+        self.model=model;self.theme=theme;self.music=music
+        _cover=OMPState(initialValue:model.image)
+    }
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.model === rhs.model && lhs.theme==rhs.theme && lhs.music==rhs.music
+    }
+    private var activeCover:NSImage?{music && !reduceTransparency ? cover:nil}
+    private var light:Bool{theme=="Light Minimal"}
+    private var key:Key{Key(image:activeCover.map{ObjectIdentifier($0)},light:light)}
+    var body:some View{
+        let currentKey=key
+        let image=activeCover
+        OMPNativeSharedBackdrop(theme:theme,texture:preparedKey==currentKey ? prepared:OMPCoverBackdropTexture.cached(image,light:light))
+            .allowsHitTesting(false).accessibilityHidden(true)
+            .onReceive(model.images){next in if cover !== next{cover=next}}
+            .task(id:currentKey){
+                guard let image else{prepared=nil;preparedKey=currentKey;return}
+                let next=await OMPCoverBackdropTexture.prepare(image,light:light)
+                guard !Task.isCancelled else{return}
+                prepared=next;preparedKey=currentKey
+            }
+    }
+}
+private extension View{
+    func ompSyncedPopupSurface(theme:String,model:OMPCoverState,music:Bool)->some View{
+        background{OMPSharedNativeBackdrop(model:model,theme:theme,music:music).equatable()}
+            .tint(OMPMusicPalette(theme:theme).accent)
+            .environment(\.colorScheme,theme=="Light Minimal" ? .light:.dark)
+    }
+}
+
 private struct OMPAlbumCoverReader:View,Equatable{
     let model:OMPCoverState
     let size:CGFloat
@@ -8602,7 +8649,7 @@ struct PlayerView: View {
     private var wideSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isWide(spectrumStyle)}
     @OMPState private var showSpectrumPicker=false
     private var radialSpectrum:Bool{spectrumEnabled && OMPSpectrumView.isRadial(spectrumStyle)}
-    private var musicBackdropActive:Bool{localVisualsVisible && state.current?.kind == .music && !browsing}
+    private var musicBackdropActive:Bool{localVisualsVisible && state.current?.kind == .music}
     private var expandedPlayer:Bool{
         get{libraryRoute.expandedPlayer}
         nonmutating set{var next=libraryRoute;next.expandedPlayer=newValue;setLibraryRoute(next)}
@@ -8689,7 +8736,7 @@ struct PlayerView: View {
                     transportPopoverRow("Rotate right"){rotationSession.reset();var next=mediaViewport;next.rotate(90);next.x=0;next.y=0;mediaViewport=next;showVideoSizing=false}
                     transportPopoverRow("Reset view"){resetMediaViewport();showVideoSizing=false}
                     Text(I18n.text("Pinch to zoom, twist to rotate, swipe left or right to change media. When zoomed, scroll to pan.")).font(.caption).foregroundStyle(.secondary).padding(7)
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
+                }.padding(8).frame(width:220).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             }
     }
@@ -8749,7 +8796,7 @@ struct PlayerView: View {
                     if !state.sleepResult.isEmpty {
                         Text(state.sleepResult == "Sleep timer finished" ? sleepLabel("Sleep timer finished","Đã hết giờ") : state.sleepResult == "Power request sent" ? sleepLabel("Power request sent","Đã gửi yêu cầu nguồn") : sleepLabel("Power request failed; playback stopped","Không thực hiện được yêu cầu nguồn; đã dừng phát")).font(.caption).foregroundStyle(.secondary)
                     }
-                }.padding(14).frame(width:310).ompPopupSurface(theme:theme)
+                }.padding(14).frame(width:310).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)
                 .onAppear{state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.playing){_ in state.refreshSystemDisplayAssertion()}
                 .onChange(of:state.slideshowRunning){_ in state.refreshSystemDisplayAssertion()}
@@ -8783,7 +8830,7 @@ struct PlayerView: View {
                     }
                     Divider()
                     transportPopoverRow("Off"){state.disableSubtitles();showTransportCC=false}
-                }.padding(8).frame(width:220).ompPopupSurface(theme:theme)
+                }.padding(8).frame(width:220).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)
             }
     }
     private func ccColor(_ hex:String)->Color{
@@ -9167,7 +9214,7 @@ struct PlayerView: View {
                     }
                 }
 
-            }.padding(14).frame(width:320).ompPopupSurface(theme:theme)
+            }.padding(14).frame(width:320).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)
                 .environment(\.colorScheme,themeScheme)
         }
     }
@@ -11128,10 +11175,7 @@ struct PlayerView: View {
     private var panel:Color{OMPMusicPalette(theme:theme).panel}
     private var dark:Color{OMPMusicPalette(theme:theme).dark}
     private var themeScheme:ColorScheme{theme == "Light Minimal" ? .light:.dark}
-    // All library tabs share one theme surface, including IPTV and playlists.
-    private var libraryBackground:some View{
-        OMPLibraryBackdrop(theme:theme).equatable()
-    }
+    // The root owns the shared background; library routes must not cover it.
     private func libraryCardFill(selected:Bool=false)->LinearGradient{
         LinearGradient(colors:[panel,accent.opacity(selected ? 0.20:0.07)],startPoint:.top,endPoint:.bottomTrailing)
     }
@@ -11766,7 +11810,7 @@ struct PlayerView: View {
                             .onChange(of:keyboardItemID){id in if let id{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){proxy.scrollTo(id,anchor:.center)}}}
                 .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
                         }
-        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity).background(dark)
+        }.padding(12).frame(maxWidth:.infinity,maxHeight:.infinity)
     }
     private var trackName:String {
         if let item=state.current,item.kind == .streams{return state.mediaDisplay(item)}
@@ -12186,8 +12230,8 @@ struct PlayerView: View {
             HStack(spacing:12){
                 Image(systemName:"music.note").font(.title2.weight(.semibold)).foregroundStyle(accent)
                     .frame(width:32,height:32).background(accent.opacity(0.14),in:RoundedRectangle(cornerRadius:10))
-                Text(I18n.text("Edit song information")).font(.headline)
-                Spacer(minLength:8)
+                Text(I18n.text("Edit song information")).font(.headline).overlay{OMPSettingsTitleDrag()}
+                Spacer(minLength:8).overlay{OMPSettingsTitleDrag()}
                 Button(action:closeSongEditor){Image(systemName:"xmark").font(.system(size:14,weight:.semibold)).frame(width:32,height:32).contentShape(Rectangle())}
                     .buttonStyle(.plain).background(Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:8))
                     .accessibilityLabel(I18n.text("Cancel"))
@@ -12784,7 +12828,7 @@ struct PlayerView: View {
             Button{showSpectrumPicker.toggle();wakeMusicControls()}label:{
                 Image(systemName:"chevron.down").font(.system(size:12,weight:.semibold)).frame(width:22,height:40).contentShape(Rectangle())
             }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Spectrum style"))
-                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker.ompPopupSurface(theme:theme)}
+                .popover(isPresented:$showSpectrumPicker,arrowEdge:.bottom){spectrumPicker.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)}
 
         }
     }
@@ -13264,7 +13308,7 @@ struct PlayerView: View {
                         Button{
                             iptvBrowsePath=iptvFolder;showIPTVFolders.toggle()
                         }label:{Label(iptvFolder.isEmpty ? strings.text("Folders"):URL(fileURLWithPath:iptvFolder).lastPathComponent,systemImage:"folder").lineLimit(1)}
-                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompPopupSurface(theme:theme)}
+                        .popover(isPresented:$showIPTVFolders,arrowEdge:.bottom){iptvFolderPicker.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)}
                     }
                     if !isIPTVManager || iptvAdvanced{
                     Button{beginListEditor("rename")}label:{Image(systemName:"pencil")}.help(strings.text("Rename playlist")).disabled(selectedSaved==nil && selectedSource==nil)
@@ -13487,9 +13531,8 @@ struct PlayerView: View {
                         else if state.current?.kind == .photos { Text(I18n.text("Unable to open this photo")).foregroundStyle(.secondary) }
                         else if isVideo {videoPanel}
                         else if state.current != nil {NativeVideo(state:state,sizingMode:videoSizing,menuProvider:makeViewedVideoMenu)}
-                        else if section == "home" { homePanel.background(libraryBackground) }
+                        else if section == "home" { homePanel }
                         else {
-                            RadialGradient(colors:[accent.opacity(0.12),dark],center:.center,startRadius:20,endRadius:330)
                             VStack(spacing:16) {
                                 ZStack { RoundedRectangle(cornerRadius:24).fill(accent.opacity(0.15)); Image(systemName:"play.fill").font(.system(size:31)).foregroundStyle(accent) }.frame(width:80,height:80)
                                 Text(I18n.text("Ready to play.")).font(.system(size:30,weight:.semibold))
@@ -13613,7 +13656,7 @@ struct PlayerView: View {
                                 if state.current?.kind == .video{transportPopoverRow("Subtitles"){showTransportOptions=false;showSubtitles=true}}
                                 Picker(I18n.text("Speed"),selection:$state.speed){ForEach([Float(0.5),0.75,1,1.25,1.5,2],id:\.self){Text(String(format:"%g×",$0)).tag($0)}}
                                 transportPopoverRow("Audio output settings"){showTransportOptions=false;if let url=URL(string:"x-apple.systempreferences:com.apple.Sound-Settings.extension"){NSWorkspace.shared.open(url)}}
-                            }.padding(12).frame(width:260).ompPopupSurface(theme:theme)
+                            }.padding(12).frame(width:260).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
                     transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
@@ -13769,8 +13812,13 @@ struct PlayerView: View {
     // retain their original presentation and bindings.
     private func settingsPageView(_ page:String)->AnyView{
         switch page{
-        case "credits":return AnyView(TrisanghyEcosystemCredits(vietnamese:I18n.text("Settings") == "Cài đặt"))
-        case "debug":return AnyView(settingsDebugPage)
+        case "credits","debug":return AnyView(VStack(alignment:.leading,spacing:14){
+            TrisanghyEcosystemCredits(vietnamese:I18n.text("Settings") == "Cài đặt")
+            // Keep the legacy debug route for existing diagnostics, but expose
+            // it to users only as a section inside Credits.
+            if page=="debug"{settingsDebugPage}
+            else{DisclosureGroup(I18n.text("Debug")){settingsDebugPage}}
+        })
         case "gestures":return AnyView(settingsGesturesPage)
         case "shortcuts":return AnyView(settingsShortcutsPage)
         case "updates":return AnyView(settingsUpdatesPage)
@@ -13796,7 +13844,7 @@ struct PlayerView: View {
         }.disabled(!state.debugEnabled)
         OMPScrollView([.vertical,.horizontal]){
             Text(debugText).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-        }.frame(height:250).padding(8).background(panel,in:RoundedRectangle(cornerRadius:8))
+        }.frame(height:250).padding(8).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:8))
             .onAppear{refreshDebugText()}
             .onChange(of:state.debugEnabled){_ in refreshDebugText()}
     }
@@ -13819,7 +13867,7 @@ struct PlayerView: View {
             }
             Divider()
             settingsToggle("Enable all effects","Disable animations and audio fades for immediate controls.",value:$state.effectsEnabled,strings:strings)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:12))
         transportSizeSettings
     }
     @ViewBuilder private var settingsPlaybackPage:some View{
@@ -13850,7 +13898,7 @@ struct PlayerView: View {
                     Button(strings.text("Remove startup video")){state.setStartupVideo(nil)}
                 }.padding(.vertical,8)
             }
-        }.padding(18).background(panel,in:RoundedRectangle(cornerRadius:14))
+        }.padding(18).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:14))
     }
     @ViewBuilder private var settingsSlideshowPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -13869,7 +13917,7 @@ struct PlayerView: View {
             slideshowEffectOptions
             Divider()
             slideshowAppearanceOptions
-        }.toggleStyle(.switch).padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.toggleStyle(.switch).padding(14).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsSubtitlesPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -13884,7 +13932,7 @@ struct PlayerView: View {
                 }.labelsHidden().pickerStyle(.menu)
             }
             Text(strings.text("Public subtitle search needs no API key. Guest limits and available languages depend on the provider.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:12))
         DisclosureGroup(strings.text("Advanced providers"),isExpanded:$advancedProviders){
             VStack(alignment:.leading,spacing:8){
                 settingsControl("OpenSubtitles API key",strings:strings){SecureField("",text:$state.subtitleKey).accessibilityLabel(strings.text("OpenSubtitles API key"))}
@@ -13892,7 +13940,7 @@ struct PlayerView: View {
                 settingsControl("SubDL API key",strings:strings){SecureField("",text:$state.subdlKey).accessibilityLabel(strings.text("SubDL API key"))}
                 Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
             }.textFieldStyle(.roundedBorder).padding(.top,8)
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsMetadataPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -13908,7 +13956,7 @@ struct PlayerView: View {
                 Text(strings.text("Optional. Keys remain in memory for this session.")).font(.caption).foregroundStyle(.secondary)
                 Text(strings.text("This product uses the TMDB API but is not endorsed or certified by TMDB.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:12))
     }
     @ViewBuilder private var settingsGeneralPage:some View{
         let strings=I18n.viewTranslations(uiLanguage)
@@ -13927,7 +13975,7 @@ struct PlayerView: View {
             settingsToggle("Show recommendations button","Local Bayesian model. History and preferences stay on this device; no data is shared.",value:$state.showRecommendations,strings:strings)
             Divider()
             settingsAction{Button(strings.text("Make default media player…")){showMetadata=false;DispatchQueue.main.asyncAfter(deadline:.now()+0.4){defaultPrompt=true}}}
-        }.padding(14).background(panel,in:RoundedRectangle(cornerRadius:12))
+        }.padding(14).background(panel.opacity(state.current?.kind == .music ? 0.38:0.85),in:RoundedRectangle(cornerRadius:12))
     }
     @OMPState private var openManagedSources:Set<String>=[]
     @OMPState private var openManagedGroups:[String:Set<String>]=[:]
@@ -14011,6 +14059,7 @@ struct PlayerView: View {
     // Refresh only for settings inputs, never playback-clock or hover changes.
     private var settingsHostKey:[AnyHashable]{
         var key:[AnyHashable]=[AnyHashable(theme),AnyHashable(uiLanguage),AnyHashable(settingsShortcutRecording),
+            AnyHashable(state.current?.kind == .music),
             AnyHashable(installed),AnyHashable(alwaysOnTop),AnyHashable(avoidNotch),
             AnyHashable(state.autoRefresh),AnyHashable(state.showRecommendations),AnyHashable(state.effectsEnabled),
             AnyHashable(state.reopenLastFile),AnyHashable(state.restoreLastPosition),AnyHashable(state.autoplayRestoredFile),
@@ -14073,7 +14122,7 @@ struct PlayerView: View {
                 }
             }
         }.frame(width:760,height:500)
-            .ompPopupSurface(theme:theme)
+            .ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)
             .foregroundStyle(Color.primary)
             .tint(accent)
             .environment(\.colorScheme,themeScheme)
@@ -14204,7 +14253,7 @@ struct PlayerView: View {
             }.padding(.horizontal,8).frame(height:32).background(accent.opacity(0.12),in:RoundedRectangle(cornerRadius:9))
         }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("What to watch today?"))
             .accessibilityLabel(I18n.text("What to watch today?"))
-            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompPopupSurface(theme:theme)}
+            .popover(isPresented:$showRecommendationsPanel,arrowEdge:.bottom){recommendationsPanel.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)}
     }
     private func header(compact:Bool)->some View {
         let startup=state.startupBuildBegin("startup_graph_header_build_ms")
@@ -14405,8 +14454,7 @@ struct PlayerView: View {
                         }
                         if showLibrary{
                             ZStack{
-                                dark
-                                if libraryRegionsActive{libraryBackground;libraryContent}
+                                if libraryRegionsActive{libraryContent}
                             }
                                 .transition(.opacity)
                                 .zIndex(1)
@@ -14438,18 +14486,11 @@ struct PlayerView: View {
         // The content respects the native title-bar safe area; only its backdrop
         // extends underneath the title and traffic-light buttons.
         .background{
-            if localVisualsVisible && state.current?.kind == .music{
-                // Keep the backdrop's preparation state across library/player
-                // navigation; browsing itself still has the original solid theme.
-                ZStack{
-                    dark
-                    OMPCoverBackdropReader(model:state.coverState,songID:state.current?.id,reduceMotion:motionReduced,
-                        light:themeScheme == .light,visible:musicBackdropActive).equatable()
-                }.ignoresSafeArea(.container,edges:.top)
-            }else if photoFullscreen || videoFullscreen{
+            if photoFullscreen || videoFullscreen{
                 Color.black.ignoresSafeArea()
             }else{
-                dark.ignoresSafeArea(.container,edges:.top)
+                OMPSharedNativeBackdrop(model:state.coverState,theme:theme,music:musicBackdropActive)
+                    .equatable().ignoresSafeArea(.container,edges:.top)
             }
         }
         .transaction{tx in
@@ -14463,7 +14504,7 @@ struct PlayerView: View {
                 let id=savedFilePickerID;closeSavedFilePicker()
                 if let id{DispatchQueue.main.async{importSavedFilesFromFinder(id)}}
             },play:addSavedLibraryFiles,collectionMode:true)
-                .ompPopupSurface(theme:theme).ompDismissibleSheet($showSavedFilePicker)
+                .ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showSavedFilePicker)
         }
         .ompMovablePanel(isPresented:$showPhotoMusicPicker,id:"photo-music",title:I18n.text("Choose background music…"),width:660,height:500,onDismiss:closePhotoMusicPicker){
             OMPPhotoMusicPicker(rows:photoMusicPickerRows,initialSelection:photoMusicPickerSelection,accent:accent,cancel:closePhotoMusicPicker,importFiles:{
@@ -14471,7 +14512,7 @@ struct PlayerView: View {
                 DispatchQueue.main.async{state.choosePhotoMusic()}
             },play:{rows in
                 state.setPhotoMusicQueue(rows);closePhotoMusicPicker()
-            }).ompPopupSurface(theme:theme).ompDismissibleSheet($showPhotoMusicPicker)
+            }).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showPhotoMusicPicker)
         }
         .background{
             if OMPLaunchFlags.layoutReport != nil{
@@ -14904,15 +14945,15 @@ struct PlayerView: View {
         let language=uiLanguage
         let strings=I18n.viewTranslations(language)
         return AnyView(Color.clear.frame(width:0,height:0).accessibilityHidden(true)
-        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showAirPlayGuide)}
+        .ompMovablePanel(isPresented:$showAirPlayGuide,id:"airplay",title:I18n.text("Cast / AirPlay"),width:520,height:470,onDismiss:airPlayGuideDismissed){airPlayGuidePanel.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showAirPlayGuide)}
         .alert(language=="vi" ? "Không mở được Cài đặt hệ thống":"Could not open System Settings",isPresented:$airPlayOpenFailed){Button(strings.text("OK"),role:.cancel){}} message:{Text(language=="vi" ? "Mở Cài đặt hệ thống từ menu Apple rồi chọn Âm thanh hoặc Màn hình.":"Open System Settings from the Apple menu, then choose Sound or Displays.")}
-        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($defaultPrompt) }
+        .ompMovablePanel(isPresented:$defaultPrompt,id:"default-player",title:I18n.text("Default media player"),width:460,height:340) { defaultGroupSheet.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($defaultPrompt) }
         .alert(strings.text("Default media player"),isPresented:$showDefaultResult) {
             Button(strings.text("OK"),role:.cancel) {}
         } message: { Text(I18n.message(defaultResult)) }
-        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompPopupSurface(theme:theme).ompDismissibleSheet($showLyricTypography)}
-        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSlideshow)}
-        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showListEditor)}
+        .ompMovablePanel(isPresented:$showLyricTypography,id:"lyric-typography",title:I18n.text("Lyrics typography"),width:340,height:420){lyricTypographyPanel.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showLyricTypography)}
+        .ompMovablePanel(isPresented:$showSlideshow,id:"slideshow",title:I18n.text("Slideshow"),width:520,height:570,onDismiss:slideshowSheetDismissed){slideshowSheet.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showSlideshow)}
+        .ompMovablePanel(isPresented:$showListEditor,id:"playlist-editor",title:I18n.text("Edit media information"),width:440,height:300,onDismiss:{newCollectionItem=nil}){listEditorSheet.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showListEditor)}
         .alert(strings.text("Delete saved playlist"),isPresented:$confirmListDelete){
             Button(strings.text("Cancel"),role:.cancel){}
             Button(strings.text("Delete saved playlist"),role:.destructive){if let id=savedListID{state.deleteSavedPlaylist(id);savedListID=nil}}
@@ -14935,9 +14976,9 @@ struct PlayerView: View {
                     }.buttonStyle(.borderedProminent).disabled(mediaDisplayTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }.padding(22).frame(width:440)
-            .ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMedia)
+            .ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showEditMedia)
             .ompMovablePanel(isPresented:$showAdvancedPhotoMetadata,id:"photo-metadata",title:I18n.text("Advanced photo metadata"),width:720,height:680){
-                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompPopupSurface(theme:theme)}
+                if let item=editingMedia,item.kind == .photos{OMPAdvancedPhotoMetadata(isPresented:$showAdvancedPhotoMetadata,item:item,onSaved:{state.refreshEditedPhoto(item)}).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music)}
             }
         })
     }
@@ -14954,7 +14995,7 @@ struct PlayerView: View {
                 }
             }
             .ompMovablePanel(isPresented:$showEditMetadata,id:"song-editor",title:I18n.text("Edit song information"),width:860,height:620,refreshKey:songEditorHostKey,onDismiss:closeSongEditor){
-                OMPSongEditorRoot(model:songEditorState){songEditorDialog}.ompPopupSurface(theme:theme).ompDismissibleSheet($showEditMetadata)
+                OMPSongEditorRoot(model:songEditorState){songEditorDialog}.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showEditMetadata)
             })
     }
     // Opt-in UI responsiveness baseline. Wake gaps are NOT rendered-frame FPS.
@@ -16212,12 +16253,12 @@ struct PlayerView: View {
     private var secondaryPresentationAnchor:AnyView {
         AnyView(Color.clear.frame(width:0,height:0)
             .accessibilityHidden(true)
-        .ompMovablePanel(isPresented:$showFolders,id:"folders",title:I18n.text("Manage folders"),width:620,height:470){sourceManagerSheet(close:{showFolders=false}).ompPopupSurface(theme:theme).ompDismissibleSheet($showFolders)}
+        .ompMovablePanel(isPresented:$showFolders,id:"folders",title:I18n.text("Manage folders"),width:620,height:470){sourceManagerSheet(close:{showFolders=false}).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showFolders)}
         .ompMovablePanel(isPresented:$showSubtitles,id:"subtitles",title:I18n.text("Subtitles"),width:680,height:540) {
-            subtitleSheet.ompPopupSurface(theme:theme).ompDismissibleSheet($showSubtitles)
+            subtitleSheet.ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showSubtitles)
         }
-        .ompMovablePanel(isPresented:$showStreamSources,id:"stream-sources",title:I18n.text("Manage IPTV sources"),width:620,height:470){sourceManagerSheet(close:{showStreamSources=false}).ompPopupSurface(theme:theme).ompDismissibleSheet($showStreamSources)}
-        .ompMovablePanel(isPresented:$showURL,id:"network-stream",title:I18n.text("Open network stream"),width:440,height:150) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompPopupSurface(theme:theme).ompDismissibleSheet($showURL) })
+        .ompMovablePanel(isPresented:$showStreamSources,id:"stream-sources",title:I18n.text("Manage IPTV sources"),width:620,height:470){sourceManagerSheet(close:{showStreamSources=false}).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showStreamSources)}
+        .ompMovablePanel(isPresented:$showURL,id:"network-stream",title:I18n.text("Open network stream"),width:440,height:150) { VStack(alignment:.leading,spacing:14) { Text(I18n.text("Open network stream")).font(.headline); TextField("https://…",text:$url).textFieldStyle(.roundedBorder); HStack{Spacer();Button(I18n.text("Cancel")){showURL=false};Button(I18n.text("Play")){state.addURL(url);showURL=false}.buttonStyle(.borderedProminent)} }.padding(24).frame(width:440).ompSyncedPopupSurface(theme:theme,model:state.coverState,music:state.current?.kind == .music).ompDismissibleSheet($showURL) })
     }
     var body: some View {
         let _=state.recordStartupElapsed("startup_player_first_body_elapsed_ms")
