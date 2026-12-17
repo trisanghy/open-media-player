@@ -520,7 +520,33 @@ struct OMPAdvancedPhotoMetadata:View{
         }
         return nil
     }
-    static func find(title:String,artist:String,filename:String,duration:Double=0) async -> NSImage?{
+    // Missing artist tags are common in downloaded/local files. Accept only a
+    // catalog recording whose full title + performer exactly matches the local
+    // combined name, never an arbitrary same-title result.
+    static func resolveFilenameIdentity(title:String,filename:String,duration:Double) async -> [String]?{
+        guard !OMPLaunchFlags.ci,!Task.isCancelled else{return nil}
+        let terms=Array(Set([EnrichmentTools.songTitle(title),EnrichmentTools.songTitle(filename)].filter{!$0.isEmpty})).sorted()
+        let names=Set(terms.map{EnrichmentTools.songKey($0)})
+        guard !names.isEmpty else{return nil}
+        for term in terms{
+            for country in ["VN","US"]{
+                guard !Task.isCancelled,let url=EnrichmentTools.url("https://itunes.apple.com/search",[("term",term),("country",country),("entity","song"),("limit","25")]),
+                      let data=try? await EnrichmentTools.json(url,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
+                var matches:[String:[String]]=[:]
+                for row in rows{
+                    guard let name=row["trackName"] as? String,let artist=row["artistName"] as? String else{continue}
+                    let t=EnrichmentTools.songKey(EnrichmentTools.songTitle(name)),a=EnrichmentTools.artistKey(artist)
+                    guard !t.isEmpty,!a.isEmpty,names.contains(t+" "+a) || names.contains(a+" "+t) else{continue}
+                    let seconds=((row["trackTimeMillis"] as? NSNumber)?.doubleValue ?? 0)/1000
+                    guard !duration.isFinite || duration<=0 || seconds<=0 || abs(duration-seconds)<=25 else{continue}
+                    matches[t+"|"+a]=[name,artist]
+                }
+                if matches.count==1{return matches.values.first}
+            }
+        }
+        return nil
+    }
+    static func find(title:String,artist:String,filename:String,duration:Double=0,force:Bool=false) async -> NSImage?{
         let clean=EnrichmentTools.songTitle(title.isEmpty ? filename:title)
         let artistKey=EnrichmentTools.artistKey(artist)
         let titleKey=EnrichmentTools.songKey(clean)
@@ -528,7 +554,7 @@ struct OMPAdvancedPhotoMetadata:View{
         guard !titleKey.isEmpty,!artistKey.isEmpty,!OMPLaunchFlags.ci else{return nil}
         let key="strict-v2|"+titleKey+"|"+artistKey
         if let image=cache.object(forKey:key as NSString){return image}
-        if let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
+        if !force,let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
         guard pending<10 else{return nil}
         pending+=1;defer{pending-=1}
         let start=max(Date(),nextRequest);nextRequest=start.addingTimeInterval(1.1)

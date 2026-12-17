@@ -215,7 +215,7 @@ extension PlayerView{
         )
         let mediaEvents = AnyView(searchEvents
         .onChange(of:state.scanning){scanning in if !scanning{fileFacts.sizes.removeAll();fileFacts.dates.removeAll();fileFacts.invalidateViews()}}
-        .onChange(of:state.onlineMetadata){enabled in if enabled{state.scheduleLibraryMetadata()}}
+        .onChange(of:state.onlineMetadata){enabled in if enabled{if let item=state.current,item.kind == .music,item.url.isFileURL{state.enrich(item)};state.scheduleLibraryMetadata()}}
         .onChange(of:showCastPicker){shown in
             if !shown{state.suspendUnusedCastDiscovery()}
         }

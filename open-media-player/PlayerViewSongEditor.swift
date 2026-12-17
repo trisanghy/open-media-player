@@ -529,7 +529,7 @@ extension PlayerView{
                     Button(action:openSongEditor){Label(I18n.text("Find lyrics"),systemImage:"magnifyingglass").padding(.horizontal,12).padding(.vertical,6)}.buttonStyle(OMPSidebarActionStyle(prominent:true)).tint(accent)
                     Button(action:openManualLyricEditor){Label(I18n.text("Import lyrics"),systemImage:"doc.badge.plus")}.buttonStyle(OMPSidebarActionStyle())
                     Button{if let item=state.current{copyLyricAIPrompt(item)}}label:{Label(I18n.text(copiedLyricPrompt ? "Prompt copied":"Copy prompt + music + lyrics"),systemImage:copiedLyricPrompt ? "checkmark":"sparkles")}.buttonStyle(OMPSidebarActionStyle())
-                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item)}}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))}
+                    if state.onlineMetadata{Button(I18n.text("Refresh current media")){if let item=state.current{state.enrich(item,manual:true)}}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))}
                 }.frame(maxWidth:.infinity)
                 Spacer(minLength:0)
         }

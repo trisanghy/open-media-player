@@ -369,7 +369,7 @@ extension PlayerState{
                 if streamStartupRetries<1,videoSurfaceVisible{
                     debugEvent("IPTV startup timeout; retry with fresh session")
                     let retries=streamRuntimeRetries
-                    loadNow(item,restartFromBeginning:true)
+                    loadNow(item,restartFromBeginning:true,streamSoftwareRecovery:true)
                     streamStartupRetries=1;streamRuntimeRetries=retries
                     return
                 }
@@ -406,7 +406,7 @@ extension PlayerState{
                     streamFaultSince=nil
                     if streamRuntimeRetries<1{
                         debugEvent("IPTV runtime stall; reconnect with fresh session")
-                        loadNow(item,restartFromBeginning:true)
+                        loadNow(item,restartFromBeginning:true,streamSoftwareRecovery:true)
                         streamRuntimeRetries=1;streamStartupRetries=1
                         return
                     }

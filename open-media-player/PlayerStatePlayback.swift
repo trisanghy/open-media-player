@@ -210,7 +210,7 @@ extension PlayerState{
         cancelTrackTransition()
         loadNow(item,restartFromBeginning:true)
     }
-    func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false,coldDocumentAfterPausedRestore:Bool=false){
+    func loadNow(_ item:MediaEntry,restartFromBeginning:Bool=false,sessionPosition:Double?=nil,pauseOnOpen:Bool=false,visualSwipe:Bool=false,coldDocumentAfterPausedRestore:Bool=false,streamSoftwareRecovery:Bool=false){
         defer{restoreRegularPollingAfterAction()}
         var phase=OMPVideoSwipePhases.clock()
         cancelStreamSwitch()
@@ -333,7 +333,7 @@ extension PlayerState{
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
-        softwareDecode = OMPLaunchFlags.smokeReport != nil
+        softwareDecode = OMPLaunchFlags.smokeReport != nil || (streamSoftwareRecovery && item.kind == .streams && !casting)
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         // Isolate first-open decoder initialization from the native drawable.
@@ -368,7 +368,7 @@ extension PlayerState{
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
-                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode)
+                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode || (item.kind == .streams && !casting))
         if startupSoftwareDecoder{
             recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
             NSLog("OMP first local video: software decoder selected")
@@ -472,7 +472,7 @@ extension PlayerState{
                 let useCAOpenGLLayer=Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-vout-caopengllayer")
                 media.addOption(useCAOpenGLLayer ? ":vout=caopengllayer":":vout=macosx")
             }
-            if softwareDecode { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
+            if softwareDecode || (item.kind == .streams && !casting) { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
         }
         return media
     }
@@ -540,9 +540,9 @@ extension PlayerState{
         if !useFrameOutput && !casting{player.drawable=nativeDrawable}
         beginPlayback()
     }
-    @MainActor func refreshPlayingArtwork(_ item:MediaEntry,title:String,artist:String,duration:Double) async {
-        guard OMPSongArt.load(item.id)==nil,current?.id==item.id,onlineMetadata,!Task.isCancelled else{return}
-        if let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration),
+    @MainActor func refreshPlayingArtwork(_ item:MediaEntry,title:String,artist:String,duration:Double,force:Bool=false) async {
+        guard !OMPSongArt.hasManual(item.id),(force || OMPSongArt.load(item.id)==nil),current?.id==item.id,onlineMetadata,!Task.isCancelled else{return}
+        if let image=await OMPCoverLookup.find(title:title,artist:artist,filename:item.name,duration:duration,force:force),
            current?.id==item.id,onlineMetadata,!Task.isCancelled{rememberArtwork(image,item)}
     }
     @MainActor func refreshPlayingPortrait(_ item:MediaEntry,artist:String) async {
@@ -668,10 +668,16 @@ extension PlayerState{
             }
             guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
             let duration=(try? await asset.load(.duration))?.seconds ?? 0
+            if performer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[id]==nil,
+               let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
+               self.current?.id==id,self.onlineMetadata,!Task.isCancelled{
+                title=pair[0];performer=pair[1];self.rememberSong(item,pair)
+            }
+            guard self.current?.id==id,self.onlineMetadata,!Task.isCancelled else{return}
             let originalTitle=title,originalArtist=performer
-            async let artwork:Void=self.refreshPlayingArtwork(item,title:originalTitle,artist:originalArtist,duration:duration)
+            async let artwork:Void=self.refreshPlayingArtwork(item,title:originalTitle,artist:originalArtist,duration:duration,force:manual)
             async let portrait:Void=self.refreshPlayingPortrait(item,artist:originalArtist)
-            if self.lyrics.isEmpty,self.plainLyrics.isEmpty {
+            if self.selectedLyrics[id]==nil,(manual || (self.lyrics.isEmpty && self.plainLyrics.isEmpty)) {
                 let filename=self.metadataOverrides[id] != nil ? title:item.url.deletingPathExtension().lastPathComponent
                 if let row=await EnrichmentTools.findLyrics(title:title,filename:filename,artist:performer,album:album,duration:duration),
                    self.current?.id==id,!Task.isCancelled,self.selectedLyrics[id]==nil {
@@ -684,8 +690,8 @@ extension PlayerState{
                     let titleMatch=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(originalTitle,filename,originalArtist),row["trackName"] as? String ?? "")
                     let artistMatch=EnrichmentTools.artistSimilarity(originalArtist,row["artistName"] as? String ?? "")
                     let useTiming = !synced.isEmpty && EnrichmentTools.durationCompatible(duration,actual,title:titleMatch,artist:artistMatch)
-                    if useTiming{self.lyrics=synced}
-                    else if self.plainLyrics.isEmpty{self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")}
+                    self.lyrics=useTiming ? synced:[]
+                    if !useTiming,self.plainLyrics.isEmpty{self.plainLyrics=synced.map{$0.text}.joined(separator:"\n")}
                     self.debugEvent("lyrics-match auto title="+String(format:"%.2f",titleMatch)+" artist="+String(format:"%.2f",artistMatch)+" duration-diff="+String(format:"%.1f",abs(duration-actual))+" timed="+String(useTiming))
                     if let result=OMPManualLyric(row:row),self.selectedLyrics[id]==nil{
                         self.storeAutomaticLyrics(result,item:item,timed:useTiming)

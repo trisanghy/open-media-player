@@ -435,7 +435,7 @@ extension PlayerState{
                 var hasArtwork=await Self.probeLibraryArtwork(item.id)
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
                 if self.hasPriorityMusicWork(item.id){continue}
-                if hasArtwork && self.savedSong(item.id) != nil && (!self.embedMusicMetadata || self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {
+                if hasArtwork && self.savedSong(item.id) != nil && (self.selectedLyrics[item.id] != nil || self.automaticLyrics[item.id] != nil) {
                     // Completed items share the same bounded recheck interval
                     // as other attempts; unhide must not decode them all again.
                     self.metadataAttempts[item.id]=Date()
@@ -464,6 +464,12 @@ extension PlayerState{
                 let duration=(try? await asset.load(.duration))?.seconds ?? 0
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata else{return}
                 if self.hasPriorityMusicWork(item.id){continue}
+                if artist.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[item.id]==nil,
+                   let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
+                   !Task.isCancelled,self.onlineMetadata,!self.hasPriorityMusicWork(item.id){
+                    title=pair[0];artist=pair[1];self.rememberSong(item,pair)
+                }
+                guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata,!self.hasPriorityMusicWork(item.id) else{continue}
                 if !hasArtwork {
                     if let embedded{self.rememberArtwork(embedded,item)}
                     else if let side=EnrichmentTools.sidecars(item.url,extensions:["jpg","jpeg","png"]).first,let image=NSImage(contentsOf:side){self.rememberArtwork(image,item)}
@@ -482,14 +488,14 @@ extension PlayerState{
                         title=pair[0];artist=pair[1];if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberSong(item,pair)}
                     }
                 }
-                if self.embedMusicMetadata,self.selectedLyrics[item.id]==nil,self.automaticLyrics[item.id]==nil,
+                if self.selectedLyrics[item.id]==nil,self.automaticLyrics[item.id]==nil,
                    !Task.isCancelled,self.onlineMetadata{
                     let lyricRow:[String:Any]?
                     if title==lookupTitle,artist==lookupArtist,let previousLyricRow{lyricRow=previousLyricRow}
                     else{lyricRow=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration)}
                     if let row=lyricRow,
                        EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row) != nil,
-                       let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata,self.embedMusicMetadata{
+                       let result=OMPManualLyric(row:row),!Task.isCancelled,self.onlineMetadata{
                         let ts=EnrichmentTools.titleSimilarity(EnrichmentTools.songTitles(title,item.name,artist),result.title)
                         let ars=EnrichmentTools.artistSimilarity(artist,result.artist)
                         if result.hasTiming && EnrichmentTools.durationCompatible(duration,result.duration,title:ts,artist:ars){
