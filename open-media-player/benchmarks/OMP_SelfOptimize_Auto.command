@@ -1,7 +1,7 @@
 #!/bin/bash
 # OMP one-click launcher V12
 # OMP_ONECLICK_WORKER_PROTOCOL=1
-# Unified supervisor V13.363: record frontmost process after failed benchmark activation.
+# Unified supervisor V13.364: restore pre-foreground-recovery benchmark checkpoint.
 # OMP_APP_CHAT_HANDOFF_PROTOCOL=1
 # OMP_UNIFIED_PROTOCOL=1
 # OMP_ALLSELF_BACKGROUND_PROTOCOL=1
@@ -7605,10 +7605,8 @@ runner_only_git_diff(){
   GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" merge-base --is-ancestor "$old" "$target" || return 1
   # Compare complete trees; ignore only known non-runtime files. No API pagination,
   # no reliance on version strings, no mutable working-tree inspection.
-  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only -z "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)open-media-player/benchmarks/all-self-v2/controller_lock.py'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
-  # The installer excludes SHA-addressed preview archives. Do not exclude the
-  # entire preview tree: previews-local/build-reuse/frame-output is build input.
-  /usr/bin/perl -0 -ne 'chomp; exit 1 unless m{\Aopen-media-player/(?:previews|previews-local)/[0-9a-f]{40}/.+\z}s || m{\Aopen-media-player/(?:previews/mac-current|previews-local/mac-local-current)\.txt\z}' "$delta"
+  GIT_NO_LAZY_FETCH=1 /usr/bin/git --git-dir="$gd" diff --no-ext-diff --no-renames --name-only "$old" "$target" -- .     ':(exclude)open-media-player/benchmarks/OMP_SelfOptimize_Auto.command'     ':(exclude)open-media-player/benchmarks/OMP_ACK_Ledger.txt'     ':(exclude)open-media-player/benchmarks/self-optimize-runner.sh'     ':(exclude)open-media-player/benchmarks/auto.sh'     ':(exclude)open-media-player/benchmarks/video-coldstart.sh'     ':(exclude)open-media-player/benchmarks/all-self-v2/controller_lock.py'     ':(exclude)AGENTS.md' ':(exclude)archive/README.md' > "$delta" || return 1
+  [ ! -s "$delta" ]
 }
 runner_only_ancestor(){
   local old="$1" cached="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-self-optimize-v1/source/.git" gd="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/source-verify-v1.git"
@@ -8140,129 +8138,6 @@ wait_ui_input_quiet(){
   log "UI_INPUT_QUIET_DEFER action=$action attempt=$attempt reason=input_still_active"
   return 1
 }
-# Try a distinct foreground path only for the owned benchmark process.
-# Do not unlock a session, synthesize input, or accept activation as a score.
-ui_focus_external(){
-  local action="$1" attempt="$2" original current console result
-  [ "${UI_EXTERNAL_FOCUS_DISABLED:-0}" = 0 ] || return 0
-  [ "$(json benchmarkAppActive)" = false ] || return 0
-  [ "$(json benchmarkHostAttached)" = true ] && [ "$(json benchmarkHostOnActiveSpace)" = true ] && [ "$(json benchmarkHostHasScreen)" = true ] || return 0
-  if ! ui_hid_quiet; then
-    log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=input_busy_or_unknown"
-    return 0
-  fi
-  console=$(ui_console_uid) || console=""
-  if [ "$console" != "$(id -u)" ]; then
-    log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=console_session_unavailable"
-    return 0
-  fi
-  check_superseded
-  original=$(owned_benchmark_identity "$PID") || { log 'UI_EXTERNAL_FOCUS_DEFER reason=identity_unverified'; return 0; }
-  current=$(owned_benchmark_identity "$PID") || return 0
-  [ "$original" = "$current" ] || return 0
-  if result=$(bounded 8 /usr/bin/osascript - "$PID" 2>>"$REPORT" <<'APPLE'
-on run argv
-  set wantedPID to (item 1 of argv) as integer
-  tell application "System Events"
-    set foreground to every application process whose frontmost is true
-    if (count of foreground) is not 1 then return "NO_FOREGROUND_SESSION"
-    set frontID to bundle identifier of item 1 of foreground
-    if frontID is missing value or frontID is "com.apple.loginwindow" or frontID is "com.apple.ScreenSaver.Engine" then return "SESSION_UNAVAILABLE"
-    set matches to every application process whose unix id is wantedPID and bundle identifier is "org.openprojects.mediaplayer.preview"
-    if (count of matches) is not 1 then return "TARGET_UNVERIFIED"
-    set frontmost of item 1 of matches to true
-    if frontmost of item 1 of matches then return "REQUESTED"
-    return "NOT_FRONTMOST"
-  end tell
-end run
-APPLE
-  ); then
-    log "UI_EXTERNAL_FOCUS action=$action attempt=$attempt result=$result"
-    case "$result" in
-      REQUESTED) ;;
-      NOT_FRONTMOST)
-        # Read-only snapshot after failed activation; never a readiness signal.
-        local observed
-        if observed=$(bounded 3 /usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); var a=$.NSWorkspace.sharedWorkspace.frontmostApplication; String(a.processIdentifier) + ":" + ObjC.unwrap(a.bundleIdentifier)' 2>/dev/null) &&
-           [[ "$observed" =~ ^[0-9]+:[A-Za-z0-9][A-Za-z0-9._-]{0,199}$ ]]; then
-          log "UI_FOREGROUND_OBSERVED action=$action attempt=$attempt pid=${observed%%:*} bundle=${observed#*:}"
-        else
-          log "UI_FOREGROUND_OBSERVED action=$action attempt=$attempt status=unavailable"
-        fi;;
-      *) UI_EXTERNAL_FOCUS_DISABLED=1;;
-    esac
-  else
-    UI_EXTERNAL_FOCUS_DISABLED=1
-    log "UI_EXTERNAL_FOCUS_DEFER action=$action attempt=$attempt reason=automation_denied_or_failed"
-  fi
-  # The next IPC status and the app's original score guards decide validity.
-  return 0
-}
-ui_console_uid(){ /usr/bin/stat -f %u /dev/console 2>/dev/null; }
-prepare_ui_window(){
-  local action="$1" attempt="$2" ready=0 poll
-  for poll in 1 2 3 4 5 6; do
-    request status || return 2
-    if [ "$(json benchmarkWindowReady)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
-      ready=1; break
-    fi
-    # The previous round proved that in-process show and LaunchServices
-    # reopen alone can leave a regular attached window inactive indefinitely.
-    if [ "$attempt" = 2 ] && [ "$poll" = 3 ]; then
-      ui_focus_external "$action" "$attempt"
-    fi
-    case "$poll" in
-      3|5)
-        log "UI_RECOVERY_RESHOW action=$action attempt=$attempt poll=$poll"
-        request show || return 2;;
-    esac
-    sleep 1
-  done
-  log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
-  if [ "$ready" = 0 ]; then
-    log "UI_WINDOW_DIAGNOSTIC active=$(json benchmarkAppActive) activation_policy=$(json benchmarkActivationPolicy) host_attached=$(json benchmarkHostAttached) host_visible=$(json benchmarkHostVisible) key=$(json benchmarkHostKey) active_space=$(json benchmarkHostOnActiveSpace) has_screen=$(json benchmarkHostHasScreen) windows=$(json benchmarkWindowCount) hidden=$(json hidden) minimized=$(json minimized)"
-  fi
-  [ "$ready" = 1 ]
-}
-prepare_ui_baseline_pause(){
-  local stable=0 probe
-  for probe in 1 2 3 4 5 6 7 8; do
-    request status || return 2
-    if [ "$(json benchmarkStartupPausePending)" = true ]; then
-      stable=0
-    elif [ "$(json playing)" = true ]; then
-      stable=0
-      request pause || return 2
-    elif [ "$(json playing)" = false ] && [ "$(json benchmarkStartupPausePending)" = false ]; then
-      stable=$((stable+1))
-      [ "$stable" -lt 2 ] || break
-    else
-      stable=0
-    fi
-    sleep .5
-  done
-  if [ "$stable" -lt 2 ]; then
-    # The baseline permits idle media. A restored music transaction that
-    # never settles must not prevent navigation scoring indefinitely.
-    # Use the existing stop IPC, preserving its session checkpoint, and
-    # verify actual idle twice; never treat an acknowledgement as a score.
-    request status || return 2
-    if [ "$(json benchmarkStartupPausePending)" != true ] || [ "$(json kind)" != music ] || [ "$(json cast)" != false ]; then
-      return 1
-    fi
-    log "UI_BASELINE_RECOVERY reason=stalled_music_startup_pause action=stop elapsed=$(json elapsed) native_elapsed=$(json musicNativeElapsed)"
-    request stop || return 2
-    [ "$(json result)" = ok ] || return 1
-    for probe in 1 2; do
-      request status || return 2
-      [ "$(json playing)" = false ] && [ "$(json kind)" = none ] && [ "$(json benchmarkStartupPausePending)" = false ] || return 1
-      [ "$probe" = 2 ] || sleep .5
-    done
-    log "UI_BASELINE_SETUP policy=verified-idle-after-stalled-restore kind=$(json kind) playing=$(json playing)"
-    return 0
-  fi
-  log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
-}
 # Retry only interrupted/invalid focus-related measurements. Never replace
 # a valid PENDING result, merge partial samples, or reinstall during retries.
 retry_ui_focus(){
@@ -8281,26 +8156,58 @@ retry_ui_focus(){
     fi
     request show || return 1
     sleep 2
-    # Settle baseline media before testing window readiness; a stalled
-    # restoration must not be skipped merely because the window is occluded.
-    local prepare_rc=0
+    if [ "$attempt" -gt 1 ]; then
+      local ready=0 poll
+      for poll in 1 2 3 4 5 6; do
+        request status || return 1
+        if [ "$(json playing)" = true ]; then
+          request pause || return 1
+          sleep .5
+          continue
+        fi
+        if [ "$(json visible)" = true ] && [ "$(json hidden)" = false ] && [ "$(json minimized)" = false ]; then
+          ready=1; break
+        fi
+        # A single show can be acknowledged before the window is actually
+        # ordered on screen. Retry only while status still proves it unready.
+        case "$poll" in
+          3|5)
+            log "UI_RECOVERY_RESHOW action=$action attempt=$attempt poll=$poll"
+            request show || return 1;;
+        esac
+        sleep 1
+      done
+      log "UI_RECOVERY action=$action attempt=$attempt window_ready=$ready visible=$(json visible) playing=$(json playing)"
+      if [ "$ready" = 0 ] && [ "$attempt" -lt 3 ]; then
+        log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
+        continue
+      fi
+      # Retain the app's own validity check as the final authority.
+    fi
     if [ "$action" = ui_benchmark ]; then
-      prepare_ui_baseline_pause || prepare_rc=$?
-      [ "$prepare_rc" != 2 ] || return 1
-      if [ "$prepare_rc" != 0 ]; then
-        log "UI_BASELINE_SETUP_NOT_READY: paused state not verified attempt=$attempt"
-        [ "$attempt" -lt 3 ] && continue
+      # Navigation baseline is a paused/idle-media test; playback performance
+      # belongs to the full interaction suite and optional CPU phases.
+      # Verify two consecutive paused statuses outside the timed window.
+      local stable=0 probe
+      for probe in 1 2 3 4 5 6 7 8; do
+        request status || return 1
+        if [ "$(json playing)" = true ]; then
+          stable=0
+          request pause || return 1
+        elif [ "$(json playing)" = false ]; then
+          stable=$((stable+1))
+          [ "$stable" -lt 2 ] || break
+        else
+          stable=0
+        fi
+        sleep .5
+      done
+      if [ "$stable" -lt 2 ]; then
+        log 'UI_BASELINE_SETUP_NOT_READY: paused state not verified'
         return 1
       fi
+      log "UI_BASELINE_SETUP policy=paused-v1 kind=$(json kind) playing=$(json playing)"
     fi
-    prepare_rc=0
-    prepare_ui_window "$action" "$attempt" || prepare_rc=$?
-    [ "$prepare_rc" != 2 ] || return 1
-    if [ "$prepare_rc" != 0 ] && [ "$attempt" -lt 3 ]; then
-      log "UI_RECOVERY_DEFER action=$action attempt=$attempt reason=window_not_ready"
-      continue
-    fi
-    # The app's original window validity guard remains authoritative.
     # Capture process memory at actual IPC boundaries, after focus and pause
     # preparation. Stage 85 is unscored profiling and must stay separate.
     local process_phase=""
@@ -8470,29 +8377,6 @@ ui_audit_rows(){
   local audit_rc=${PIPESTATUS[0]}
   return "$audit_rc"
 }
-# Classify only a matching pair of zero-row, native-window invalid results.
-# Missing or ambiguous evidence must retain the normal diagnostic path.
-ui_foreground_blocked_pair(){
-  /usr/bin/perl -MJSON::PP -e '
-    sub blocked {
-      my ($path,$valid,$reason,$steps,$expected)=@_;
-      open my $fh,"<",$path or return 0;
-      local $/; my $j=eval { decode_json(<$fh>) };
-      return 0 unless ref($j) eq "HASH";
-      for my $k ($valid,qw(benchmarkAppActive benchmarkWindowReady benchmarkHostKey visible hidden minimized playing)) {
-        return 0 unless JSON::PP::is_bool($j->{$k}) && !$j->{$k};
-      }
-      for my $k (qw(benchmarkHostAttached benchmarkHostVisible benchmarkHostOnActiveSpace benchmarkHostHasScreen)) {
-        return 0 unless JSON::PP::is_bool($j->{$k}) && $j->{$k};
-      }
-      return 0 unless ($j->{$reason}//"") eq $expected;
-      return 0 if exists($j->{$steps}) && (ref($j->{$steps}) ne "ARRAY" || @{$j->{$steps}});
-      return 1;
-    }
-    exit !(blocked($ARGV[0],"uiValid","uiReason","uiSteps","window_or_sheet_not_ready") &&
-           blocked($ARGV[1],"fullValid","fullReason","fullSteps","window_not_ready"));
-  ' "$1" "$2"
-}
 ui_profile_replay(){
   # Profile only a separate replay. Never mix sample overhead into scored windows.
   [ "${OMP_UI_DEEP_PROFILE:-1}" = 1 ] || return 0
@@ -8507,8 +8391,7 @@ ui_profile_replay(){
   local sampler=$! sample_ok=0 replay_ok=0
   ACTIVE_PROFILE_PID="$sampler"
   if retry_ui_focus ui_benchmark uiValid uiReason 85; then
-    # IPC success alone does not mean a diagnostic workload ran.
-    if [ "$(json uiValid)" = true ]; then replay_ok=1; fi
+    replay_ok=1
     cp "$DIR/response.json" "$DIR/ui-replay-benchmark.json"
     log "UI_PROFILE_REPLAY valid=$(json uiValid) reason=$(json uiReason) (not used for PASS)"
     ui_audit_rows "$DIR/ui-replay-benchmark.json" baseline || true
@@ -8579,12 +8462,7 @@ memory_guard_snapshot AFTER_FULL_UI
 log '===== ENVIRONMENT AFTER FULL UI ====='
 watchable bounded 8 /usr/bin/top -l 2 -s 1 -n 8 -o cpu -stats pid,cpu,mem,command > "$DIR/after-full-ui-top.txt" 2>&1
 { grep 'CPU usage:' "$DIR/after-full-ui-top.txt"; tail -11 "$DIR/after-full-ui-top.txt"; /usr/sbin/sysctl -n vm.loadavg; /usr/sbin/sysctl vm.swapusage; } >> "$REPORT" 2>&1
-if ui_foreground_blocked_pair "$DIR/ui-benchmark.json" "$DIR/ui-full-benchmark.json"; then
-  log 'UI_PROFILE_SKIP reason=foreground_not_acquired; baseline and full invalid before sampling'
-  printf '%s\n' 'UI_BLOCKED reason=foreground_not_acquired fresh_rows=0 next=verify_interactive_desktop' | tee -a "$SUMMARY" "$REPORT"
-else
-  ui_profile_replay
-fi
+ui_profile_replay
 # Audit V2.3: same-iteration results only. Keep legacy ledger intact for historical comparisons.
 audit_view_ok(){
   case "$1" in
