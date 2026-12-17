@@ -390,15 +390,66 @@ struct OMPFixedLibraryHost:NSViewRepresentable{
         return view.subviews.contains{visible(in:$0)}
     }
 }
+// Scroll offsets are frequently written viewport state, not UI preferences.
+// Keep their normal writes away from the defaults observed by SwiftUI.
+private final class OMPScrollOffsetStore{
+    private static let storage="media.view.scrollOffsets.v2"
+    private static let fallbackKey="media.view.scrollOffsetsStorageFallback.v1"
+    private let defaults:UserDefaults
+    private let file:URL
+    private let legacy:Bool
+    private var directoryReady=false
+    init(defaults:UserDefaults = .standard,
+         file:URL=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("OpenMediaPlayer/ScrollOffsets",isDirectory:true)
+            .appendingPathComponent((Bundle.main.bundleIdentifier ?? "org.openprojects.mediaplayer")+"-v2.plist"),
+         legacy:Bool=ProcessInfo.processInfo.environment["OMP_SCROLL_OFFSETS_STORE"] == "defaults"){
+        self.defaults=defaults;self.file=file;self.legacy=legacy
+    }
+    // Read once before the serial persistence queue starts receiving writes.
+    func read()->[String:Double]{
+        if !defaults.bool(forKey:Self.fallbackKey),let data=try? Data(contentsOf:file),
+           let record=try? PropertyListDecoder().decode([String:Double].self,from:data){
+            return record.filter{$0.value.isFinite}
+        }
+        return (defaults.dictionary(forKey:Self.storage) ?? [:]).compactMapValues{value in
+            guard let number=value as? NSNumber,number.doubleValue.isFinite else{return nil}
+            return number.doubleValue
+        }
+    }
+    // Called only on the existing serial utility queue. Keep the legacy
+    // dictionary readable when file storage is unavailable or disabled.
+    func write(_ snapshot:[String:Double]){
+        if !legacy{
+            do{
+                if !directoryReady{
+                    try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                    directoryReady=true
+                }
+                let data=try PropertyListEncoder().encode(snapshot)
+                do{try data.write(to:file,options:.atomic)}
+                catch{
+                    try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                    try data.write(to:file,options:.atomic)
+                }
+                if defaults.bool(forKey:Self.fallbackKey){defaults.removeObject(forKey:Self.fallbackKey)}
+                return
+            }catch{directoryReady=false}
+        }
+        defaults.set(snapshot,forKey:Self.storage)
+        if !defaults.bool(forKey:Self.fallbackKey){defaults.set(true,forKey:Self.fallbackKey)}
+    }
+}
+
 // Persist the native viewport for each library context.
 struct OMPLibraryScrollMemory:NSViewRepresentable{
     let key:String
     let ready:Bool
     final class Probe:NSView{
-        private static let storage="media.view.scrollOffsets.v2"
-        // All probes run on AppKit's main thread and share this preference.
-        // Decode the dictionary once per process, not on each tab transition.
-        private static var offsets=UserDefaults.standard.dictionary(forKey:storage) ?? [:]
+        private static let store=OMPScrollOffsetStore()
+        // All probes share the main-thread viewport snapshot. Decode once,
+        // not on every tab transition; persist on the existing utility queue.
+        private static var offsets=store.read()
         private static let persistence=DispatchQueue(label:"org.openprojects.mediaplayer.libraryScrollOffsets",qos:.utility)
         private weak var scroll:NSScrollView?
         private weak var observedClip:NSClipView?
@@ -423,7 +474,7 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
                 stopWatchingRestoreDocument()
                 generation+=1;restorationArmed=false;clampGeneration=nil
                 self.key=key
-                pending=(Self.offsets[key] as? NSNumber)?.doubleValue
+                pending=Self.offsets[key]
                 restored=false;lastOffset=nil
             }
             self.ready=ready
@@ -578,13 +629,13 @@ struct OMPLibraryScrollMemory:NSViewRepresentable{
             dirty=false
             // Preserve the existing 100-context eviction order and
             // persistence timing. Avoid rewriting an unchanged offset.
-            if (Self.offsets[key] as? NSNumber)?.doubleValue == offset{return}
+            if Self.offsets[key] == offset{return}
             if Self.offsets.count>=100,Self.offsets[key]==nil,let old=Self.offsets.keys.sorted().first{Self.offsets.removeValue(forKey:old)}
             Self.offsets[key]=offset
             // Keep the current context's offset immediately available on
-            // main, but serialize preference snapshots in order off main.
-            let snapshot=Self.offsets,key=Self.storage
-            Self.persistence.async{UserDefaults.standard.set(snapshot,forKey:key)}
+            // main, but serialize atomic file snapshots in order off main.
+            let snapshot=Self.offsets,store=Self.store
+            Self.persistence.async{store.write(snapshot)}
         }
     }
     func makeNSView(context:Context)->Probe{let p=Probe(frame:.zero);p.update(key:key,ready:ready);return p}
