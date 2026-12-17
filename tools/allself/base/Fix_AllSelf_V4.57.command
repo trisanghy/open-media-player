@@ -103,7 +103,9 @@ finally:
 print('Đã tạo bộ cài:',out)
 PYTHON
 /bin/bash -n "$OUT"
-/bin/bash "$OUT" --selftest
+if [ "${GITHUB_ACTIONS:-false}" = true ] || [ "${ALLSELF_INSTALL_SELFTEST:-0}" = 1 ]; then
+  /bin/bash "$OUT" --selftest
+fi
 if [ "${2:-}" = --build-only ]; then exit 0; fi
 if [ "$(uname -s)" != Darwin ]; then echo 'Đã tạo bộ cài; chỉ cài app trên macOS.'; exit 0; fi
 if /usr/bin/pgrep -x AllSelfWeb >/dev/null; then
