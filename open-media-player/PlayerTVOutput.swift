@@ -432,10 +432,10 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private var lastSpectrumRequest = -Double.infinity
     private var spectrumTrackID:String?
     private var levels=[Double](repeating:0,count:64)
-    func openDisplay(state:PlayerState,screen:NSScreen){
+    func openDisplay(state:PlayerState,screen:NSScreen,routeAudio:Bool=true){
         closeDisplay()
         displayState=state
-        connectDisplayAudio(screen,state:state)
+        if routeAudio{connectDisplayAudio(screen,state:state)}
         let w=NSWindow(contentRect:screen.frame,styleMask:[.borderless],backing:.buffered,defer:false,screen:screen)
         w.isReleasedWhenClosed=false;w.delegate=self;w.backgroundColor = .black
         // The external display has its own macOS menu bar. Cover it without

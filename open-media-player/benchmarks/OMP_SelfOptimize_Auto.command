@@ -7501,6 +7501,7 @@ if [ "${OMP_TEST_SCOPE:-video}" = ui ]; then
 fi
 UI_PASS=0
 FULL_PASS=0
+TV_PASS=0
 SYSTEM_PASS=0
 FINISH_VERIFIED=0
 SYSTEM_RESULTS="$DIR/system-audit-v21.tsv"
@@ -8302,6 +8303,9 @@ if [ "$IPC_FAILED" = 0 ]; then
     log '===== FULL UI BENCHMARK ====='
     cat "$DIR/response.json" >> "$REPORT"; echo >> "$REPORT"
     cp "$DIR/response.json" "$DIR/ui-full-benchmark.json"
+    TV_STATUS=$(json tvBenchmarkStatus)
+    case "$TV_STATUS" in PASS|SKIP_NO_DISPLAY) TV_PASS=1;; *) TV_PASS=0;; esac
+    printf 'TV_FULLSCREEN %s (fresh external display; see tvBenchmarkSteps in full UI JSON)\n' "${TV_STATUS:-NOT_AVAILABLE}" | tee -a "$SUMMARY" "$REPORT"
     if [ "$(json fullValid)" = true ]; then
       # A milestone ledger is not evidence of current-build correctness.
       if [ "$(json fullPass)" = true ] && [ "$(json fullCount)" = 118 ] && [ "$(json fullPassed)" = 118 ] && [ "$(json fullCachedPassed)" = 0 ] && [ "$(json fullSkipped)" = 0 ] && [ "$(json fullPendingOrFailed)" = 0 ]; then FULL_PASS=1; fi
@@ -9080,7 +9084,7 @@ if [ "${COMBINED_UI:-0}" = 1 ]; then
 fi
 finish
 if [ "${1:-}" = "--iteration" ]; then
-  if [ "$UI_PASS" = 1 ] && [ "$FULL_PASS" = 1 ] && [ "$REPORT_READY" = 1 ]; then
+  if [ "$UI_PASS" = 1 ] && [ "$FULL_PASS" = 1 ] && [ "$TV_PASS" = 1 ] && [ "$REPORT_READY" = 1 ]; then
     if [ "$FINISH_VERIFIED" = 1 ] && { [ "$AUDIT_SCOPE" = ui_only ] || [ "$SYSTEM_PASS" = 1 ]; }; then exit 42; fi
   fi
   case "$REPORT_READY" in 1) exit 0;; *) exit 1;; esac
@@ -9237,7 +9241,9 @@ pip_cycles=3 if full else 1
 post_visible_hold_s=1.0
 def priority(name):return name.startswith(('portrait-','rotated-')) or name=='mp4-h264'
 bundle='org.openprojects.mediaplayer.preview'
-helper=root/'probe'; source=root/'probe.swift'
+probe_home=P.home()/'Library'/'Application Support'/'Open Media Player'/'BenchmarkSelfOptimize'/'permission-tools'
+probe_home.mkdir(parents=True,exist_ok=True,mode=0o700)
+helper=probe_home/'OMPVideoProbe'; source=root/'probe.swift'
 source.write_text(r'''
 import AppKit
 import CoreGraphics
@@ -9326,6 +9332,30 @@ default:exit(2)
 }
 ''')
 def run(cmd,**kw):return s.run([str(x) for x in cmd],**kw)
+def probe_requirement():
+ identity=os.environ.get('OMP_SIGN_IDENTITY','').upper()
+ if not re.fullmatch('[A-F0-9]{40}',identity):raise RuntimeError('probe_signing_identity_required')
+ return identity,'identifier "org.openprojects.mediaplayer.benchmark.probe" and anchor apple generic and certificate leaf = H"'+identity+'"'
+def signed_probe_ok(path):
+ if not path.is_file() or path.is_symlink():return False
+ _,requirement=probe_requirement()
+ return run(['/usr/bin/codesign','--verify','--strict','-R='+requirement,path],capture_output=True).returncode==0
+def compile_permission_probe(timeout=120):
+ identity,requirement=probe_requirement()
+ with tempfile.TemporaryDirectory(prefix='.probe-',dir=probe_home) as raw:
+  candidate=P(raw)/'OMPVideoProbe'
+  run(['xcrun','swiftc','-O',source,'-o',candidate],check=True,timeout=timeout)
+  run(['/usr/bin/codesign','--force','--sign',identity,'--identifier','org.openprojects.mediaplayer.benchmark.probe','-r=designated => '+requirement,candidate],check=True,timeout=30)
+  if not signed_probe_ok(candidate):raise RuntimeError('probe_signature_invalid')
+  os.replace(candidate,helper)
+def install_cached_probe(cached):
+ if not signed_probe_ok(cached):return False
+ if not signed_probe_ok(helper) or hashlib.sha256(helper.read_bytes()).digest()!=hashlib.sha256(cached.read_bytes()).digest():
+  with tempfile.TemporaryDirectory(prefix='.probe-',dir=probe_home) as raw:
+   candidate=P(raw)/'OMPVideoProbe';shutil.copy2(cached,candidate)
+   if not signed_probe_ok(candidate):return False
+   os.replace(candidate,helper)
+ return True
 def out(cmd,timeout=4):
  try:
   r=run(cmd,capture_output=True,text=True,timeout=timeout);return r.stdout.strip() if r.returncode==0 else ''
@@ -9991,7 +10021,7 @@ def field_black_screen_suite():
   return results,dict(plan,state='COLLECTED_TRACE_ONLY' if results else plan['state'])
  try:
   check()
-  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=90)
+  compile_permission_probe(timeout=90)
   permission=out([helper,'permission'])=='yes'
   prior,_=snapshot()
   # The signed installer intentionally launches OMP. Close only the verified
@@ -12374,7 +12404,7 @@ def pip_next_suite():
     try:
      with dest.open('xb') as stream:stream.write(old.read_bytes())
     except FileExistsError:pass
-  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
+  compile_permission_probe()
   permission=out([helper,'permission'])=='yes'
   if not permission:raise RuntimeError('screen_capture_permission_missing')
   if not quit_all():raise RuntimeError('existing_app_quit_unverified')
@@ -12572,7 +12602,7 @@ def pip_real_library_suite():
    time.sleep(.08)
   return {'result':'PLAYBACK_NOT_CONFIRMED','output_samples':samples,'invalid_samples':bad,'pinch':pinch or {'result':'NOT_READY'}}
  try:
-  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
+  compile_permission_probe()
   permission=out([helper,'permission'])=='yes'
   if not quit_all():raise RuntimeError('existing_app_quit_unverified')
   with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
@@ -12839,7 +12869,7 @@ def pip_real_frame_suite():
   rows.append(row);atomic_json(root/'pip-real-frame-results.json',rows)
   print('PIP_NEXT_TRIAL '+json.dumps(row,separators=(',',':')),flush=True)
  try:
-  run(['xcrun','swiftc','-O',source,'-o',helper],check=True,timeout=120)
+  compile_permission_probe()
   permission=out([helper,'permission'])=='yes'
   if not quit_all():raise RuntimeError('existing_app_quit_unverified')
   with tempfile.TemporaryDirectory(prefix='OMP-Benchmark-') as raw:
@@ -13138,19 +13168,20 @@ try:
   probe_cache=fixture_cache.parent/'video-probe-v1'
   probe_cache.mkdir(parents=True,exist_ok=True,mode=0o700)
   environment=[out(['xcrun','swiftc','--version']),out(['xcrun','--sdk','macosx','--show-sdk-path']),out(['sw_vers','-buildVersion']),out(['uname','-m'])]
-  probe_key=hashlib.sha256(source.read_bytes()+json.dumps(environment).encode()).hexdigest()
+  probe_key=hashlib.sha256(source.read_bytes()+json.dumps(environment+[probe_requirement()[0],'signed-probe-v1']).encode()).hexdigest()
   cached_helper=probe_cache/('probe-'+probe_key)
   stamp=probe_cache/('probe-'+probe_key+'.sha256')
   if cached_helper.is_file() and not cached_helper.is_symlink() and os.access(cached_helper,os.X_OK) and stamp.is_file() and stamp.read_text().strip()==sha256(cached_helper):
-   helper=cached_helper;helper_cache_hit=True
+   helper_cache_hit=install_cached_probe(cached_helper)
+   if not helper_cache_hit:compile_permission_probe()
   else:
-   run(['xcrun','swiftc','-O',source,'-o',helper],check=True)
+   compile_permission_probe()
    tmp=probe_cache/('.probe-'+str(os.getpid()))
    shutil.copy2(helper,tmp);os.replace(tmp,cached_helper)
    atomic_json(stamp.with_suffix('.json'),{'sha256':sha256(cached_helper),'environment':environment})
    tmpstamp=stamp.with_name('.'+stamp.name+'-'+str(os.getpid()))
    tmpstamp.write_text(sha256(cached_helper)+'\n');os.replace(tmpstamp,stamp)
-   helper=cached_helper
+   # Execute only the stable signed path, never the content-addressed cache path.
   permission=out([helper,'permission'])=='yes'
   if not permission:print('VIDEO_WARNING screen_capture_permission_missing; no visible-frame PASS without pixels',flush=True)
  print('VIDEO_CACHE '+json.dumps({'fixture_hits':fixture_hits,'fixture_imports':fixture_imports,'fixture_generated':fixture_generated,'probe_cache_hit':helper_cache_hit,'probe_required':bool(files),'pending_profiles':len(files)+len(skipped)}),flush=True)

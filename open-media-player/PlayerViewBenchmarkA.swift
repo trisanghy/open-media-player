@@ -19,6 +19,7 @@ import Metal
 import MetalKit
 import IOKit.pwr_mgt
 import Network
+import Darwin
 
 extension PlayerView{
     var playerPrimaryPresentation: AnyView {
@@ -110,7 +111,7 @@ extension PlayerView{
     // All mutations are local, opt-in and non-destructive to media files.
     @MainActor func benchmarkFullUI() async -> [String:Any]{
         guard let window=playerHostWindow,window.isVisible,!window.isMiniaturized,
-              window.occlusionState.contains(.visible),NSApp.isActive,!viewportModalOpen else{
+              window.occlusionState.contains(.visible),NSApp.isActive,!viewportModalOpen,!tvOutput.windowOpen,!state.casting else{
             return ["fullValid":false,"fullReason":"window_not_ready","fullSteps":[]]
         }
         let oldSection=section,oldFilter=mediaFilter,oldFolder=folderFilter,oldQuery=query
@@ -888,6 +889,88 @@ extension PlayerView{
             if !focused(){interrupted=true}
             for label in gestureLabels("iptv"){skip(label,"no_enabled_stream_or_focus_lost")}
         }
+        // Fresh TV rows are separate from the historical 118-action UI ledger.
+        var tvRows:[[String:Any]]=[]
+        var tvStatus="SKIP_NO_DISPLAY"
+        var tvGeometry:[String:Any]=[:]
+        let hostDisplay=window.screen.flatMap{OMPTVOutput.displayID($0)}
+        let mirrors=OMPTVOutput.mirrorPeers()
+        let external=NSScreen.screens.filter{screen in
+            guard let id=OMPTVOutput.displayID(screen),let hostDisplay else{return false}
+            return id != hostDisplay && !mirrors.contains(id)
+        }
+        func processUsage()->(cpu:Double,peakRSS:Int64){
+            var usage=rusage()
+            guard Darwin.getrusage(RUSAGE_SELF,&usage)==0 else{return (-1,-1)}
+            let u=usage.ru_utime,s=usage.ru_stime
+            return (Double(u.tv_sec)+Double(u.tv_usec)/1_000_000+Double(s.tv_sec)+Double(s.tv_usec)/1_000_000,Int64(usage.ru_maxrss))
+        }
+        func tvMeasure(_ label:String,seconds:Double,action:()->Void,check:()->Bool) async{
+            let before=processUsage(),started=ProcessInfo.processInfo.systemUptime,first=rows.count
+            await measure("tv_"+label,kind:"external_native_display",seconds:seconds,action:action,check:check)
+            let after=processUsage(),elapsed=max(0.001,ProcessInfo.processInfo.systemUptime-started)
+            if rows.count>first{
+                var result=rows.removeLast()
+                if before.cpu>=0 && after.cpu>=before.cpu{result["appCPUPercent"]=100*(after.cpu-before.cpu)/elapsed}
+                if after.peakRSS>=0{result["appPeakRSSBytes"]=after.peakRSS;result["appPeakRSSGrowthBytes"]=max(0,after.peakRSS-before.peakRSS)}
+                result["sampleWallSeconds"]=elapsed
+                tvRows.append(result)
+            }
+        }
+        func tvSkip(_ name:String,_ reason:String){tvRows.append(["action":"tv_"+name,"status":"SKIP","reason":reason])}
+        if external.count==1,let screen=external.first,let displayID=OMPTVOutput.displayID(screen){
+            tvStatus="PENDING"
+            tvGeometry=["pixelWidth":CGDisplayPixelsWide(displayID),"pixelHeight":CGDisplayPixelsHigh(displayID),
+                        "logicalWidth":Double(screen.frame.width),"logicalHeight":Double(screen.frame.height),
+                        "refreshHz":CGDisplayCopyDisplayMode(displayID)?.refreshRate ?? 0]
+            defer{if tvOutput.windowOpen{tvOutput.closeDisplay()}}
+            func ready(_ entry:MediaEntry)->Bool{
+                guard state.current?.id==entry.id else{return false}
+                if entry.kind == .photos{return state.photo != nil}
+                if entry.kind == .music{return state.duration>0 && state.player.isPlaying}
+                return state.player.isPlaying && (state.player.hasVideoOut || state.frameOutput.frameCount>=2)
+            }
+            func fullTV()->Bool{
+                guard tvOutput.windowOpen,let w=state.tvPresentationWindow,w.isVisible,
+                      let screen=w.screen,OMPTVOutput.displayID(screen)==displayID else{return false}
+                let f=w.frame,g=screen.frame
+                return abs(f.minX-g.minX)<2 && abs(f.minY-g.minY)<2 && abs(f.width-g.width)<2 && abs(f.height-g.height)<2
+            }
+            for kind in [MediaKind.music,.photos,.video,.streams]{
+                let name=kind.rawValue
+                guard focused() else{tvSkip(name,"focus_lost");break}
+                let entries=kind == .streams ? state.enabledStreamSources.flatMap{$0.entries}.filter{state.isVisibleInLibrary($0)} : candidates(kind)
+                guard let first=entries.first else{tvSkip(name,"no_fixture");continue}
+                state.select(first,context:entries);revealExternalMedia()
+                if kind != .photos && !state.player.isPlaying && state.player.state == .paused{state.toggle()}
+                guard await wait({ready(first)},limit:kind == .streams ? 15:8) else{tvSkip(name,"media_not_ready");continue}
+                let baselineClock=Double(state.player.time.intValue)
+                await tvMeasure(name+"_local_baseline",seconds:3,action:{},check:{
+                    ready(first) && (kind == .photos || Double(state.player.time.intValue)>baselineClock+250)
+                })
+                await tvMeasure(name+"_fullscreen_enter",seconds:2,action:{tvOutput.openDisplay(state:state,screen:screen,routeAudio:false)},check:{
+                    fullTV() && state.current?.id==first.id && ((kind != .video && kind != .streams) || state.videoHostOnTV)
+                })
+                if fullTV(){
+                    let tvClock=Double(state.player.time.intValue)
+                    await tvMeasure(name+"_steady",seconds:5,action:{},check:{
+                        fullTV() && ready(first) && (kind == .photos || Double(state.player.time.intValue)>tvClock+250) &&
+                        ((kind != .video && kind != .streams) || state.videoHostOnTV)
+                    })
+                    if kind != .streams,let second=entries.dropFirst().first{
+                        await tvMeasure(name+"_switch",seconds:3,action:{state.select(second,context:entries)},check:{
+                            fullTV() && ready(second) && ((kind != .video) || state.videoHostOnTV)
+                        })
+                    }else if kind != .streams{tvSkip(name+"_switch","no_second_fixture")}
+                }else{tvSkip(name+"_steady","external_window_not_ready")}
+                await tvMeasure(name+"_fullscreen_exit",seconds:2,action:{tvOutput.closeDisplay()},check:{
+                    !tvOutput.windowOpen && !state.videoHostOnTV && state.tvPresentationWindow==nil && window.isVisible
+                })
+                if tvOutput.windowOpen{tvOutput.closeDisplay()}
+            }
+            if !tvRows.isEmpty && tvRows.allSatisfy({($0["status"] as? String)=="PASS"}){tvStatus="PASS"}
+            else if !focused(){tvStatus="INVALID"}
+        }else if external.count>1{tvStatus="SKIP_MULTIPLE_DISPLAYS"}
         let valid = !interrupted && !externalInput && cachedSetupFailures.isEmpty && fixtureFailures.isEmpty && !rows.isEmpty
         if valid && sourceSHA.count==40 && sourceSHA.allSatisfy({$0.isHexDigit}){
             for row in rows{
@@ -911,6 +994,8 @@ extension PlayerView{
                 "videoFullscreenGesturePolicy":"paused-local-video-v1",
                 "fullVideoPausedGeometrySetup":videoPausedGeometrySetup,
                 "fullIPTVSetup":iptvSetup,
+                "tvBenchmarkStatus":tvStatus,"tvBenchmarkGeometry":tvGeometry,"tvBenchmarkSteps":tvRows,
+                "tvBenchmarkMetric":"main_actor_wake_interval_and_process_cpu_peak_rss_not_display_fps",
                 "fullPass":valid && failed==0 && skipped==0 && carried==0 && passed==118 && rows.count==118,
                 "fullPassed":passed,"fullCachedPassed":carried,"fullCumulativePassed":passed+carried,"fullLedgerCount":ledger.count,"fullSkipped":skipped,"fullPendingOrFailed":failed,"fullCount":rows.count,
                 "fullSteps":rows,"photoWidthFitChecks":photoWidthFitChecks,"videoWidthFitChecks":videoWidthFitChecks,"fullMetric":"main_actor_wake_interval_not_rendered_fps",

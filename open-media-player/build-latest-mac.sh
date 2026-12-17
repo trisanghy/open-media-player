@@ -249,6 +249,10 @@ if [[ "$mode" == install ]]; then
     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$destination/Contents/Info.plist")" == org.openprojects.mediaplayer.preview ]] || { echo "Different application at destination." >&2; exit 1; }
     /usr/bin/codesign --verify --deep --strict "$destination" || { echo "Installed signature invalid; not replacing." >&2; exit 1; }
     /usr/bin/codesign -d --extract-certificates="$work/previous-cert-" "$destination" >/dev/null 2>&1 || true
+    if [[ ! -s "$work/previous-cert-0" ]]; then
+      (cd "$work" && /usr/bin/codesign -d --extract-certificates "$destination") >/dev/null 2>&1 || true
+      [[ ! -s "$work/cert0" ]] || cp "$work/cert0" "$work/previous-cert-0"
+    fi
     if [[ -s "$work/previous-cert-0" ]]; then
       previous_identity="$(/usr/bin/shasum -a 1 "$work/previous-cert-0" | awk '{print toupper($1)}')"
       previous_requirement="$(/usr/bin/codesign -d -r- "$destination" 2>&1 | sed -n 's/^designated => //p')"
@@ -282,12 +286,19 @@ if [[ "$mode" == install ]]; then
       /usr/bin/codesign --verify --strict -R="$previous_requirement" "$app" || {
         echo "New build does not satisfy previous app identity; existing app left unchanged." >&2; exit 1;
       }
+      new_requirement="$(/usr/bin/codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')"
+      [[ -n "$new_requirement" ]] && /usr/bin/codesign --verify --strict -R="$new_requirement" "$destination" || {
+        echo "New designated requirement rejects installed app; refusing identity migration." >&2; exit 1;
+      }
       echo "Previous designated requirement verified; signing identity preserved."
     else
       echo "First persistent signature: macOS may request permissions once more."
     fi
   else
-    echo "WARNING: ad-hoc signature; macOS may ask for permissions again. Create the dedicated Open Media Player Local code-signing identity to preserve permissions."
+    if [[ -e "$destination" ]]; then
+      echo "SIGNING_IDENTITY_REQUIRED: existing app left unchanged; no ad-hoc update that could reset macOS permissions." >&2; exit 1
+    fi
+    echo "WARNING: first installation is ad-hoc; macOS permissions may not survive updates."
   fi
 fi
 # Verify the actual OS process state instead of relying on a retained
