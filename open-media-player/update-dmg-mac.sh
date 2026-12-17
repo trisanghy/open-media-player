@@ -138,81 +138,11 @@ stage="$(mktemp -d "$parent/.omp-dmg-install.XXXXXXXX")"; backup="$stage/previou
 mounted=0
 rm -f -- "$work/$dmg_name"
 [[ ! -e "$work/$dmg_name" ]] || exit 1
-## codesign prints implicit designated requirements as source comments (# designated => ...).
-# Preserve the full expression and verify it against the installed app before using it.
+# codesign prints implicit designated requirements as source comments (# designated => ...).
+# Verify the full expression against the installed app before using it.
 requirement_output="$(/usr/bin/codesign -d -r- "$dest" 2>&1)" || { echo "Cannot read installed signing requirement (codesign failed)." >&2; exit 1; }
 requirement="$(printf '%s\n' "$requirement_output" | sed -nE 's/^[[:space:]]*(#[[:space:]]*)?designated[[:space:]]*=>[[:space:]]*//p')"
-[[ -n "$requirement" && "$requirement" != *
-if ! /usr/bin/codesign --verify --strict -R="$requirement" "$staged" >/dev/null 2>&1; then
-  /usr/bin/codesign -d --extract-certificates="$work/previous-cert-" "$dest" >/dev/null 2>&1 || true
-  identity=""
-  if [[ -s "$work/previous-cert-0" ]]; then
-    identity="$(/usr/bin/shasum -a 1 "$work/previous-cert-0" | awk '{print toupper($1)}')"
-  elif [[ "${OMP_ALLOW_IDENTITY_MIGRATION:-0}" == 1 ]]; then
-    identity="${OMP_SIGN_IDENTITY:-}"
-    if [[ -z "$identity" ]]; then identity="$(/usr/bin/security find-identity -v -p codesigning | awk '/"Open Media Player Local"$/ {print $2}')"; fi
-    echo "Explicit one-time signing migration: macOS may ask for permissions again."
-  else
-    echo "Existing app is ad-hoc signed. Permissions cannot be guaranteed; explicit migration to a persistent identity is required." >&2; exit 1
-  fi
-  [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || { echo "No unique persistent signing identity available." >&2; exit 1; }
-  identity="$(printf '%s' "$identity" | tr '[:lower:]' '[:upper:]')"
-  /usr/bin/security find-identity -v -p codesigning | awk -v id="$identity" '$2==id{found=1} END{exit !found}' || { echo "Existing signing private key unavailable; app left unchanged." >&2; exit 1; }
-  /usr/bin/codesign --force --deep --sign "$identity" "$staged/Contents/Frameworks/VLCKit.framework"
-  /usr/bin/codesign --force --sign "$identity" "$staged"
-  if [[ -s "$work/previous-cert-0" ]]; then /usr/bin/codesign --verify --strict -R="$requirement" "$staged" || { echo "Previous signing requirement not satisfied." >&2; exit 1; }; fi
-fi
-/usr/bin/codesign --verify --deep --strict "$staged"
-[[ "$(plist "$staged" CFBundleIdentifier)" == "$id" && "$(plist "$staged" OMPSourceSHA)" == "$sha" ]] || exit 1
-echo "DMG and staged app verified; ready to replace."
-if [[ -n "${OMP_GUI_PID:-}" && -n "${OMP_UPDATE_READY:-}" ]]; then
-  [[ "$OMP_GUI_PID" =~ ^[0-9]+$ && "$OMP_GUI_PID" -gt 1 ]] || exit 1
-  others="$(/usr/bin/pgrep -x OpenMediaPlayer | awk -v pid="$OMP_GUI_PID" '$1!=pid' || true)"
-  [[ -z "$others" ]] || { echo "Close other OMP instances before updating." >&2; exit 1; }
-  : > "$OMP_UPDATE_READY"
-  for ((i=0;i<150;i++)); do if ! kill -0 "$OMP_GUI_PID" 2>/dev/null; then break; fi; sleep 0.2; done
-  if kill -0 "$OMP_GUI_PID" 2>/dev/null; then echo "App did not quit; update stopped." >&2; exit 1; fi
-  reopen=1
-else
-  # Ask Launch Services to quit the exact installed bundle normally.
-  # No Apple Events permission, forced termination, or compiler needed.
-  cat > "$work/quit.js" <<'JXA'
-ObjC.import('AppKit');
-function run(argv) {
-  var id=argv[0], target=ObjC.unwrap($.NSURL.fileURLWithPath(argv[1]).URLByResolvingSymlinksInPath.path);
-  function matching() {
-    var apps=$.NSRunningApplication.runningApplicationsWithBundleIdentifier(id), found=[];
-    for(var i=0;i<Number(apps.count);i++){
-      var app=apps.objectAtIndex(i);
-      if(app.terminated)continue;
-      var path=ObjC.unwrap(app.bundleURL.URLByResolvingSymlinksInPath.path);
-      if(path!==target)throw Error('Another OMP installation is running: '+path);
-      found.push(app);
-    }
-    return found;
-  }
-  var apps=matching();
-  for(var i=0;i<apps.length;i++) {
-    if(!apps[i].terminate && !apps[i].terminated)throw Error('OMP refused normal termination.');
-  }
-  for(var n=0;n<150;n++){
-    if(matching().length===0)return 'OMP closed normally.';
-    $.NSThread.sleepForTimeInterval(0.2);
-  }
-  throw Error('OMP did not quit; no application files were replaced.');
-}
-JXA
-  /usr/bin/osascript -l JavaScript "$work/quit.js" "$id" "$dest"
-  reopen=1
-fi
-mv "$dest" "$backup"
-mv "$staged" "$dest"
-replaced=1
-/usr/bin/codesign --verify --deep --strict "$dest"
-/usr/bin/open -n "$dest"
-committed=1
-echo "Installed $channel $version ($sha) from verified DMG. No source build."
-\n'* ]] || { echo "Cannot read a unique installed signing requirement." >&2; exit 1; }
+[[ -n "$requirement" && "$(printf '%s\n' "$requirement" | awk 'END{print NR}')" == 1 ]] || { echo "Cannot read a unique installed signing requirement." >&2; exit 1; }
 /usr/bin/codesign --verify --strict -R="$requirement" "$dest" || { echo "Installed app does not satisfy its extracted signing requirement." >&2; exit 1; }
 if ! /usr/bin/codesign --verify --strict -R="$requirement" "$staged" >/dev/null 2>&1; then
   /usr/bin/codesign -d --extract-certificates="$work/previous-cert-" "$dest" >/dev/null 2>&1 || true
