@@ -1,9 +1,9 @@
 #!/bin/bash
-# All Self Web updater 5.49. Use verified local 4.57 installer; no credentials needed.
+# All Self Web updater 5.50. Use verified local 4.57 installer; no credentials needed.
 set -euo pipefail
 umask 077
 base=${1:-"$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V4.57.command"}
-out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.49.command"
+out="$HOME/Downloads/Install_AllSelf_V2_OMP_LocalAI_V5.50.command"
 mkdir -p "$HOME/Downloads"
 if [ ! -f "$base" ]; then echo "Thiếu bộ cài V4.57: $base" >&2; exit 1; fi
 # Read the original UTF-8 bytes, not Bash's large multibyte heredoc stream.
@@ -81,7 +81,7 @@ def swift(w):
     w=once(w,'                self.showTurns(data["confirmed_turns"] as? Int)\n','''                self.showTurns(data["confirmed_turns"] as? Int)
                 if self.manualMode && self.testMirrorMode.isEmpty && !self.resendMirrorMode && !busy && self.pendingDraft458 != nil && self.browserHelper==nil && self.worker==nil && self.auxiliary==nil && ProcessInfo.processInfo.systemUptime>=self.nextCheck458 {self.checkManual()}
 ''')
-    return w.replace('4.57','5.49')
+    return w.replace('4.57','5.50')
 edit('main.swift',swift)
 
 # 4.61: permit read-only mirroring throughout manual delivery, and keep a
@@ -6514,7 +6514,7 @@ def swift_route557(w):
 edit('main.swift',swift_route557)
 
 
-# 5.49: the transcript that the native app already mirrors is also a
+# 5.48: the transcript that the native app already mirrors is also a
 # positive manual-send receipt. Never wait for an assistant response.
 # The durable journal remains the authority for the original tab and attempt.
 def mirror_receipt_web558(w):
@@ -6632,7 +6632,7 @@ edit('main.swift',mirror_receipt_swift558)
 
 
 
-# 5.49: explicit CI/test modes only; normal installation never runs suites.
+# 5.48: explicit CI/test modes only; normal installation never runs suites.
 s=once(s,'"$PY" "$STAGE/resend.py"\n','if [ "${1:-}" = --selftest ] || [ "${1:-}" = --stream-selftest ]; then\n"$PY" "$STAGE/resend.py"\n')
 s=once(s,'/bin/bash -n "$STAGE/runner.command"\n','/bin/bash -n "$STAGE/runner.command"\nfi\n')
 # Runtime preparation is optional, never part of the normal build.
@@ -6667,7 +6667,7 @@ if /bin/launchctl print "gui/$(id -u)/org.openprojects.allself.omp.benchmark.onc
 
 
 
-# 5.49: one shared configurable manual-chat limit. Count confirmed NEW
+# 5.48: one shared configurable manual-chat limit. Count confirmed NEW
 # sends on this conversation, not historical messages, and never clamp the
 # stored count when the user lowers or raises the limit.
 def chat_limit_web559(w):
@@ -6728,7 +6728,7 @@ edit('main.swift',chat_limit_swift559)
 
 
 
-# 5.49: static composed-DOM projection. Preserve card/grid layout without
+# 5.48: static composed-DOM projection. Preserve card/grid layout without
 # executing page code inside the native viewer or bypassing frame boundaries.
 RICH_LAYOUT560=r"""
  const layoutRich560=()=>{
@@ -6858,7 +6858,7 @@ edit('main.swift',rich_label560)
 
 
 
-# 5.49: use Chrome's observed current message attributes rather than
+# 5.48: use Chrome's observed current message attributes rather than
 # guessing roles from old test IDs or localized page headings.
 MODERN_TURNS561=r"""
  const conversationRoots563=()=>[...document.querySelectorAll('[data-chatgpt-conversation-selection-target]')];
@@ -6937,7 +6937,7 @@ edit('main.swift',modern_swift561)
 
 
 
-# 5.49: selection belongs to the visible Chrome window, not a previous
+# 5.48: selection belongs to the visible Chrome window, not a previous
 # receipt, old cached conversation or a window exposed by auto-minimize.
 def selection562(w):
     w=once(w,"if not front and not prefer_visible and cached and cached[1] and list(t) in background:","if not front and not prefer_visible and cached and cached[1]:")
@@ -6986,7 +6986,7 @@ def selection562(w):
     assert choose_visible553(True,[(a,False),(b,True)],cache)[0]==a
     print('ALLSELF_SELECTION_562_SELFTEST_OK')
     print('ALLSELF_ACTIVE_TAB_SWITCH_557_SELFTEST_OK')''')
-    # A fresh cache avoids inheriting a wrong conversation from 5.49.
+    # A fresh cache avoids inheriting a wrong conversation from 5.48.
     w=w.replace('mirror-selection-553.json','mirror-selection-562.json')
     return w
 edit('web.py',selection562)
@@ -7015,7 +7015,7 @@ edit('main.swift',swift_title562)
 
 
 
-# 5.49: no global HTML fallback once the page uses conversation-keyed roots.
+# 5.48: no global HTML fallback once the page uses conversation-keyed roots.
 # Source URL and title alone cannot prove that cached sibling DOM belongs
 # to the active chat.
 def conversation_bound563(w):
@@ -7051,167 +7051,13 @@ roots=[wrong,right,right];assert.strictEqual(modernRoot563(),null);
 edit('mirror.py',conversation_bound563)
 
 
-
-# 5.49: All Self Web only — shared local Chrome DOM bridge.
-CHROME_BRIDGE_564_JS=r"""
- // All Self Web local Chrome Bridge ABI 1. No network or account access.
- const chromeBridge564=(expected)=>{
-   const q=(s,r=document)=>[...r.querySelectorAll(s)];
-   const rootSel='[data-chatgpt-conversation-selection-target]', activity='[data-request-input-activity-root]';
-   const roots=q(rootSel), all=q('[data-composer-markdown]');
-   if(!roots.length&&!all.length&&!document.querySelector('[data-user-message-bubble],[data-chatgpt-assistant-response]'))return null;
-   const fail=()=>({valid:false,home:false,root:null,editor:null,form:null,busy:true,turns:[],sendControls:[],stopControls:[],hasAttachments:false,menuOpen:true,state:()=>({abi:1,valid:false,busy:true}),receipt:()=>({bridge564:{valid:false},modern:{count:0,latest:false,users:0,ids:[],latestId:''}}),evidence:()=>({valid:false})});
-   let a,b;try{a=new URL(location.href);b=new URL(expected,a.href)}catch(_){return fail()}
-   const path=u=>u.pathname.replace(/\/$/,'')||'/';
-   if(a.protocol!=='https:'||!['chatgpt.com','chat.openai.com'].includes(a.hostname)||a.origin!==b.origin||path(a)!==path(b))return fail();
-   const conversation=path(b).match(/\/c\/([A-Za-z0-9_-]+)$/)?.[1]||'';
-   const rendered=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden';
-   const eligible=e=>rendered(e)&&!e.closest('[data-floating-chat-surface],nav,aside,[role="dialog"],[data-turn-key]')&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!!e.closest('form[data-chatgpt-composer]');
-   const active=all.filter(eligible);
-   let root=null,editor=null,home=false;
-   if(conversation){
-     const matching=roots.filter(e=>e.getAttribute('data-chatgpt-conversation-selection-target')===conversation&&!e.closest('[data-floating-chat-surface]'));
-     const scoped=matching.filter(e=>e.closest(activity)&&active.some(ed=>ed.closest(activity)===e.closest(activity)));
-     if(scoped.length===1)root=scoped[0];else if(matching.length===1)root=matching[0];
-     if(!root||!root.closest(activity))return fail();
-     const eds=active.filter(e=>e.closest(activity)===root.closest(activity));
-     if(eds.length===1)editor=eds[0];
-   }else{
-     if(!/^(\/|\/g\/[A-Za-z0-9_-]+\/project)$/.test(path(b))||active.length!==1)return fail();
-     editor=active[0];const host=editor.closest(activity);
-     const local=host?roots.filter(e=>e.closest(activity)===host):[];
-     if(local.length>1||local.some(e=>q('[data-turn-key]',e).length))return fail();
-     home=true;
-   }
-   const form=editor?.closest('form[data-chatgpt-composer]')||null;
-   const clean=s=>String(s??'').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\s+/g,' ').trim();
-   const text=e=>String(e?.innerText||e?.textContent||'');
-   const owned=(sel,r=root)=>r?q(sel,r).filter(e=>e.closest(rootSel)===root):[];
-   const turns=owned('[data-turn-key]').filter(e=>!e.parentElement?.closest('[data-turn-key]'));
-   const records=new Map();
-   for(const t of turns){
-     for(const n of owned('[data-accepted-prompt-id]',t)){
-       if(n.closest('[data-turn-key]')!==t)continue;
-       const id=n.getAttribute('data-accepted-prompt-id');if(!id||id.length>180)continue;
-       const bubbles=(n.matches('[data-user-message-bubble]')?[n]:owned('[data-user-message-bubble]',n)).filter(e=>e.closest('[data-accepted-prompt-id]')===n&&!e.parentElement?.closest('[data-user-message-bubble]'));
-       const texts=[...new Set(bubbles.map(e=>clean(text(e))).filter(Boolean))];
-       if(records.has(id)){const old=records.get(id);if(old.texts.length&&texts.length&&JSON.stringify(old.texts)!==JSON.stringify(texts))return fail();if(!old.texts.length)old.texts=texts;continue}
-       records.set(id,{id,texts});
-     }
-   }
-   const users=[...records.values()],latest=users.at(-1),lastTurn=turns.at(-1);
-   const label=e=>clean(e.getAttribute('aria-label')||e.getAttribute('title'));
-   const enabled=e=>!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&!e.closest('fieldset[disabled]');
-   const controls=form?q('button',form).filter(rendered):[];
-   const sendControls=controls.filter(e=>enabled(e)&&(e.matches('button[type="submit"],[data-testid="send-button"]')||/^(gửi(?: tin nhắn| lời nhắc)?|send(?: message| prompt)?)$/iu.test(label(e))));
-   const stops=controls.filter(e=>e.matches('[data-testid="stop-button"],[data-testid="stop-generating-button"]')||/^(ngừng|dừng(?: tạo| phản hồi| trả lời)?|stop(?: generating| response)?)$/iu.test(label(e)));
-   const stopControls=stops.filter(enabled);
-   const stateOf=t=>t?.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')||'';
-   const live=lastTurn?owned('[data-live-response-surface]',lastTurn).some(rendered):false;
-   const finalBodies=lastTurn?owned('[data-chatgpt-assistant-response][data-final-response] [data-response-body]',lastTurn).filter(e=>clean(text(e))):[];
-   const busy=!!stops.length||live||stateOf(lastTurn)==='in_progress';
-   const draft=editor?!!clean(editor.value??editor.innerText??editor.textContent):null;
-   const attach=form?.querySelector('[data-composer-attachments]');
-   const hasAttachments=!!(attach&&((clean(text(attach))&&rendered(attach))||q('button,img,[role="progressbar"],[data-testid*="file"],[aria-label]',attach).some(rendered)))||controls.some(e=>/^(?:remove|delete|xóa|gỡ|bỏ) (?:an? )?(?:file|attachment|image|tệp|ảnh|văn bản)(?:\s|$)/iu.test(label(e)));
-   const menus=q('[role="menu"],[role="listbox"],[role="dialog"],[data-radix-menu-content],[data-radix-popover-content]').filter(rendered);
-   const state=()=>({abi:1,valid:true,home,composer:!!editor,draft,hasAttachments,busy,turnState:stateOf(lastTurn),live,finalCandidate:!!form&&!busy&&stateOf(lastTurn)==='complete'&&finalBodies.length>0,canSend:sendControls.length===1&&!busy,canStop:stopControls.length===1,menuOpen:menus.length>0,acceptedCount:users.length,inputs:form?q('input[type="file"]',form).map(e=>({accept:e.accept||'',multiple:!!e.multiple})):[],controls:{add:controls.some(e=>e.getAttribute('data-composer-navigation-target')==='add-context'),model:controls.some(e=>e.getAttribute('data-composer-navigation-target')==='reasoning'),voice:controls.some(e=>e.hasAttribute('data-composer-voice-start')),dictation:controls.some(e=>e.hasAttribute('data-dictation-button'))}});
-   const evidence=()=>({valid:true,home,ids:users.map(u=>u.id),latestId:latest?.id||'',latestTexts:(latest?.texts||[]).filter(t=>t.length<=65536)});
-   const receipt=prompt=>{const needle=clean(prompt),matches=u=>!!needle&&u.texts.includes(needle);return {empty:draft===false,bridge564:{valid:true,home},modern:{count:users.filter(matches).length,latest:!!latest&&matches(latest),users:users.length,ids:users.map(u=>u.id),latestId:latest?.id||''}};};
-   return {valid:true,home,root,editor,form,turns,busy,sendControls,stopControls,hasAttachments,menuOpen:menus.length>0,state,receipt,evidence};
- };
-"""
-def chrome_bridge_web564(w):
-    w=once(w,'CHAT_TURNS_JS=r"""','CHROME_BRIDGE_564_JS=r"""'+CHROME_BRIDGE_564_JS+'"""\nCHAT_TURNS_JS=CHROME_BRIDGE_564_JS+r"""')
-    a=w.index('CHAT_TURNS_JS=CHROME_BRIDGE_564_JS+r"""')
-    b=w.index('\n"""',a)
-    part=w[a:b]
-    old=r''' const generating=()=>[...document.querySelectorAll('button[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Dừng phản hồi"]')].some(readable);'''
-    part=once(part,old,r''' const generating=()=>{const b=chromeBridge564(location.href);return b?(!b.valid||b.busy):[...document.querySelectorAll('button[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Dừng phản hồi"],button[aria-label="Ngừng"]')].some(readable);};''')
-    w=w[:a]+part+w[b:]
-    a=w.index("TEST_SEND_JS=r'''")
-    b=w.index('def test_submit(',a)
-    part=w[a:b]
-    part=once(part," if(location.href!==route)return 'WRONG_ROUTE';"," if(location.href!==route)return 'WRONG_ROUTE';\n"+CHROME_BRIDGE_564_JS+"\n const bridge=chromeBridge564(route);\n if(bridge&&(!bridge.valid||!bridge.editor||!bridge.form))return 'EDITOR_UNKNOWN';")
-    part=once(part,r''' if(one('[role=dialog], [role=menu], button[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]').length||(!manual&&one('main [data-message-author-role]').length))return 'NOT_EMPTY';
- let editors=one('#prompt-textarea');''',r''' if(bridge?(bridge.busy||bridge.menuOpen||(!manual&&bridge.turns.length)): (one('[role=dialog], [role=menu], button[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]').length||(!manual&&one('main [data-message-author-role]').length)))return 'NOT_EMPTY';
- let editors=bridge?[bridge.editor]:one('#prompt-textarea');''')
-    part=once(part," const form=e.closest('form')||e.parentElement;"," const form=bridge?.form||e.closest('form')||e.parentElement;\n if(bridge?.hasAttachments)return 'DRAFT_PRESENT';")
-    part=once(part,r''' const b=one('button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="Gửi lời nhắc"],button[aria-label="Gửi"]');''',r''' const b=bridge?bridge.sendControls:one('button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="Gửi lời nhắc"],button[aria-label="Gửi"]');''')
-    w=w[:a]+part+w[b:]
-    a=w.index('LABEL_RECEIPT_478_JS=r"""');b=w.index('def label_probe478(',a)
-    part=w[a:b]
-    part=once(part,"if(!sameRoute(location.href,route))return '{}';","if(!sameRoute(location.href,route))return '{}';\nconst bridge=chromeBridge564(route);if(bridge&&!names.length)return JSON.stringify(bridge.receipt(prompt));")
-    w=w[:a]+part+w[b:]
-    w=once(w,"def label_baseline478(t,prompt,names):\n    data=label_probe478(t,prompt,names);base={}","""def chrome_bridge_state564(t):
-    # Local API; transport is still the existing window/tab/route executor.
-    try:
-        source='(()=>{'+CHROME_BRIDGE_564_JS+';const b=chromeBridge564('+json.dumps(t[2])+');return JSON.stringify(b?b.state():{abi:1,legacy:true});})()'
-        data=json.loads(js(t,source))
-        return data if isinstance(data,dict) else {}
-    except (RuntimeError,OSError,ValueError,sp.TimeoutExpired,TypeError,AttributeError):return {}
-
-def label_baseline478(t,prompt,names):
-    data=label_probe478(t,prompt,names);base={}
-    if not names and 'bridge564' in data:
-        bridge=data.get('bridge564',{});modern=data.get('modern',{})
-        ids=modern.get('ids')
-        if bridge.get('valid') is not True or not isinstance(ids,list) or not all(isinstance(x,str) and x for x in ids) or len(set(ids))!=len(ids):return {'bridge564':False}
-        home=bridge.get('home') is True and manual_home(t[2])
-        if not ids and not home:return {'bridge564':False}
-        return {'bridge564':True,'modern_ids564':ids,'modern_home564':home}""")
-    w=once(w,"def label_delta478(data,base):\n    if not isinstance(data,dict) or not isinstance(base,dict):return False",'''def label_delta478(data,base):
-    if not isinstance(data,dict) or not isinstance(base,dict):return False
-    if 'bridge564' in base:
-        if base.get('bridge564') is not True or data.get('bridge564',{}).get('valid') is not True:return False
-        m=data.get('modern',{});before=base.get('modern_ids564');after=m.get('ids');latest=m.get('latestId')
-        if not isinstance(before,list) or not isinstance(after,list) or not after or not latest or m.get('latest') is not True:return False
-        if not all(isinstance(x,str) and x for x in before+after) or len(set(before))!=len(before) or len(set(after))!=len(after):return False
-        if latest!=after[-1] or latest in before:return False
-        if before:return before[-1] in after[:-1]
-        return base.get('modern_home564') is True''')
-    w=once(w,"    if mirror_verified558(t,rec):return True\n    if label_receipt478(t,rec):return True","    if 'bridge564' in (rec.get('label_baseline478') or {}):return mirror_verified558(t,rec) or label_receipt478(t,rec)\n    if mirror_verified558(t,rec):return True\n    if label_receipt478(t,rec):return True")
-    w=once(w,"    counts=[base[k] for k in ('rendered','walked','fallback','roleless') if type(base.get(k)) is int and base[k]>=0]",r'''    if 'bridge564' in base:
-        raw=data.get('bridge_receipt564')
-        if names or not isinstance(raw,dict):return None
-        needle=' '.join(re.sub(r'[\u200b-\u200d\ufeff]','',prompt).split())
-        modern={'ids':raw.get('ids'),'latestId':raw.get('latestId'),'latest':bool(needle and needle in (raw.get('latestTexts') or []))}
-        if not label_delta478({'bridge564':raw,'modern':modern},base):return None
-        return dict(attempt=attempt,wid=str(t[0]),tid=str(t[1]),route=t[2],prompt=prompt,files=names,submitted_at=rec.get('submitted_at558',0))
-    counts=[base[k] for k in ('rendered','walked','fallback','roleless') if type(base.get(k)) is int and base[k]>=0]''')
-    w=once(w,"    print('ALLSELF_MODERN_TURN_561_SELFTEST_OK')",r'''    base564={'bridge564':True,'modern_ids564':['old'],'modern_home564':False}
-    data564=dict(empty=False,bridge564={'valid':True},modern={'ids':['old','new'],'latestId':'new','latest':True})
-    assert label_delta478(data564,base564)
-    assert not label_delta478(dict(data564,modern={'ids':['old'],'latestId':'old','latest':True}),base564)
-    assert not label_delta478(dict(data564,modern={'ids':['new'],'latestId':'new','latest':True}),base564)
-    assert not label_delta478(dict(data564,bridge564={'valid':False}),base564)
-    assert not label_delta478(data564,{'bridge564':False})
-    assert label_delta478(dict(data564,modern={'ids':['new'],'latestId':'new','latest':True}),{'bridge564':True,'modern_ids564':[],'modern_home564':True})
-    assert not label_delta478(data564,{'bridge564':True,'modern_ids564':['old','new'],'modern_home564':False})
-    print('ALLSELF_CHROME_BRIDGE_564_RECEIPT_SELFTEST_OK')
-    print('ALLSELF_MODERN_TURN_561_SELFTEST_OK')''')
-    return w
-edit('web.py',chrome_bridge_web564)
-
-def chrome_bridge_mirror564(w):
-    # One snapshot for root selection, busy state and receipt evidence.
-    a=w.index(' const modernRoot563=()=>{')
-    b=w.index(' const modernNodes563=()=>{',a)
-    part=w[a:b]
-    part=once(part,' const modernRoot563=()=>{',' const modernBridge564=typeof chromeBridge564==="function"?chromeBridge564(route):null;\n const modernRoot563=()=>{\n   if(modernBridge564)return modernBridge564.valid?modernBridge564.root:null;')
-    w=w[:a]+part+w[b:]
-    w=once(w,"return out('chat',{source_url:location.href,source_title:document.title,source_conversation:","return out('chat',{bridge_receipt564:modernBridge564?.evidence()||null,source_url:location.href,source_title:document.title,source_conversation:")
-    w=once(w,"'source_title':str(data.get('source_title',''))[:180],","'source_title':str(data.get('source_title',''))[:180],'bridge_receipt564':data.get('bridge_receipt564'),")
-    return w
-edit('mirror.py',chrome_bridge_mirror564)
-
-
 packed=io.BytesIO()
 with zipfile.ZipFile(packed,'w') as z:
     for i,data in entries.values():z.writestr(i,data)
 b=packed.getvalue();s=s[:m.start(1)]+base64.b64encode(b).decode()+s[m.end(1):]
 s=once(s,digest,hashlib.sha256(b).hexdigest())
-s=s.replace('4.57','5.49').replace('allself-457.','allself-549.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_549_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_549_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'549'")
-fd,tmp=tempfile.mkstemp(prefix='.allself549-',dir=out.parent)
+s=s.replace('4.57','5.50').replace('allself-457.','allself-550.').replace('INSTALLER_457_SELFTEST_OK','INSTALLER_550_SELFTEST_OK').replace('INSTALL_457_OK','INSTALL_550_OK').replace("'CFBundleVersion':'457'","'CFBundleVersion':'550'")
+fd,tmp=tempfile.mkstemp(prefix='.allself550-',dir=out.parent)
 try:
     with os.fdopen(fd,'w',encoding='utf-8') as f:f.write(s)
     os.chmod(tmp,0o700);os.replace(tmp,out)
