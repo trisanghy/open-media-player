@@ -1647,6 +1647,37 @@ omp_ack2_probe(){
       s.includes(marker+' - ONE-TIME DELIVERY TEST ONLY')||
       s.includes(marker+' ===== OMP MULTIMEDIA BENCHMARK');
   };
+
+  // Chrome's new ChatGPT DOM: scope to the unique active composer, not viewport
+  // visibility of virtualized messages. Never use a different chat as a receipt.
+  const ompModern=()=>{
+    if(!document.querySelector('[data-composer-markdown],[data-turn-key]'))return null;
+    const rendered=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+    const eds=[...document.querySelectorAll('[data-composer-markdown]')].filter(e=>rendered(e)&&!e.closest('[data-floating-chat-surface]')&&e.isContentEditable);
+    const editor=eds.length===1?eds[0]:null, root=editor?.closest('[data-request-input-activity-root]'),form=editor?.closest('form[data-chatgpt-composer],form');
+    const turns=root?[...root.querySelectorAll('[data-turn-key]')].filter(t=>t.closest('[data-request-input-activity-root]')===root):[];
+    const text=e=>e?.textContent||'';
+    const accepted=t=>[...t.querySelectorAll('[data-user-message-bubble]')].filter(b=>!!b.closest('[data-accepted-prompt-id]')?.getAttribute('data-accepted-prompt-id'));
+    const final=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response][data-final-response] [data-response-body]')];
+    const responses=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response]')];
+    const stop=form&&[...form.querySelectorAll('button')].some(b=>rendered(b)&&/^(ngừng|dừng(?: tạo| phản hồi)?|stop(?: generating| response)?)$/iu.test((b.getAttribute('aria-label')||b.title||'').trim()));
+    const complete=t=>!!form&&!stop&&t.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')==='complete'&&final(t).some(b=>text(b).trim())&&![...t.querySelectorAll('[data-live-response-surface]')].some(rendered);
+    const cleanBody=e=>{const c=e.cloneNode(true);c.querySelectorAll('pre,code,blockquote,button,svg,[role="button"],[aria-hidden="true"]').forEach(n=>n.remove());return c;};
+    const lines=e=>{const c=cleanBody(e);const ps=[...c.querySelectorAll('p,[role=paragraph]')];return (ps.length?ps.map(p=>p.textContent||'').join('\n'):c.textContent||'').split(/\r?\n/).map(s=>s.replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').trim()).filter(Boolean);};
+    const id=e=>{const s=e?.getAttribute('data-chatgpt-selection-message-id')||e?.closest('[data-chatgpt-selection-message-id]')?.getAttribute('data-chatgpt-selection-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-';};
+    return {turns,text,accepted,final,responses,complete,lines,id};
+  };
+
+  const modern=ompModern();
+  if(modern){
+    const matched=modern.turns.filter(t=>modern.accepted(t).some(b=>prompt(modern.text(b))));
+    if(matched.length!==1)return 'NONE';
+    const t=matched[0],answers=modern.responses(t).map(modern.lines);
+    const ack=answers.some(ls=>ls[0]===a);
+    const finals=modern.final(t).map(modern.lines).filter(ls=>ls.length);
+    const done=ack&&modern.complete(t)&&finals.at(-1)?.at(-1)===z;
+    return done?'DONE':ack?'ACK':'USER';
+  }
   let paired=false,ack=false,done=false;
   for(const {e,r} of turns){
     if(r==='user'){paired=prompt(e.innerText??e.textContent);continue;}
@@ -3428,11 +3459,11 @@ IFS= read -r -d '' CHROME_CLEAR_DRAFT_JS <<'JS' || true
 ((token)=>{
   if(String(Math.floor(performance.timeOrigin))!==token)return 'DOCUMENT_CHANGED';
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
+  const selectors='[data-composer-markdown],#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
   const editors=[...document.querySelectorAll(selectors)].filter(e=>visible(e)&&!e.disabled&&!e.readOnly&&e.getAttribute('aria-disabled')!=='true'&&(e.isContentEditable||e.tagName==='TEXTAREA'));
   const e=editors[0];
   if(!e||editors.some(other=>other!==e&&!e.contains(other)&&!other.contains(e)))return 'EDITOR_UNCERTAIN';
-  if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return 'BUSY';
+  if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Ngừng"],button[aria-label="Dừng phản hồi"],button[aria-label="Stop"]')].some(visible))return 'BUSY';
   const norm=t=>(t||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase().trim();
   const remove=/^(?:remove|delete|dismiss) (?:file|attachment|image|upload)(?:\b|:)|^(?:xoa|go|bo) (?:tep|van ban|hinh anh|anh)(?:\b|:)/;
   let buttons=[];
@@ -3552,7 +3583,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
 (()=>{
   if(location.hostname!=='chatgpt.com'&&location.hostname!=='chat.openai.com')return 'WRONG_SITE';
   const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
+  const editor=[...document.querySelectorAll('[data-composer-markdown],#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   const form=editor?.closest('form')||editor?.closest('[data-type="unified-composer"]')||editor?.parentElement?.parentElement;
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase().replace(/\s+/g,' ').trim();
   const quota=/usage limit|rate limit|message limit|model limit|try again (in|after)|limit for (gpt|this model)|han muc|gioi han su dung|gioi han tin nhan|thu lai sau/;
@@ -3562,7 +3593,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   const archivedNotice=/this (chat|conversation) (is|has been) archived|(?:cuoc tro chuyen|doan chat) (?:nay )?da (?:duoc )?luu tru/;
   // Never classify transcript, pasted log previews, menu/help text, or
   // an ancestor aggregating those contents as a live platform notice.
-  const transcript='[data-message-author-role],[data-message-id],[data-turn],[data-testid*="conversation-turn"],article[data-testid],pre,code,blockquote,[contenteditable="true"],[data-testid*="attachment"],[data-testid*="pasted-text"]';
+  const transcript='[data-turn-key],[data-user-message-bubble],[data-chatgpt-assistant-response],[data-message-author-role],[data-message-id],[data-turn],[data-testid*="conversation-turn"],article[data-testid],pre,code,blockquote,[contenteditable="true"],[data-testid*="attachment"],[data-testid*="pasted-text"]';
   const nonNotice='[role="menu"],[role="menuitem"],[role="tooltip"],[role="listbox"],nav,aside,[aria-hidden="true"],[inert]';
   const outside=e=>!e.closest(transcript)&&!e.closest(nonNotice);
   const cleanNotice=e=>visible(e)&&outside(e)&&!e.querySelector(transcript)&&!e.querySelector(nonNotice);
@@ -3646,7 +3677,7 @@ IFS= read -r -d '' CHROME_UI_JS <<'JS' || true
   // still blocks delivery, but is not an instruction to navigate elsewhere.
   if(visibleNotices.some(t=>quota.test(t)&&!full.test(t)&&!conversationLoadError.test(t)))return 'QUOTA_OR_RATE_LIMIT';
   if(threadFull)return 'THREAD_FULL';
-  if(document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]'))return 'BUSY';
+  if([...(form||document).querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Ngừng"],button[aria-label="Dừng phản hồi"],button[aria-label="Stop"]')].some(b=>visible(b)&&!b.closest('[hidden],[inert],[aria-hidden="true"]')))return 'BUSY';
   const disabled=!editor||editor.getAttribute('aria-disabled')==='true'||editor.disabled||editor.getAttribute('contenteditable')==='false';
   if(disabled){
     // Archived/read-only is an explicit UI state, not just an absent editor
@@ -3671,7 +3702,7 @@ IFS= read -r -d '' CHROME_LOAD_JS <<'JS' || true
   // The composer itself is the readiness authority. Streaming, skeletons,
   // late resources and transcript virtualization are not composer blockers.
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const selectors='#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
+  const selectors='[data-composer-markdown],#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
   const editor=[...document.querySelectorAll(selectors)].find(e=>visible(e)&&!e.disabled&&e.getAttribute('aria-disabled')!=='true'&&(e.isContentEditable||e.tagName==='TEXTAREA')&&!e.readOnly);
   if(!editor)return 'NO_EDITABLE_COMPOSER';
   const token=String(Math.floor(performance.timeOrigin));
@@ -3738,7 +3769,7 @@ ensure_high_reasoning(){
   const effortLabel=e=>labels(e).some(x=>/^(Cao|High|Trung bình|Medium|Thấp|Low|Tức thì|Instant|Rất cao|Extra High|Vừa)$/i.test(x));
   // The trigger itself may have data-state=open: that is NOT a menu item.
   const menu=e=>e.closest('[role=menu],[role=listbox],[role=menuitem],[role=menuitemradio],[role=option]');
-  const editors=[...document.querySelectorAll('#prompt-textarea,.ProseMirror,[contenteditable=true][role=textbox],form textarea')].filter(visible);
+  const editors=[...document.querySelectorAll('[data-composer-markdown],#prompt-textarea,.ProseMirror,[contenteditable=true][role=textbox],form textarea')].filter(visible);
   const ed=editors.find(x=>x.id==='prompt-textarea')||editors[0];
   if(!ed)return 'NO_EDITOR';
   let trigger=null;
@@ -3938,7 +3969,7 @@ PY
   const bytes=[];for(const part of s.parts)for(const c of atob(part))bytes.push(c.charCodeAt(0));
   const value=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes));
   if(!value.includes(marker))return 'INVALID_PAYLOAD';
-  const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
+  const selector='[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea';
   const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
   const editors=[...document.querySelectorAll(selector)].filter(x=>visible(x)&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true');
   const e=editors[0];
@@ -3948,7 +3979,7 @@ PY
     // Report priority: resolve the late-typing race in the SAME browser
     // task as the report insertion. Never clear a possibly delivered report.
     if(current.includes(marker)||current.includes('===== OMP MULTIMEDIA BENCHMARK'))return 'EXISTING_REPORT';
-    if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return 'BUSY';
+    if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Ngừng"],button[aria-label="Dừng phản hồi"],button[aria-label="Stop"]')].some(visible))return 'BUSY';
     // Existing file cards are handled in preflight, not mistaken for our file.
     let box=e.parentElement;
     for(let n=0;box&&n<10&&box!==document.body&&box.tagName!=='MAIN';n++,box=box.parentElement){
@@ -4068,7 +4099,7 @@ chrome_paste(){
     [ "$token" = "$CHROME_DOC_TOKEN" ] || { echo 'PASTE_BLOCKED: document/composer changed' >> "$DIR/chrome-error.txt"; return 1; }
     if ! activate_chrome >>"$DIR/chrome-error.txt" 2>&1; then sleep 1; continue; fi
     sleep .2
-    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
+    focus=$(chrome_js '(()=>{const e=[...document.querySelectorAll("[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea")].find(x=>x.getClientRects().length);if(!e)return "NO_EDITOR";e.focus();return document.hasFocus()&&(document.activeElement===e||e.contains(document.activeElement))?"FOCUSED":"FOCUS_LOST"})()' 2>>"$DIR/chrome-error.txt") || { sleep 1; continue; }
     [ "$focus" != FOCUSED ] || break
     sleep .5
   done
@@ -4357,7 +4388,7 @@ recover_existing_project_card(){
   if(String(Math.floor(performance.timeOrigin))!==token)return 'DOCUMENT_CHANGED';
   const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').toLowerCase();
-  const sel='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][aria-multiline=true],form textarea';
+  const sel='[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][aria-multiline=true],form textarea';
   const editors=[...document.querySelectorAll(sel)].filter(visible);
   const e=editors[0];if(!e||editors.some(x=>x!==e&&!e.contains(x)&&!x.contains(e)))return 'NO_UNIQUE_EDITOR';
   const t=e.value??e.innerText??'';
@@ -4487,7 +4518,7 @@ recover_rejected_thread_report(){
 (()=>{
  const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
  const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').toLowerCase();
- const es=[...document.querySelectorAll('#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],form textarea')].filter(visible);
+ const es=[...document.querySelectorAll('[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],form textarea')].filter(visible);
  const e=es[0];if(!e||es.some(x=>x!==e&&!e.contains(x)&&!x.contains(e)))return 'NO_UNIQUE_EDITOR';
  const t=e.value??e.innerText??'';
  for(let root=e.parentElement,n=0;root&&n<14&&root!==document.body&&root.tagName!=='MAIN';root=root.parentElement,n++){
@@ -4556,6 +4587,34 @@ IFS= read -r -d '' DELIVERY_JS <<'JS' || true
   const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
   const norm=s=>(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\u0111/g,'d').replace(/\u0110/g,'D').toLowerCase();
   const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++){h=Math.imul(h^s.charCodeAt(i),16777619)}return (h>>>0).toString(16)};
+
+  // Chrome's new ChatGPT DOM: scope to the unique active composer, not viewport
+  // visibility of virtualized messages. Never use a different chat as a receipt.
+  const ompModern=()=>{
+    if(!document.querySelector('[data-composer-markdown],[data-turn-key]'))return null;
+    const rendered=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+    const eds=[...document.querySelectorAll('[data-composer-markdown]')].filter(e=>rendered(e)&&!e.closest('[data-floating-chat-surface]')&&e.isContentEditable);
+    const editor=eds.length===1?eds[0]:null, root=editor?.closest('[data-request-input-activity-root]'),form=editor?.closest('form[data-chatgpt-composer],form');
+    const turns=root?[...root.querySelectorAll('[data-turn-key]')].filter(t=>t.closest('[data-request-input-activity-root]')===root):[];
+    const text=e=>e?.textContent||'';
+    const accepted=t=>[...t.querySelectorAll('[data-user-message-bubble]')].filter(b=>!!b.closest('[data-accepted-prompt-id]')?.getAttribute('data-accepted-prompt-id'));
+    const final=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response][data-final-response] [data-response-body]')];
+    const responses=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response]')];
+    const stop=form&&[...form.querySelectorAll('button')].some(b=>rendered(b)&&/^(ngừng|dừng(?: tạo| phản hồi)?|stop(?: generating| response)?)$/iu.test((b.getAttribute('aria-label')||b.title||'').trim()));
+    const complete=t=>!!form&&!stop&&t.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')==='complete'&&final(t).some(b=>text(b).trim())&&![...t.querySelectorAll('[data-live-response-surface]')].some(rendered);
+    const cleanBody=e=>{const c=e.cloneNode(true);c.querySelectorAll('pre,code,blockquote,button,svg,[role="button"],[aria-hidden="true"]').forEach(n=>n.remove());return c;};
+    const lines=e=>{const c=cleanBody(e);const ps=[...c.querySelectorAll('p,[role=paragraph]')];return (ps.length?ps.map(p=>p.textContent||'').join('\n'):c.textContent||'').split(/\r?\n/).map(s=>s.replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').trim()).filter(Boolean);};
+    const id=e=>{const s=e?.getAttribute('data-chatgpt-selection-message-id')||e?.closest('[data-chatgpt-selection-message-id]')?.getAttribute('data-chatgpt-selection-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-';};
+    return {turns,text,accepted,final,responses,complete,lines,id};
+  };
+
+  const modern=ompModern();
+  if(modern){
+    const turns=modern.turns.filter(t=>modern.accepted(t).length);
+    if(marker)return turns.some(t=>modern.accepted(t).some(b=>modern.text(b).includes(marker)))?'USER_MESSAGE_VISIBLE':'NOT_YET';
+    const last=turns.at(-1);
+    return turns.length+':'+(last?hash(last.getAttribute('data-turn-key')||''):'0');
+  }
   let turns=[...document.querySelectorAll('[data-message-author-role="user"],[data-testid="user-message"],[data-testid="conversation-turn-user"],[data-turn="user"]')];
   turns=turns.filter(e=>!e.closest('form,[contenteditable=true]'));
   if(marker&&turns.some(e=>((e.innerText||'')+' '+(e.textContent||'')).includes(marker)))return 'USER_MESSAGE_VISIBLE';
@@ -4566,7 +4625,7 @@ IFS= read -r -d '' DELIVERY_JS <<'JS' || true
   const snap=turns.length+':'+signature(last);
   if(!marker)return snap;
   if(turns.some(e=>text(e).includes(marker)))return 'USER_MESSAGE_VISIBLE';
-  const editor=[...document.querySelectorAll('#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
+  const editor=[...document.querySelectorAll('[data-composer-markdown],#prompt-textarea,[contenteditable="true"][role="textbox"],textarea[name="prompt-textarea"],form [contenteditable="true"],[data-type="unified-composer"] [contenteditable="true"],[contenteditable="true"].ProseMirror,[contenteditable="true"][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][data-placeholder],main [contenteditable=true][aria-multiline=true],form textarea')].find(visible);
   if(!editor||text(editor).trim()||(editor.value||'').trim())return 'NOT_YET';
   const composer=editor.closest('form')||editor.closest('[data-type="unified-composer"]')||editor.parentElement?.parentElement;
   if(composer&&[...composer.querySelectorAll('button[aria-label],button[title]')].some(e=>visible(e)&&/remove (file|attachment)|delete attachment|xoa (tep|van ban)|go (tep|van ban)/.test(norm((e.getAttribute('aria-label')||'')+' '+(e.title||'')))))return 'NOT_YET';
@@ -4651,7 +4710,35 @@ IFS= read -r -d '' DELIVERY_RECEIPT_JS <<'JS' || true
     return /^[A-Za-z0-9_-]{1,128}$/.test(id)?id:'-';
   };
   const exact=new RegExp('(^|[^A-Za-z0-9_-])'+marker+'(?![A-Za-z0-9_-])');
+
+  // Chrome's new ChatGPT DOM: scope to the unique active composer, not viewport
+  // visibility of virtualized messages. Never use a different chat as a receipt.
+  const ompModern=()=>{
+    if(!document.querySelector('[data-composer-markdown],[data-turn-key]'))return null;
+    const rendered=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+    const eds=[...document.querySelectorAll('[data-composer-markdown]')].filter(e=>rendered(e)&&!e.closest('[data-floating-chat-surface]')&&e.isContentEditable);
+    const editor=eds.length===1?eds[0]:null, root=editor?.closest('[data-request-input-activity-root]'),form=editor?.closest('form[data-chatgpt-composer],form');
+    const turns=root?[...root.querySelectorAll('[data-turn-key]')].filter(t=>t.closest('[data-request-input-activity-root]')===root):[];
+    const text=e=>e?.textContent||'';
+    const accepted=t=>[...t.querySelectorAll('[data-user-message-bubble]')].filter(b=>!!b.closest('[data-accepted-prompt-id]')?.getAttribute('data-accepted-prompt-id'));
+    const final=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response][data-final-response] [data-response-body]')];
+    const responses=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response]')];
+    const stop=form&&[...form.querySelectorAll('button')].some(b=>rendered(b)&&/^(ngừng|dừng(?: tạo| phản hồi)?|stop(?: generating| response)?)$/iu.test((b.getAttribute('aria-label')||b.title||'').trim()));
+    const complete=t=>!!form&&!stop&&t.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')==='complete'&&final(t).some(b=>text(b).trim())&&![...t.querySelectorAll('[data-live-response-surface]')].some(rendered);
+    const cleanBody=e=>{const c=e.cloneNode(true);c.querySelectorAll('pre,code,blockquote,button,svg,[role="button"],[aria-hidden="true"]').forEach(n=>n.remove());return c;};
+    const lines=e=>{const c=cleanBody(e);const ps=[...c.querySelectorAll('p,[role=paragraph]')];return (ps.length?ps.map(p=>p.textContent||'').join('\n'):c.textContent||'').split(/\r?\n/).map(s=>s.replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').trim()).filter(Boolean);};
+    const id=e=>{const s=e?.getAttribute('data-chatgpt-selection-message-id')||e?.closest('[data-chatgpt-selection-message-id]')?.getAttribute('data-chatgpt-selection-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-';};
+    return {turns,text,accepted,final,responses,complete,lines,id};
+  };
+
   const scan=()=>{
+    const modern=ompModern();
+    if(modern){
+      const matched=modern.turns.filter(t=>modern.accepted(t).some(b=>promptText(modern.text(b))));
+      if(matched.length!==1)return 'NOT_YET';
+      const answer=modern.responses(matched[0]).find(e=>modern.lines(e).some(l=>l===ack));
+      return answer?'ASSISTANT_ACK~'+modern.id(answer):'USER_MESSAGE_RECEIPT~-';
+    }
     const users=nodes('user');
     // A submitted user message proves delivery, not an assistant ACK.
     const assistants=nodes('assistant');
@@ -4762,7 +4849,7 @@ resume_existing_inline_report(){
 ((marker,token,submit,testOnly)=>{
   if(String(Math.floor(performance.timeOrigin))!==token)return 'DOCUMENT_CHANGED';
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const sel='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],form textarea';
+  const sel='[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],form textarea';
   const ed=[...document.querySelectorAll(sel)].filter(visible);
   const e=ed[0];if(!e||ed.some(x=>x!==e&&!e.contains(x)&&!x.contains(e)))return 'NO_EDITOR';
   const read=()=>e.value??e.innerText??'';
@@ -4863,7 +4950,7 @@ resume_append_after_missing(){
 ((marker,token)=>{
   if(String(Math.floor(performance.timeOrigin))!==token)return 'DOCUMENT_CHANGED';
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
-  const selectors='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],form textarea';
+  const selectors='[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],form textarea';
   const editors=[...document.querySelectorAll(selectors)].filter(visible);
   const e=editors[0];if(!e||editors.some(x=>x!==e&&!e.contains(x)&&!x.contains(e)))return 'NO_EDITOR';
   const text=e.value??e.textContent??'';
@@ -4932,14 +5019,15 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   const done=s=>s+'~'+Math.round(performance.now()-started);
   if(String(Math.floor(performance.timeOrigin))!==token)return done('DOCUMENT_CHANGED');
   const visible=e=>!!e&&e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
-  const selector='#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][aria-multiline=true],form textarea';
+  const selector='[data-composer-markdown],#prompt-textarea,[contenteditable=true][role=textbox],textarea[name=prompt-textarea],form [contenteditable=true],[data-type=unified-composer] [contenteditable=true],[contenteditable=true].ProseMirror,[contenteditable=true][data-placeholder],[data-testid=composer] [contenteditable=true],main [contenteditable=true][aria-multiline=true],form textarea';
   // The broad selector can match auxiliary edit fields in long conversations.
   // Prefer the unique canonical prompt ID, not the first document-wide match.
   const eligible=x=>visible(x)&&(x.isContentEditable||x.tagName==='TEXTAREA')&&!x.disabled&&!x.readOnly&&x.getAttribute('aria-disabled')!=='true'&&!x.closest('[data-message-author-role],[data-testid^="conversation-turn-"],nav,aside,[role=dialog]');
   const editors=[...document.querySelectorAll(selector)].filter(eligible);
+  const modernEditors=editors.filter(x=>x.hasAttribute('data-composer-markdown')&&!x.closest('[hidden],[inert],[aria-hidden="true"],[data-floating-chat-surface]'));
   const primary=editors.filter(x=>x.id==='prompt-textarea');
   const scoped=editors.filter(x=>x.closest('[data-type="unified-composer"],[data-testid="composer"],form'));
-  const candidates=primary.length?primary:scoped.length?scoped:editors;
+  const candidates=document.querySelector('[data-composer-markdown]')?modernEditors:primary.length?primary:scoped.length?scoped:editors;
   const e=candidates.length===1?candidates[0]:null;
   if(!e)return done('NO_UNIQUE_EDITOR_'+editors.length+'_'+primary.length+'_'+scoped.length);
   // Do not mutate any other candidate; submit still requires exact draft proof.
@@ -5091,7 +5179,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   };
   if(action==='picker-point'){
     if(emptyDraft()!=='EMPTY')return done('PICKER_DRAFT_NOT_EMPTY');
-    if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('PICKER_BUSY');
+    if([...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Ngừng"],button[aria-label="Dừng phản hồi"],button[aria-label="Stop"]')].some(visible))return done('PICKER_BUSY');
     if(pickerInventory().chosen)return done('PICKER_READY');
     const attach=b=>visible(b)&&!b.disabled&&!b.matches(':disabled')&&b.getAttribute('aria-disabled')!=='true'&&(
       b.matches('#composer-plus-btn,[data-testid="composer-plus-btn"],[data-testid="composer-attach-button"],[data-testid="attachment-button"]')||
@@ -5114,7 +5202,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
   }
   if(action==='stage'||action==='stage-test'||action==='stage-replay'||action==='restore-inline'||action==='restage-empty'){
     if(action==='stage-replay'&&emptyDraft()!=='EMPTY')return done('EXISTING_DRAFT');
-    if(action==='stage-replay'&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('EXISTING_DRAFT');
+    if(action==='stage-replay'&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Ngừng"],button[aria-label="Dừng phản hồi"],button[aria-label="Stop"]')].some(visible))return done('EXISTING_DRAFT');
     if(action==='stage-test'){const empty=emptyDraft();if(empty!=='EMPTY'&&(test||!empty.startsWith('DRAFT_PRESENT_')))return done('TEST_PREMUTATION_'+empty);}
     const stage=window.__ompPasteStageV1330;delete window.__ompPasteStageV1330;
     const restoring=action==='restore-inline', restaging=action==='restage-empty';
@@ -5274,7 +5362,7 @@ IFS= read -r -d '' TX_JS <<'OMP_TX_JS' || true
     // representation after the instruction expands the composer.
     if(!cardMatches(p.name))return done('WAIT_FILE_TILE');
     p.fileObserved=true;
-    if(p.replay&&!p.ack2&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"]')].some(visible))return done('SEND_DISABLED');
+    if(p.replay&&!p.ack2&&[...document.querySelectorAll('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Dừng tạo"],button[aria-label="Ngừng"],button[aria-label="Dừng phản hồi"],button[aria-label="Stop"]')].some(visible))return done('SEND_DISABLED');
     if(!read().trim()&&action==='chrome-send-first'&&!p.chromeFirst){
       insert(p.instruction);return done('FILE_AND_INSTRUCTION_STAGED');
     }
@@ -5366,6 +5454,35 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
     if(variants.some(t=>clean(t).split(/\r?\n/).some(l=>flat(l)===ackLine)))return true;
     return [...e.querySelectorAll('p,[role=paragraph]')].some(p=>!p.closest('pre,code,blockquote')&&flat(p.textContent)===ackLine);
   };
+
+  // Chrome's new ChatGPT DOM: scope to the unique active composer, not viewport
+  // visibility of virtualized messages. Never use a different chat as a receipt.
+  const ompModern=()=>{
+    if(!document.querySelector('[data-composer-markdown],[data-turn-key]'))return null;
+    const rendered=e=>!!e&&!e.closest('[hidden],[inert],[aria-hidden="true"]')&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
+    const eds=[...document.querySelectorAll('[data-composer-markdown]')].filter(e=>rendered(e)&&!e.closest('[data-floating-chat-surface]')&&e.isContentEditable);
+    const editor=eds.length===1?eds[0]:null, root=editor?.closest('[data-request-input-activity-root]'),form=editor?.closest('form[data-chatgpt-composer],form');
+    const turns=root?[...root.querySelectorAll('[data-turn-key]')].filter(t=>t.closest('[data-request-input-activity-root]')===root):[];
+    const text=e=>e?.textContent||'';
+    const accepted=t=>[...t.querySelectorAll('[data-user-message-bubble]')].filter(b=>!!b.closest('[data-accepted-prompt-id]')?.getAttribute('data-accepted-prompt-id'));
+    const final=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response][data-final-response] [data-response-body]')];
+    const responses=t=>[...t.querySelectorAll('[data-chatgpt-assistant-response]')];
+    const stop=form&&[...form.querySelectorAll('button')].some(b=>rendered(b)&&/^(ngừng|dừng(?: tạo| phản hồi)?|stop(?: generating| response)?)$/iu.test((b.getAttribute('aria-label')||b.title||'').trim()));
+    const complete=t=>!!form&&!stop&&t.querySelector('[data-talvt-turn-state]')?.getAttribute('data-talvt-turn-state')==='complete'&&final(t).some(b=>text(b).trim())&&![...t.querySelectorAll('[data-live-response-surface]')].some(rendered);
+    const cleanBody=e=>{const c=e.cloneNode(true);c.querySelectorAll('pre,code,blockquote,button,svg,[role="button"],[aria-hidden="true"]').forEach(n=>n.remove());return c;};
+    const lines=e=>{const c=cleanBody(e);const ps=[...c.querySelectorAll('p,[role=paragraph]')];return (ps.length?ps.map(p=>p.textContent||'').join('\n'):c.textContent||'').split(/\r?\n/).map(s=>s.replace(/[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,'').trim()).filter(Boolean);};
+    const id=e=>{const s=e?.getAttribute('data-chatgpt-selection-message-id')||e?.closest('[data-chatgpt-selection-message-id]')?.getAttribute('data-chatgpt-selection-message-id')||'-';return /^[A-Za-z0-9_-]{1,128}$/.test(s)?s:'-';};
+    return {turns,text,accepted,final,responses,complete,lines,id};
+  };
+
+  const modern=ompModern();
+  if(modern){
+    const matched=modern.turns.filter(t=>modern.accepted(t).some(b=>prompt(modern.text(b))));
+    const t=matched.at(-1);
+    const answer=t&&modern.responses(t).find(e=>modern.lines(e).some(l=>l===ackLine));
+    const state=matched.length>1?(answer?'DUPLICATE_ACK~'+modern.id(answer):'DUPLICATE~-'):answer?'ACK~'+modern.id(answer):t?'USER~-':'NOT_YET~-';
+    return state+'~'+Math.round(performance.now()-started)+'~u='+modern.turns.filter(t=>modern.accepted(t).length).length+',a='+modern.turns.reduce((n,t)=>n+modern.responses(t).length,0)+',matches='+matched.length+',raw='+modern.turns.length+',eligible='+modern.turns.length;
+  }
   for(const {e,r} of turns){
     if(r==='user'){
       users++;
@@ -5379,7 +5496,7 @@ IFS= read -r -d '' TX_RECEIPT_JS <<'OMP_TX_RECEIPT_JS' || true
   let fallback=false,bodyDuplicate=false;
   if(!ack){
     const lines=(document.body?.innerText||'').split(String.fromCharCode(10)).map(flat).filter(Boolean);
-    const draft=document.querySelector('#prompt-textarea,.ProseMirror');
+    const draft=document.querySelector('[data-composer-markdown],#prompt-textarea,.ProseMirror');
     if(!flat(draft?.value??draft?.innerText).includes(marker)){
       const headers=lines.map((l,i)=>l===marker&&/^===== OMP MULTIMEDIA BENCHMARK /.test(lines[i+1]||'')?i:-1).filter(i=>i>=0);
       const prompts=lines.map((l,i)=>l.startsWith(marker+' - ')&&/(ONE-TIME DELIVERY TEST ONLY|Analyze this OMP Self Optimize)/.test(l)?i:-1).filter(i=>i>=0);
@@ -6008,7 +6125,7 @@ omp_send_mouse_point(){
   omp_require_single_tab >>"$DIR/chrome-error.txt" || return 1
   IFS= read -r -d '' point <<'JS' || true
 (()=>{
-  const e=document.querySelector('#prompt-textarea,.ProseMirror');
+  const e=document.querySelector('[data-composer-markdown],#prompt-textarea,.ProseMirror');
   if(!e)return 'NO_EDITOR';
   const visible=b=>b.getClientRects().length>0&&getComputedStyle(b).visibility!=='hidden';
   const label=b=>[b.getAttribute('aria-label'),b.title,b.getAttribute('data-testid')].filter(Boolean).join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').toLowerCase();
