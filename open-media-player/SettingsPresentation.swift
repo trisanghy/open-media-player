@@ -890,7 +890,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             var step=phase
             let size=NSSize(width:760,height:500)
             let panel:OMPSettingsPanelWindow
-            let mountAfterSizing=parkedPanel != nil && Self.mountAfterSizingEnabled
+            let mountAfterSizing=Self.mountAfterSizingEnabled
             if let parked=parkedPanel{
                 parkedPanel=nil
                 panel=parked
@@ -921,9 +921,9 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             applyTheme(panel)
             OMPSettingsNativePhases.mark("independentPanelChrome",step)
             step=OMPSettingsNativePhases.clock()
-            // On reopen, attachment can change the parked panel geometry. Do
-            // not lay out the live settings graph at both sizes. Mount the
-            // real content synchronously after sizing, before foreground order.
+            // Both fresh and parked panels can synchronously lay out the live
+            // settings graph during attachment. Attach the empty host first,
+            // then mount real content after sizing, before foreground order.
             let settings=content(binding(model))
             let root=OMPIndependentSettingsContent(mountAfterSizing ? AnyView(EmptyView()):settings)
             OMPSettingsNativePhases.mark("independentContentBuild",step)
