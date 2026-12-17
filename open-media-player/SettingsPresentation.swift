@@ -877,6 +877,7 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
                 return
             }
             let phase=OMPSettingsNativePhases.clock()
+            var step=phase
             let size=NSSize(width:760,height:500)
             let panel=OMPSettingsPanelWindow(contentRect:NSRect(origin:.zero,size:size),
                 styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
@@ -900,16 +901,29 @@ private struct OMPIndependentSettingsAnchor:NSViewRepresentable{
             // Opaque independent native window; the SwiftUI content draws the cached artwork.
             panel.isOpaque=true
             applyTheme(panel)
+            OMPSettingsNativePhases.mark("independentPanelChrome",step)
+            step=OMPSettingsNativePhases.clock()
             let root=OMPIndependentSettingsContent(content(binding(model)))
+            OMPSettingsNativePhases.mark("independentContentBuild",step)
+            step=OMPSettingsNativePhases.clock()
             let host=OMPIndependentSettingsHosting(rootView:OMPIndependentSettingsRoot(model:root))
             if #available(macOS 13.0,*){host.sizingOptions=[]}
             panel.contentView=host
-            panel.setContentSize(size)
+            OMPSettingsNativePhases.mark("independentHostAttach",step)
+            step=OMPSettingsNativePhases.clock()
+            // The panel was initialized with this content size. Avoid a second
+            // AppKit resize/layout pass unless attachment actually changed it.
+            if panel.contentRect(forFrameRect:panel.frame).size != size{
+                panel.setContentSize(size)
+            }
+            OMPSettingsNativePhases.mark("independentContentSizing",step)
+            step=OMPSettingsNativePhases.clock()
             let origin=NSPoint(x:owner.frame.midX-panel.frame.width/2,y:owner.frame.midY-panel.frame.height/2)
             panel.setFrameOrigin(OMPPopupWindowPosition.restored("settings",size:panel.frame.size,fallback:origin,screen:owner.screen))
             self.root=root;self.panel=panel;mountedKey=key
             ownerClose=NotificationCenter.default.publisher(for:NSWindow.willCloseNotification,object:owner)
                 .sink{[weak self,weak model] _ in model?.presented=false;self?.schedule()}
+            OMPSettingsNativePhases.mark("independentPlacementAndOwnership",step)
             OMPSettingsNativePhases.mark("createIndependentHostingWindow",phase)
             let ordering=OMPSettingsNativePhases.clock()
             panel.ompPresentInForeground(owner:owner)
