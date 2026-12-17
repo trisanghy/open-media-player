@@ -25,25 +25,9 @@ private typealias OMPState<Value> = SwiftUI.State<Value>
 
 // A child panel is a real visible modal surface, not a synthetic sheet flag.
 // Keep the original sheet path available for comparison and rollback.
-class OMPUtilityWindow:NSWindow,NSWindowDelegate{
-    weak var logicalOwner:NSWindow?
-    var requestClose:(()->Void)?
+final class OMPSettingsPanelWindow:NSPanel{
     override var canBecomeKey:Bool{true}
-    override var canBecomeMain:Bool{false}
-    func windowShouldClose(_ sender:NSWindow)->Bool{
-        requestClose?()
-        return false
-    }
-    func configureUtility(owner:NSWindow){
-        logicalOwner=owner
-        delegate=self
-        level=owner.level
-        isReleasedWhenClosed=false
-        isExcludedFromWindowsMenu=true
-        collectionBehavior.insert(.fullScreenAuxiliary)
-    }
 }
-final class OMPSettingsPanelWindow:OMPUtilityWindow{}
 // Dialog positions are local to each window and restored in screen coordinates.
 enum OMPPopupWindowPosition{
     private static func key(_ id:String)->String{"media.window.position.v1."+id}
@@ -96,7 +80,9 @@ struct OMPSettingsTitleDrag:NSViewRepresentable{
 }
 // Movable child dialogs keep the existing modal ownership and dismissal
 // contract. The real AppKit titlebar handles dragging without stealing clicks.
-private final class OMPMovableDialogWindow:OMPUtilityWindow{}
+private final class OMPMovableDialogWindow:NSPanel{
+    override var canBecomeKey:Bool{true}
+}
 private struct OMPMovableDialogAnchor:NSViewRepresentable{
     @Binding var presented:Bool
     let id:String
@@ -154,17 +140,16 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 return
             }
             retryObserver=nil
-            // Mount once before showing the normal native window.
             let host=NSHostingController(rootView:content())
             if #available(macOS 13.0,*){host.sizingOptions=[]}
+            if #available(macOS 14.0,*){host.safeAreaRegions=[]}
             let work=(owner.screen ?? NSScreen.main)?.visibleFrame.size ?? size
             let bounds=NSSize(width:min(size.width,max(1,work.width-24)),height:min(size.height,max(1,work.height-56)))
-            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-            panel.title=title;panel.titleVisibility = .visible
-            panel.configureUtility(owner:owner)
-            panel.requestClose={[weak self] in self?.binding?.wrappedValue=false;self?.schedule()}
+            let panel=OMPMovableDialogWindow(contentRect:NSRect(origin:.zero,size:bounds),styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.title=title;panel.titleVisibility = .hidden;panel.isReleasedWhenClosed=false
             panel.isOpaque=false;panel.backgroundColor = .clear
-            panel.isMovable=true;panel.isMovableByWindowBackground=false
+            panel.isMovable=true;panel.isMovableByWindowBackground=id != "song-editor"
+            panel.hidesOnDeactivate=false;panel.isFloatingPanel=false
             panel.titlebarAppearsTransparent=true;panel.titlebarSeparatorStyle = .none
             panel.animationBehavior = .none
             panel.contentViewController=host
@@ -188,6 +173,7 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
                 if event.type == .keyDown && event.keyCode==53{return event}
                 return nil
             }
+            owner.addChildWindow(panel,ordered:.above)
             mountedKey=refreshKey
             panel.makeKeyAndOrderFront(nil)
         }
@@ -199,11 +185,11 @@ private struct OMPMovableDialogAnchor:NSViewRepresentable{
             moveObserver=nil;closeObserver=nil
             let parent=owner
             self.panel=nil;owner=nil;mountedKey=nil
+            parent?.removeChildWindow(panel)
             panel.orderOut(nil)
-            panel.logicalOwner=nil;panel.requestClose=nil
             host?.rootView=AnyView(EmptyView());host=nil
             panel.contentViewController=nil
-            if parent?.isVisible==true && NSApp.isActive && NSApp.keyWindow==nil{parent?.makeKey()}
+            if parent?.isVisible==true && NSApp.isActive{parent?.makeKey()}
             if notify{onDismiss()}
         }
         func stop(){
@@ -239,18 +225,10 @@ extension View{
 }
 extension NSWindow{
     var ompSettingsPanel:NSWindow?{
-        NSApp.windows.first{window in
-            guard let utility=window as? OMPSettingsPanelWindow else{return false}
-            return utility.logicalOwner === self && utility.isVisible
-        }
+        childWindows?.first{ $0 is OMPSettingsPanelWindow && $0.isVisible }
     }
-    var ompModalChild:NSWindow?{
-        attachedSheet ?? ompSettingsPanel ?? NSApp.windows.first{window in
-            guard let utility=window as? OMPMovableDialogWindow else{return false}
-            return utility.logicalOwner === self && utility.isVisible
-        }
-    }
-    var ompModalParent:NSWindow?{sheetParent ?? (self as? OMPUtilityWindow)?.logicalOwner}
+    var ompModalChild:NSWindow?{attachedSheet ?? ompSettingsPanel ?? childWindows?.first{$0 is OMPMovableDialogWindow && $0.isVisible}}
+    var ompModalParent:NSWindow?{sheetParent ?? ((self is OMPSettingsPanelWindow || self is OMPMovableDialogWindow) ? parent:nil)}
 }
 // Shared dismissal for native OMP sheets (including theme/a11y and nested dialogs).
 // Only intercept clicks on its own dimmed parent, never on another app,
@@ -448,7 +426,9 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
         // Native child-panel candidate; env override keeps exact sheet path.
         private let usePanel=ProcessInfo.processInfo.environment["OMP_SETTINGS_ENGINE"] != "sheet" &&
             !UserDefaults.standard.bool(forKey:"media.settings.useNativeSheet")
-        // A normal window must have its actual content before it is ordered in.
+        // Test attaching the lightweight empty host first. AppKit can force
+        // layout while ordering/attaching a window; avoid a live settings
+        // graph in that transaction. Retain the original order for A/B.
         private let mountAfterAttach=false
         weak var anchor:OMPSettingsNativeAnchorView?
         weak var parent:NSWindow?
@@ -481,7 +461,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             guard active,let model=presentation else{return}
             if ending{return}
             if !model.presented{
-                if usePanel,let window,let parent,window.ompModalParent === parent{
+                if usePanel,let window,let parent,window.parent === parent{
                     closePanel(window,owner:parent,animated:true)
                     return
                 }
@@ -503,7 +483,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 return
             }
             guard let owner=anchor?.window,let content else{return}
-            if let window,let parent,(parent.attachedSheet === window || (usePanel && window.ompModalParent === parent && window.isVisible)){
+            if let window,let parent,(parent.attachedSheet === window || (usePanel && window.parent === parent && window.isVisible)){
                 guard mountedKey != refreshKey else{return}
                 // Retain the current host during native dragging. Real preference
                 // changes are reconciled when movement settles.
@@ -552,7 +532,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 if #available(macOS 14.0,*),usePanel{host.safeAreaRegions=[]}
                 modal=usePanel ? makePanel():NSWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
                                styleMask:[.titled],backing:.buffered,defer:false)
-                modal.titleVisibility = usePanel ? .visible:.hidden
+                modal.titleVisibility = .hidden
                 modal.titlebarAppearsTransparent=true
                 modal.isReleasedWhenClosed=false
                 modal.contentViewController=host
@@ -605,16 +585,18 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             panel.setFrame(frame,display:false,animate:false)
             OMPSettingsNativePhases.mark("preparePanelGeometry",phase)
         }
-        private func makePanel()->OMPSettingsPanelWindow{
+        private func makePanel()->NSPanel{
             let panel=OMPSettingsPanelWindow(contentRect:NSRect(x:0,y:0,width:760,height:500),
-                styleMask:[.titled,.closable],backing:.buffered,defer:false)
-            panel.title=I18n.text("Settings")
-            panel.titleVisibility = .visible
+                styleMask:[.titled,.fullSizeContentView],backing:.buffered,defer:false)
+            panel.titleVisibility = .hidden
             panel.isMovable=true
             panel.isMovableByWindowBackground=false
             panel.titlebarAppearsTransparent=true
             panel.titlebarSeparatorStyle = .none
             panel.isReleasedWhenClosed=false
+            panel.isFloatingPanel=false
+            panel.hidesOnDeactivate=false
+            panel.becomesKeyOnlyIfNeeded=false
             panel.isOpaque=false
             panel.backgroundColor = .clear
             panel.animationBehavior = .none // explicit async fade below
@@ -656,11 +638,7 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
                 }
             OMPSettingsNativePhases.mark("panelGuards",stage)
             stage=OMPSettingsNativePhases.clock()
-            if let utility=panel as? OMPSettingsPanelWindow{
-                utility.configureUtility(owner:owner)
-                utility.title=I18n.text("Settings")
-                utility.requestClose={[weak self,weak model] in model?.presented=false;self?.schedule()}
-            }
+            owner.addChildWindow(panel,ordered:.above)
             OMPSettingsNativePhases.mark("panelAttachWindow",stage)
             if let mountRoot{
                 stage=OMPSettingsNativePhases.clock()
@@ -695,14 +673,14 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             let generation=panelAnimationGeneration,phase=OMPSettingsNativePhases.clock()
             let finish:()->Void={[weak self,weak panel,weak owner] in
                 guard let self,let panel,let owner,self.panelAnimationGeneration==generation else{return}
+                owner.removeChildWindow(panel)
                 panel.orderOut(nil)
-                if let utility=panel as? OMPUtilityWindow{utility.logicalOwner=nil;utility.requestClose=nil}
                 self.removePanelGuards()
                 self.parent=nil;self.ending=false
                 let unmount=OMPSettingsNativePhases.clock()
                 self.controller?.rootView=AnyView(EmptyView())
                 OMPSettingsNativePhases.mark("unmountRoot",unmount)
-                if owner.isVisible && NSApp.isActive && NSApp.keyWindow==nil{owner.makeKey()}
+                if owner.isVisible && NSApp.isActive{owner.makeKey()}
                 self.schedule()
             }
             finish()
@@ -715,9 +693,9 @@ private struct OMPNativeSettingsSheetAnchor:NSViewRepresentable{
             active=false;sheetObserver=nil
             panelAnimationGeneration += 1
             removePanelGuards()
-            if let parent,let window,usePanel,window.ompModalParent === parent{
+            if let parent,let window,usePanel,window.parent === parent{
                 OMPPopupWindowPosition.save(window,id:"settings")
-                if let utility=window as? OMPUtilityWindow{utility.logicalOwner=nil;utility.requestClose=nil}
+                parent.removeChildWindow(window)
             }
             if let parent,let window,parent.attachedSheet === window{ending=true;parent.endSheet(window)}
             window?.orderOut(nil)
