@@ -50,7 +50,8 @@ extension PlayerState{
         let remote=casting && !castPhotoMode
         let baseGain=remote ? castVolume:(systemVolumeActive ? 1.0 : max(0,min(1,volume)))
         // Do not drive renderer volume with transient local fade ramps.
-        let target:Int32=remote ? Int32((baseGain*100).rounded()):(startupPausePending ? 0:Int32((baseGain*seekGain*trackGain*100).rounded()))
+        let lanSilence = lanTVAudioActive && current?.kind == .music
+        let target:Int32=remote ? Int32((baseGain*100).rounded()):((startupPausePending || lanSilence) ? 0:Int32((baseGain*seekGain*trackGain*100).rounded()))
         guard let audio=player.audio else{return}
         if lastAppliedAudio === audio && lastAppliedAudioVolume == target{return}
         audio.volume=target
