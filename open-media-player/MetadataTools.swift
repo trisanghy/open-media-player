@@ -416,10 +416,9 @@ struct OMPAdvancedPhotoMetadata:View{
     }
     static func purgeCaches(){cache.removeAllObjects();misses.removeAll()}
     private static func storeLookup(title:String,artist:String,filename:String,duration:Double) async -> NSImage? {
-        let a=EnrichmentTools.artistKey(artist)
         let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
-        guard !titles.isEmpty,!a.isEmpty else{return nil}
-        let terms=Array(EnrichmentTools.artistQueries(artist).prefix(3)).map{title+" "+$0}+[EnrichmentTools.songKey(title)+" "+a]
+        guard !titles.isEmpty else{return nil}
+        let terms=EnrichmentTools.artworkSearchTerms(title:title,artist:artist,filename:filename)
         for (term,country) in terms.prefix(4).flatMap({term in ["VN","US"].map{(term,$0)}}) {
             guard !Task.isCancelled,let u=EnrichmentTools.url("https://itunes.apple.com/search",[("term",term),("country",country),("entity","song"),("limit","20")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["results"] as? [[String:Any]] else{continue}
@@ -469,10 +468,9 @@ struct OMPAdvancedPhotoMetadata:View{
         return nil
     }
     private static func deezerTrack(title:String,artist:String,filename:String,duration:Double) async -> NSImage? {
-        let a=EnrichmentTools.artistKey(artist)
         let titles=Set(EnrichmentTools.songTitles(title,filename,artist).map{EnrichmentTools.songKey($0)})
-        guard !a.isEmpty,!titles.isEmpty else{return nil}
-        for term in Array(EnrichmentTools.artistQueries(artist).prefix(3)).map({title+" "+$0})+[EnrichmentTools.songKey(title)+" "+a] {
+        guard !titles.isEmpty else{return nil}
+        for term in EnrichmentTools.artworkSearchTerms(title:title,artist:artist,filename:filename) {
             guard !Task.isCancelled,let u=EnrichmentTools.url("https://api.deezer.com/search",[("q",term),("limit","15")]),
                   let data=try? await EnrichmentTools.json(u,timeout:8),let rows=data["data"] as? [[String:Any]] else{continue}
             for row in rows {
@@ -550,9 +548,8 @@ struct OMPAdvancedPhotoMetadata:View{
         let clean=EnrichmentTools.songTitle(title.isEmpty ? filename:title)
         let artistKey=EnrichmentTools.artistKey(artist)
         let titleKey=EnrichmentTools.songKey(clean)
-        // Unknown performer must not match unrelated recordings by title alone.
-        guard !titleKey.isEmpty,!artistKey.isEmpty,!OMPLaunchFlags.ci else{return nil}
-        let key="strict-v2|"+titleKey+"|"+artistKey
+        guard !titleKey.isEmpty,!OMPLaunchFlags.ci else{return nil}
+        let key="artwork-v3|"+titleKey+"|"+artistKey
         if let image=cache.object(forKey:key as NSString){return image}
         if !force,let miss=misses[key],Date().timeIntervalSince(miss)<1800{return nil}
         guard pending<10 else{return nil}

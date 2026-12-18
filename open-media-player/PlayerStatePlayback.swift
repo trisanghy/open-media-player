@@ -668,6 +668,8 @@ extension PlayerState{
             }
             guard self.onlineMetadata,!Task.isCancelled,self.current?.id==id else{return}
             let duration=(try? await asset.load(.duration))?.seconds ?? 0
+            let artworkTitle=title,artworkArtist=performer
+            async let artwork:Void=self.refreshPlayingArtwork(item,title:artworkTitle,artist:artworkArtist,duration:duration,force:manual)
             if performer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[id]==nil,
                let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
                self.current?.id==id,self.onlineMetadata,!Task.isCancelled{
@@ -675,7 +677,6 @@ extension PlayerState{
             }
             guard self.current?.id==id,self.onlineMetadata,!Task.isCancelled else{return}
             let originalTitle=title,originalArtist=performer
-            async let artwork:Void=self.refreshPlayingArtwork(item,title:originalTitle,artist:originalArtist,duration:duration,force:manual)
             async let portrait:Void=self.refreshPlayingPortrait(item,artist:originalArtist)
             if self.selectedLyrics[id]==nil,(manual || (self.lyrics.isEmpty && self.plainLyrics.isEmpty)) {
                 let filename=self.metadataOverrides[id] != nil ? title:item.url.deletingPathExtension().lastPathComponent
@@ -700,7 +701,7 @@ extension PlayerState{
             }
             _ = await artwork
             _ = await portrait
-            if OMPSongArt.load(id)==nil,!Task.isCancelled,(title != originalTitle || performer != originalArtist){
+            if OMPSongArt.load(id)==nil,!Task.isCancelled,(title != artworkTitle || performer != artworkArtist){
                 await self.refreshPlayingArtwork(item,title:title,artist:performer,duration:duration)
             }
             if self.cover==nil,!Task.isCancelled,self.onlineMetadata,let portrait=await OMPCoverLookup.artistFallback(performer),self.current?.id==id,!Task.isCancelled{self.rememberArtistArtwork(portrait,item)}
