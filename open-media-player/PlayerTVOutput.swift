@@ -833,7 +833,7 @@ input[type=range]:focus{box-shadow:0 0 0 4px rgba(196,203,225,.28)}#seek{flex:1}
 @media(prefers-reduced-motion:reduce){#cover{transition:none}}
 </style></head><body><div id="bg"></div><div id="shade"></div>
 <section id="pair"><div class="pair-card"><div class="logo"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="5" width="28" height="19" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M13 11l8 4-8 4z" fill="currentColor"/><path d="M11 28h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div><div class="eyebrow">TV Receiver</div><h1>Open Media Player</h1><p>Nhập mã 6 số hiển thị trên máy tính.</p><input id="pin" type="tel" maxlength="6" inputmode="numeric" autocomplete="off" placeholder="000000" aria-label="Mã kết nối 6 số"><button id="join">Kết nối</button><div id="err" role="status"></div><div id="hint">Mạng nội bộ · Không cần tài khoản</div></div></section>
-<section id="main"><div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyricsWrap"><div id="lyrics"></div></div><canvas id="wave" width="900" height="140"></canvas><audio id="audio" preload="auto"></audio></div><div id="transport"><div id="timeline"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Tua nhạc"><span id="remaining">-0:00</span></div><div id="actions"><div id="leftActions"><span id="msg" role="status"></span></div><div id="middleActions"><button type="button" id="prev" class="ctrl " aria-label="Bài trước" title="Bài trước"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14m14-14L7 12l12 7z" fill="currentColor"/></svg></button><button type="button" id="play" class="ctrl primary" aria-label="Phát / Tạm dừng" title="Phát / Tạm dừng"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playGlyph" d="M8 5l12 7-12 7z"/></svg></button><button type="button" id="next" class="ctrl " aria-label="Bài tiếp" title="Bài tiếp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l12 7-12 7z" fill="currentColor"/></svg></button></div><div id="rightActions"><button id="mute" class="ctrl" aria-label="Tắt tiếng trình phát" title="Tắt tiếng trình phát">♪</button><input id="volume" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Âm lượng trình phát" title="Âm lượng trình phát (không phải âm lượng hệ thống TV)"><button id="listen">Âm thanh TV</button></div></div><span id="version">TV · R7</span></div></section>
+<section id="main"><div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><h1 id="title"></h1><div id="artist"></div></div><div id="right"><div id="lyricsWrap"><div id="lyrics"></div></div><canvas id="wave" width="900" height="140"></canvas><audio id="audio" preload="auto"></audio></div><div id="transport"><div id="timeline"><span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Tua nhạc"><span id="remaining">-0:00</span></div><div id="actions"><div id="leftActions"><span id="msg" role="status"></span></div><div id="middleActions"><button type="button" id="prev" class="ctrl " aria-label="Bài trước" title="Bài trước"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14m14-14L7 12l12 7z" fill="currentColor"/></svg></button><button type="button" id="play" class="ctrl primary" aria-label="Phát / Tạm dừng" title="Phát / Tạm dừng"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playGlyph" d="M8 5l12 7-12 7z"/></svg></button><button type="button" id="next" class="ctrl " aria-label="Bài tiếp" title="Bài tiếp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v14M5 5l12 7-12 7z" fill="currentColor"/></svg></button></div><div id="rightActions"><button id="mute" class="ctrl" aria-label="Tắt tiếng trình phát" title="Tắt tiếng trình phát">♪</button><input id="volume" type="range" min="0" max="1" step="0.05" value="0.8" aria-label="Âm lượng trình phát" title="Âm lượng trình phát (không phải âm lượng hệ thống TV)"><button id="listen">Âm thanh TV</button></div></div><span id="version">TV · R8</span></div></section>
 <script>
 (function(){'use strict';
 var $=function(x){return document.getElementById(x)},token='',snapshot=null,anchor=0,busy=false,pairing=false,listen=true,audioKey='',audio=$('audio'),coverKey='',pendingCover='',lyricKey='',nodes=[],active=-2,rows=[],clock=0,frameAt=0,targets=[],levels=[],visible=false,epoch=0,audioAttempt=false,audioBlocked=false;
@@ -847,8 +847,8 @@ pairing=true;$('join').disabled=true;$('join').textContent='Đang kết nối…
 req('/pair/'+p,'POST',function(status,value){pairing=false;$('join').disabled=false;$('join').textContent='Kết nối';if(status!==200){$('err').textContent=status===403?'Mã không đúng hoặc đã hết hiệu lực.':status===429?'Thử lại sau một phút.':'Không kết nối được. Thử lại.';return}token=value;listen=true;autoStart=true;routeGranted=false;listenLabel('Âm thanh TV · Đang kết nối');try{localStorage.setItem("omp-tv-token-v2",token)}catch(e){}epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()})}
 $('join').onclick=pair;$('pin').onkeydown=function(e){if(e.key==='Enter'||e.keyCode===13){e.preventDefault();pair()}};$('pin').oninput=function(){this.value=this.value.replace(/\D/g,'').slice(0,6)};
 function setBands(b){for(var j=0;j<64;j++)targets[j]=b&&isFinite(b[j])?Math.max(0,Math.min(1,b[j])):0}
-var lyricScroll=null,lyricViewportHeight=-1,lyricViewportWidth=-1;
-var lyricMotion=window.matchMedia?window.matchMedia('(prefers-reduced-motion: reduce)'):null;
+// Keep text stationary on TV WebViews. Animated scroll/opacity can leave stale glyphs.
+var lyricViewportHeight=-1,lyricViewportWidth=-1,lastLyricTime=null;
 function measureLyrics(){
  var wrap=$('lyricsWrap'),box=$('lyrics'),h=wrap.clientHeight,w=wrap.clientWidth;
  lyricViewportHeight=h;lyricViewportWidth=w;
@@ -857,31 +857,39 @@ function measureLyrics(){
 }
 function buildLyrics(s){
  var list=s.lyrics||[],key=JSON.stringify([s.track||s.title,s.plain,list]);if(key===lyricKey)return;
- lyricKey=key;rows=list;active=-2;nodes=[];lyricScroll=null;
+ lyricKey=key;rows=list;active=-2;nodes=[];lastLyricTime=null;
  var box=$('lyrics');box.textContent='';
  var frag=document.createDocumentFragment(),source=rows.length?rows.map(function(x){return x.text}):(s.plain?s.plain.split('\n').filter(function(x){return x.trim()}):['Chưa có lời đồng bộ']);
  source.forEach(function(text){var node=document.createElement('div');node.className=rows.length?'line':'line plain';node.textContent=text;frag.appendChild(node);nodes.push(node)});
- box.appendChild(frag);measureLyrics();$('lyricsWrap').scrollTop=0;setLine(-1,true)
-}
-function stepLyricScroll(now){
- if(!lyricScroll)return;
- var move=lyricScroll,p=Math.min(1,Math.max(0,(now-move.start)/move.duration)),ease=1-Math.pow(1-p,3);
- $('lyricsWrap').scrollTop=Math.round(move.from+(move.to-move.from)*ease);
- if(p>=1)lyricScroll=null;
+ box.appendChild(frag);measureLyrics();if(!rows.length)$('lyricsWrap').scrollTop=0
 }
 function setLine(index,instant){
  if(index===active&&!instant)return;
  var wrap=$('lyricsWrap'),old=active;
  if(old>=-1&&rows.length){for(var k=Math.max(0,old-1);k<=Math.min(nodes.length-1,old+1);k++)nodes[k].className='line'}
- active=index;if(!nodes.length){lyricScroll=null;return}
- if(rows.length){for(var j=Math.max(0,index-1);j<=Math.min(nodes.length-1,index+1);j++)nodes[j].className='line '+(j===index?'active':'near')}
- var node=nodes[Math.max(0,Math.min(nodes.length-1,index))];
- var target=rows.length?Math.round(node.offsetTop+node.offsetHeight*.5-wrap.clientHeight*.42):0;
- target=Math.max(0,Math.min(target,Math.max(0,wrap.scrollHeight-wrap.clientHeight)));
- if(instant||old===-2||Math.abs(index-old)>4||(lyricMotion&&lyricMotion.matches)){lyricScroll=null;wrap.scrollTop=target}
- else{lyricScroll={from:wrap.scrollTop,to:target,start:performance.now(),duration:620}}
+ active=index;if(!nodes.length||!rows.length)return;
+ for(var j=Math.max(0,index-1);j<=Math.min(nodes.length-1,index+1);j++)nodes[j].className='line '+(j===index?'active':'near');
+ var node=nodes[Math.max(0,Math.min(nodes.length-1,index))],h=wrap.clientHeight;
+ var top=node.offsetTop-wrap.scrollTop,bottom=top+node.offsetHeight;
+ // Only reposition once when the active row leaves the reading band or after a seek/resize.
+ // No per-frame scroll animation, no transforms, no changing text geometry.
+ if(instant||old===-2||Math.abs(index-old)>4||top<h*.12||bottom>h*.78){
+  var target=Math.round(node.offsetTop+node.offsetHeight*.5-h*.42);
+  target=Math.max(0,Math.min(target,Math.max(0,wrap.scrollHeight-h)));
+  if(wrap.scrollTop!==target)wrap.scrollTop=target;
+ }
 }
-window.addEventListener('resize',function(){if(visible){measureLyrics();setLine(active,true)}});
+function refreshLyricViewport(){
+ var wrap=$('lyricsWrap');
+ if(wrap.clientHeight!==lyricViewportHeight||wrap.clientWidth!==lyricViewportWidth){measureLyrics();if(active>=-1)setLine(active,true)}
+}
+window.addEventListener('resize',function(){if(visible)refreshLyricViewport()});
+function lyricTime(t,s){
+ // Suppress only small backwards clock corrections during continuous playback.
+ // Explicit seeks, pause, new tracks and larger rewinds must remain responsive.
+ if(s.playing&&lastLyricTime!==null&&t<lastLyricTime&&lastLyricTime-t<=.65)return lastLyricTime;
+ lastLyricTime=t;return t;
+}
 function activeLine(t){var low=0,high=rows.length;while(low<high){var mid=(low+high)>>1;if(rows[mid].t<=t)low=mid+1;else high=mid}return low-1}
 function listenLabel(text){$('listen').textContent=text;$('listen').className=listen?'on':''}
 function clampVolume(v){return Math.max(0,Math.min(1,Number(v)||0))}
@@ -900,9 +908,9 @@ audio.onerror=function(){audioAttempt=false;audioBlocked=true;routeGranted=false
 audio.onloadedmetadata=function(){if(listen&&snapshot){try{audio.currentTime=clock}catch(e){}poll()}};
 function clearCover(){coverKey='';pendingCover='';$('cover').className='';$('cover').removeAttribute('src');$('bg').style.backgroundImage='none';$('note').style.display='flex'}
 function updateCover(key){if(!key){if(coverKey||pendingCover)clearCover();return}if(key===coverKey||key===pendingCover)return;pendingCover=key;var session=epoch;req('/cover','GET',function(c,b){if(session!==epoch||pendingCover!==key)return;if(c!==200||!b){pendingCover='';return}var src='data:image/jpeg;base64,'+b,im=new Image();im.onload=function(){if(session!==epoch||pendingCover!==key)return;pendingCover='';if(!snapshot||snapshot.cover!==key)return;coverKey=key;$('cover').src=src;$('cover').className='ready';$('note').style.display='none';$('bg').style.backgroundImage='url('+src+')'};im.onerror=function(){if(session===epoch&&pendingCover===key)pendingCover=''};im.src=src})}
-function resetPair(){try{localStorage.removeItem('omp-tv-token-v2');sessionStorage.removeItem('omp-tv-token')}catch(e){}epoch++;visible=false;commandBusy=false;pendingVolume=null;volumeEditing=false;holdVolumeUntil=0;token='';snapshot=null;lyricKey='';active=-2;lyricScroll=null;setBands(null);clearCover();audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;routeGranted=false;autoStart=false;audioAttempt=false;audioBlocked=false;listenLabel('Âm thanh TV');$('pair').style.display='flex';$('main').style.display='none';$('err').textContent='Kết nối hết hạn. Nhập mã mới.';$('pin').value='';$('pin').focus()}
+function resetPair(){try{localStorage.removeItem('omp-tv-token-v2');sessionStorage.removeItem('omp-tv-token')}catch(e){}epoch++;visible=false;commandBusy=false;pendingVolume=null;volumeEditing=false;holdVolumeUntil=0;token='';snapshot=null;lyricKey='';active=-2;lastLyricTime=null;setBands(null);clearCover();audio.pause();audio.removeAttribute('src');audio.load();audioKey='';listen=false;routeGranted=false;autoStart=false;audioAttempt=false;audioBlocked=false;listenLabel('Âm thanh TV');$('pair').style.display='flex';$('main').style.display='none';$('err').textContent='Kết nối hết hạn. Nhập mã mới.';$('pin').value='';$('pin').focus()}
 function formatTime(t){t=Math.max(0,Math.floor(t||0));return Math.floor(t/60)+':'+('0'+t%60).slice(-2)}
-function command(name,value){if(commandBusy||!snapshot||!snapshot.music)return;commandBusy=true;var session=epoch;req('/control/'+name+(typeof value==='number'?'/'+value.toFixed(3):''),'POST',function(status){if(session!==epoch)return;commandBusy=false;if(status===401){resetPair();return}if(status!==200){$('msg').textContent='Không thực hiện được';holdSeekUntil=0;holdVolumeUntil=0}setTimeout(flushVolume,85);poll()})}
+function command(name,value){if(commandBusy||!snapshot||!snapshot.music)return;commandBusy=true;var session=epoch;req('/control/'+name+(typeof value==='number'?'/'+value.toFixed(3):''),'POST',function(status){if(session!==epoch)return;commandBusy=false;if(status===401){resetPair();return}if(status!==200){$('msg').textContent='Không thực hiện được';holdSeekUntil=0;holdVolumeUntil=0}else if(name==='seek'){lastLyricTime=null;}setTimeout(flushVolume,85);poll()})}
 function togglePlay(){if(snapshot)command(snapshot.playing?'pause':'play')}
 $('play').onclick=togglePlay;$('prev').onclick=function(){command('previous')};$('next').onclick=function(){command('next')};
 $('seek').oninput=function(){seekEditing=true;$('elapsed').textContent=formatTime(+this.value);$('remaining').textContent='-'+formatTime((snapshot?snapshot.duration:0)-this.value)};
@@ -936,14 +944,14 @@ $('play').setAttribute('aria-label',s.playing?'Tạm dừng':'Phát');if(!seekEd
 function poll(){if(busy||!token)return;busy=true;var sent=performance.now(),session=epoch;req('/state','GET',function(status,value){busy=false;if(session!==epoch)return;if(status===401){resetPair();return}if(status!==200){snapshot=null;setBands(null);routeGranted=false;audio.muted=true;audio.pause();$('msg').textContent='Mất kết nối · đang thử lại';return}
 try{var s=JSON.parse(value),now=performance.now(),previous=snapshot,changed=!previous||previous.track!==s.track||previous.title!==s.title;var elapsed=Math.max(0,s.elapsed+(s.playing?Math.min(.12,(now-sent)/2000)*s.speed:0)),predicted=previous?clock:elapsed;
 routeGranted=!!s.tvAudio&&listen&&!audioBlocked&&audioKey===s.audio;if(routeGranted)autoStart=false;if(!routeGranted)audio.muted=true;snapshot=s;anchor=now;if(changed||!s.playing||!previous.playing||Math.abs(predicted-elapsed)>.65){clock=elapsed}else{clock=predicted+(elapsed-predicted)*.22}
-if(changed){clearCover();setBands(null);holdSeekUntil=0;seekEditing=false;for(var k=0;k<levels.length;k++)levels[k]=0}buildLyrics(s);setBands(s.playing?s.bands:null);updateControls(s);syncAudio(s,elapsed);flushVolume();
+if(changed){clearCover();setBands(null);holdSeekUntil=0;seekEditing=false;lastLyricTime=null;for(var k=0;k<levels.length;k++)levels[k]=0}if(!previous||!s.playing||!previous.playing||Math.abs(predicted-elapsed)>.65)lastLyricTime=null;buildLyrics(s);refreshLyricViewport();setBands(s.playing?s.bands:null);updateControls(s);syncAudio(s,elapsed);flushVolume();
 var title=s.music?s.title:'Open Media Player';if($('title').textContent!==title)$('title').textContent=title;if($('artist').textContent!==s.artist)$('artist').textContent=s.artist;var msg=s.music?(s.playing?'':'Tạm dừng'):'Đang chờ nhạc';if($('msg').textContent!==msg)$('msg').textContent=msg;updateCover(s.cover)
 }catch(e){snapshot=null;setBands(null);routeGranted=false;audio.muted=true;audio.pause()}})}
 function draw(dt){var max=0;for(var i=0;i<64;i++){var tau=targets[i]>levels[i] ? .085 : .18;levels[i]+=(targets[i]-levels[i])*(1-Math.exp(-dt/tau));if(levels[i]<.0005)levels[i]=0;max=Math.max(max,levels[i])}
 ctx.clearRect(0,0,canvas.width,canvas.height);if(max<.002)return;var w=canvas.width,h=canvas.height,dx=w/63,points=[];
 for(var k=0;k<64;k++){var edge=Math.sin(Math.PI*k/63);points.push([k*dx,h-6-levels[k]*(h-14)*(.45+.55*edge)])}
 ctx.beginPath();ctx.moveTo(points[0][0],points[0][1]);for(var j=1;j<points.length-1;j++){ctx.quadraticCurveTo(points[j][0],points[j][1],(points[j][0]+points[j+1][0])*.5,(points[j][1]+points[j+1][1])*.5)}ctx.lineTo(points[63][0],points[63][1]);ctx.strokeStyle=gradient;ctx.lineWidth=2.2;ctx.lineCap='round';ctx.stroke();ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();ctx.globalAlpha=.14;ctx.fillStyle=gradient;ctx.fill();ctx.globalAlpha=1}
-function frame(now){requestAnimationFrame(frame);var dt=frameAt?Math.min(.08,Math.max(0,(now-frameAt)/1000)):0;frameAt=now;if(!visible)return;var wrap=$('lyricsWrap');if(wrap.clientHeight!==lyricViewportHeight||wrap.clientWidth!==lyricViewportWidth){measureLyrics();setLine(active,true)}if(snapshot){var s=snapshot;if(s.playing&&now-anchor<1200)clock+=dt*(s.speed||1);var t=listen&&audioKey===s.audio&&audio.readyState>=2&&!audio.paused?audio.currentTime:clock;if(rows.length)setLine(activeLine(t+s.offset),false);if(!seekEditing&&now>holdSeekUntil&&now-lastProgressAt>80){lastProgressAt=now;$('seek').value=Math.min(s.duration||0,Math.max(0,t));$('elapsed').textContent=formatTime(t);$('remaining').textContent='-'+formatTime((s.duration||0)-t)}}stepLyricScroll(now);draw(dt)}
+function frame(now){requestAnimationFrame(frame);var dt=frameAt?Math.min(.08,Math.max(0,(now-frameAt)/1000)):0;frameAt=now;if(!visible)return;if(snapshot){var s=snapshot;if(s.playing&&now-anchor<1200)clock+=dt*(s.speed||1);var t=routeGranted&&listen&&!audioBlocked&&audioKey===s.audio&&audio.readyState>=2&&!audio.paused?audio.currentTime:clock;if(rows.length)setLine(activeLine(lyricTime(t,s)+s.offset),false);if(!seekEditing&&now>holdSeekUntil&&now-lastProgressAt>80){lastProgressAt=now;$('seek').value=Math.min(s.duration||0,Math.max(0,t));$('elapsed').textContent=formatTime(t);$('remaining').textContent='-'+formatTime((s.duration||0)-t)}}draw(dt)}
 try{var saved=localStorage.getItem('omp-tv-token-v2');if(saved){token=saved;listen=true;routeGranted=false;listenLabel('Âm thanh TV · Đang kết nối');epoch++;visible=true;$('pair').style.display='none';$('main').style.display='block';poll()}}catch(e){}
 ensureFullscreen();
 setInterval(poll,140);requestAnimationFrame(frame);
