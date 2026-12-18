@@ -270,6 +270,8 @@ final class PlayerState: ObservableObject {
     var lastAppliedAudioVolume:Int32?
     // Session-only LAN receiver routing; never persist or alter macOS hardware volume.
     var lanTVAudioActive=false
+    // Distinguish an actual music seek from transient receiver clock corrections.
+    var lanLyricSeekRevision=UUID()
     @Published var autoFindSubtitles = UserDefaults.standard.object(forKey:"media.autoFindSubtitles") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoFindSubtitles,forKey:"media.autoFindSubtitles") }
     }

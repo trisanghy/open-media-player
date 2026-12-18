@@ -111,6 +111,7 @@ extension PlayerState{
         disarmStartupNativeLoss()
         defer{restoreRegularPollingAfterAction()}
         guard canSeek else{return}
+        if current?.kind == .music{lanLyricSeekRevision=UUID()}
         if Self.fieldTraceEnabled,current?.kind == .video,current?.url.isFileURL == true{
             let times=String(format:"uptime=%.3f clock=%.3f target=%.3f",ProcessInfo.processInfo.systemUptime,Double(player.time.intValue)/1000,target)
             NSLog("%@","OMP_FIELD_TRACE seek "+times+" native=\(player.hasVideoOut ? 1:0) cpu=\(useFrameOutput ? 1:0)")
