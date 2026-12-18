@@ -348,6 +348,13 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     private var window:NSWindow?
     private weak var state:PlayerState?
     private var listener:NWListener?
+    // Network.framework cancels listeners asynchronously. Keep the retiring
+    // instance alive until its cancelled event; never bind concurrently.
+    private var retiringLANListener:NWListener?
+    private var lanStartGeneration=UUID()
+    private var pendingLANStart:(()->Void)?
+    private var lanRetryWork:DispatchWorkItem?
+    private var lastOwnedLANAddress:String?
     private var connections:[UUID:NWConnection]=[:]
     private var audioRequests=Set<UUID>()
     private var audioTrackID=""
@@ -494,7 +501,7 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         return best
     }
     var startupLANRestoreNeeded:Bool{
-        !OMPLaunchFlags.ci && UserDefaults.standard.bool(forKey:Self.enabledKey) && listener==nil
+        !OMPLaunchFlags.ci && UserDefaults.standard.bool(forKey:Self.enabledKey) && listener==nil && retiringLANListener==nil && pendingLANStart==nil && lanRetryWork==nil
     }
     func restoreLAN(state:PlayerState){
         guard startupLANRestoreNeeded else{return}
@@ -512,6 +519,33 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
     }
     func startLAN(state:PlayerState){
         stopLAN()
+        status="Starting TV Receiver / Đang mở kết nối"
+        scheduleLANStart(state:state,generation:lanStartGeneration,attempt:0,delay:0)
+    }
+    // All calls and Network.framework callbacks run on the main queue. A
+    // generation invalidates delayed work after a new start or explicit stop.
+    private func scheduleLANStart(state:PlayerState,generation:UUID,attempt:Int,delay:TimeInterval){
+        guard lanStartGeneration==generation else{return}
+        lanRetryWork?.cancel()
+        let work=DispatchWorkItem{[weak self,weak state] in
+            guard let self,let state,self.lanStartGeneration==generation else{return}
+            self.lanRetryWork=nil
+            self.openLANWhenStopped(state:state,generation:generation,attempt:attempt)
+        }
+        lanRetryWork=work
+        if delay>0{DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:work)}
+        else{work.perform()}
+    }
+    private func openLANWhenStopped(state:PlayerState,generation:UUID,attempt:Int){
+        guard lanStartGeneration==generation,listener==nil else{return}
+        if retiringLANListener != nil{
+            pendingLANStart={[weak self,weak state] in
+                guard let self,let state,self.lanStartGeneration==generation else{return}
+                self.openLANWhenStopped(state:state,generation:generation,attempt:attempt)
+            }
+            return
+        }
+        pendingLANStart=nil
         guard let ip=Self.localAddress(),let host=IPv4Address(ip),let port=NWEndpoint.Port(rawValue:Self.receiverPort) else{status="No private LAN IPv4 address found / Không tìm thấy IP mạng nội bộ";return}
         self.state=state
         let defaults=UserDefaults.standard
@@ -524,16 +558,29 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
         failures=0;failureWindow=Date();lastControlTime=0
         do{
             let parameters=NWParameters.tcp
+            // Reuse only an endpoint this instance previously bound successfully;
+            // a cold start must not opt into sharing another process's listener.
+            parameters.allowLocalEndpointReuse = lastOwnedLANAddress==ip
             parameters.requiredLocalEndpoint = .hostPort(host:.ipv4(host),port:port)
             let server=try NWListener(using:parameters)
             listener=server;status="Starting TV Receiver / Đang mở kết nối"
-            server.stateUpdateHandler={[weak self,weak server] event in
-                guard let self,let server,self.listener===server else{return}
+            server.stateUpdateHandler={[weak self,weak server,weak state] event in
+                guard let self,let server else{return}
+                if case .cancelled=event,self.retiringLANListener===server{
+                    self.retiringLANListener=nil
+                    let next=self.pendingLANStart;self.pendingLANStart=nil;next?()
+                    return
+                }
+                guard self.listener===server,self.lanStartGeneration==generation else{return}
+                guard let state else{self.stopLAN();return}
                 switch event{
                 case .ready:
-                    if let port=server.port{self.address="http://\(ip):\(port.rawValue)";self.status="Open this address on TV / Mở địa chỉ này trên TV";UserDefaults.standard.set(true,forKey:Self.enabledKey)}
+                    if let port=server.port{self.lastOwnedLANAddress=ip;self.address="http://\(ip):\(port.rawValue)";self.status="Open this address on TV / Mở địa chỉ này trên TV";UserDefaults.standard.set(true,forKey:Self.enabledKey)}
                 case .failed(let error):
-                    self.stopLAN();self.status="TV Receiver port \(Self.receiverPort): "+error.localizedDescription
+                    self.handleLANStartFailure(error,state:state,generation:generation,attempt:attempt)
+                case .waiting(let error):
+                    // Some Network.framework versions report bind conflicts as waiting.
+                    if case .posix(.EADDRINUSE)=error{self.handleLANStartFailure(error,state:state,generation:generation,attempt:attempt)}
                 default:break
                 }
             }
@@ -545,7 +592,18 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
                 DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in if let self,!self.audioRequests.contains(id){self.finish(id)}}
             }
             server.start(queue:.main)
-        }catch{stopLAN();status=error.localizedDescription}
+        }catch{handleLANStartFailure(error,state:state,generation:generation,attempt:attempt)}
+    }
+    private func handleLANStartFailure(_ error:Error,state:PlayerState,generation:UUID,attempt:Int){
+        guard lanStartGeneration==generation else{return}
+        retireLANListener();clearLANSession()
+        // A real external port conflict remains an error. Only retry transient
+        // EADDRINUSE, with a bounded backoff and no alternate/random port.
+        let delays:[TimeInterval]=[0.25,0.5,1,2,3]
+        if let networkError=error as? NWError,case .posix(.EADDRINUSE)=networkError,attempt<delays.count{
+            status="Đang chờ giải phóng cổng \(Self.receiverPort) / Waiting for port (\(attempt+1)/\(delays.count))"
+            scheduleLANStart(state:state,generation:generation,attempt:attempt+1,delay:delays[attempt])
+        }else{status="TV Receiver port \(Self.receiverPort): "+error.localizedDescription}
     }
     // A paired receiver polling /state renews a short lease. An enabled
     // LAN listener alone must not decode PCM or wake the CPU 20 times/second.
@@ -609,11 +667,20 @@ final class OMPTVOutput:NSObject,ObservableObject,NSWindowDelegate{
            state.userPausedPlayback || state.player.state == .paused || state.player.state == .stopped || state.player.state == .ended{state.toggle()}
         return true
     }
+    private func retireLANListener(){
+        guard let server=listener else{return}
+        listener=nil;retiringLANListener=server
+        server.cancel()
+    }
     func stopLAN(){
+        lanStartGeneration=UUID()
+        lanRetryWork?.cancel();lanRetryWork=nil;pendingLANStart=nil
+        retireLANListener();clearLANSession()
+    }
+    private func clearLANSession(){
         releaseLANAudio()
         spectrumGeneration=UUID();spectrumTask?.cancel();spectrumTask=nil
         spectrumTrackID=nil;lastSpectrumRequest = -Double.infinity
-        listener?.cancel();listener=nil
         for connection in connections.values{connection.cancel()}
         connections.removeAll();audioRequests.removeAll();audioTrackID="";audioKey="";address="";code="";token="";status="";state=nil
         coverIdentity=nil;coverData="";levels=Array(repeating:0,count:64)
