@@ -2,13 +2,10 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace OpenMediaPlayer;
 
-/// <summary>
-/// Keeps the native Windows caption in the same palette as the WPF surface.
-/// WPF otherwise leaves the non-client caption white on dark themes.
-/// </summary>
 static class WindowChromeTheme
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
@@ -33,7 +30,18 @@ static class WindowChromeTheme
     public static void Apply(Window window)
     {
         if (!OperatingSystem.IsWindows()) return;
-        if (PresentationSource.FromVisual(window) is not HwndSource source) return;
+
+        var handle = new WindowInteropHelper(window).Handle;
+        if (handle == IntPtr.Zero)
+        {
+            // WPF dialogs often call Apply before their HWND exists. Retry after
+            // SourceInitialized/Loaded so the native caption receives the same
+            // surface color as the client area.
+            window.Dispatcher.BeginInvoke(
+                DispatcherPriority.Loaded,
+                new Action(() => Apply(window)));
+            return;
+        }
 
         var fallback = Color.FromRgb(38, 37, 45);
         var surface = (window.Background as SolidColorBrush)?.Color ?? fallback;
@@ -44,15 +52,14 @@ static class WindowChromeTheme
         int border = ToColorRef(surface);
         int text = ToColorRef(ink);
 
-        Set(source.Handle, DwmwaUseImmersiveDarkMode, ref darkMode);
-        Set(source.Handle, DwmwaCaptionColor, ref caption);
-        Set(source.Handle, DwmwaBorderColor, ref border);
-        Set(source.Handle, DwmwaTextColor, ref text);
+        Set(handle, DwmwaUseImmersiveDarkMode, ref darkMode);
+        Set(handle, DwmwaCaptionColor, ref caption);
+        Set(handle, DwmwaBorderColor, ref border);
+        Set(handle, DwmwaTextColor, ref text);
     }
 
     private static void Set(IntPtr hwnd, int attribute, ref int value) =>
         _ = DwmSetWindowAttribute(hwnd, attribute, ref value, sizeof(int));
 
-    // DWM expects a COLORREF (0x00BBGGRR), not WPF's ARGB order.
     private static int ToColorRef(Color color) => color.R | (color.G << 8) | (color.B << 16);
 }
