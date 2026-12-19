@@ -262,8 +262,11 @@ static class PopupTheme
         foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
             StyleTree(child, foreground, accent, field, border);
 
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-            StyleTree(VisualTreeHelper.GetChild(node, i), foreground, accent, field, border);
+        if (node is Visual)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                StyleTree(VisualTreeHelper.GetChild(node, i), foreground, accent, field, border);
+        }
     }
 
     private static void StyleButton(Button button)
