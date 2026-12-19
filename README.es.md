@@ -71,7 +71,7 @@ Interfaz: catálogos completos en inglés y vietnamita; español, chino, japoné
 **Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
 Descarga, verificación SHA-256, instalación y arranque automáticos, sin compilar.
