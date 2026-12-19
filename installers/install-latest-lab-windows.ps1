@@ -1,69 +1,88 @@
-# Install the newest published Open Media Player Lab Windows x64 build.
-# Lab is intentionally separate from Stable; this script never falls back to Stable.
+# Open Media Player Lab only. Installs the verified Windows x64 ZIP, not a
+# legacy Setup launcher that may download Stable. Works with Windows PowerShell 5.1.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-
-if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
-    throw 'Windows x64 is required.'
-}
+if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { throw 'Windows x64 is required.' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-$api = 'https://api.github.com/repos/trisanghy/open-media-player/releases?per_page=30'
+$repo = 'trisanghy/open-media-player'
 $headers = @{ 'User-Agent' = 'OpenMediaPlayer-Lab-Installer'; Accept = 'application/vnd.github+json' }
-$releases = @(Invoke-RestMethod -UseBasicParsing -Uri $api -Headers $headers |
-    Where-Object { $_.prerelease -and -not $_.draft -and ($_.tag_name -like 'nightly-lab-*' -or $_.tag_name -like 'lab-v*') } |
-    Sort-Object { [DateTime]$_.published_at } -Descending)
-if ($releases.Count -eq 0) { throw 'No published Open Media Player Lab release was found.' }
-
-$release = $releases | Where-Object {
-    @($_.assets | Where-Object { $_.name -match '-windows-x64-(setup|portable)\.exe$' }).Count -ge 2 -and
-    @($_.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }).Count -eq 1
-} | Select-Object -First 1
-if ($null -eq $release) { throw 'The newest Lab release has no complete Windows x64 package yet.' }
-
-$assets = @($release.assets)
-$setup = $assets | Where-Object { $_.name -match '-windows-x64-setup\.exe$' } | Select-Object -First 1
-$zip = $assets | Where-Object { $_.name -match '-windows-x64\.zip$' } | Select-Object -First 1
-$sums = $assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
-$base = "https://github.com/trisanghy/open-media-player/releases/download/$($release.tag_name)"
-
-$work = Join-Path ([IO.Path]::GetTempPath()) ('omp-lab-' + [Guid]::NewGuid())
-New-Item -ItemType Directory -Path $work -Force | Out-Null
-
-function Assert-Sha256([string]$path, [string]$name, [string]$sumPath) {
-    $pattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($name) + '$'
-    $expected = @(Get-Content -LiteralPath $sumPath | ForEach-Object { if ($_ -match $pattern) { $Matches[1] } })
-    if ($expected.Count -ne 1) { throw "No unique SHA-256 entry for $name." }
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
-    if ($actual -ne $expected[0]) { throw "SHA-256 mismatch for $name; installation stopped." }
+$pattern = '^lab-v(?<version>\d+\.\d+\.\d+(?:\.\d+)?)-[a-f0-9]{8}$'
+$candidates = @()
+function Read-Release($release) {
+    if ($release.draft -or -not $release.prerelease) { return }
+    if ($release.tag_name -match $pattern) { $version = $Matches['version'] } else { return }
+    $zip = "OpenMediaPlayer-$version-windows-x64.zip"
+    $names = @($release.assets | ForEach-Object { $_.name })
+    if ($names -contains $zip -and $names -contains 'SHA256SUMS.txt') {
+        [PSCustomObject]@{ Tag = $release.tag_name; Version = $version }
+    }
 }
-
+# The Lab manifest currently describes Mac Nightly; only accept a published
+# Windows Lab record if it contains the exact Windows ZIP + checksum.
+try {
+    $manifest = Invoke-RestMethod -UseBasicParsing -Uri ("https://raw.githubusercontent.com/$repo/updates/omp-lab/update-release.json?nocache=" + [Guid]::NewGuid())
+    $candidates = @(Read-Release $manifest)
+} catch {}
+if (!$candidates.Count) {
+    try {
+        $releases = @(Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases?per_page=100" -Headers $headers)
+        $candidates = @($releases | ForEach-Object { Read-Release $_ })
+    } catch { Write-Host 'GitHub API unavailable; checking published Lab releases directly.' }
+}
+if (!$candidates.Count) {
+    $htmlPattern = 'href\s*=\s*["'']/' + [regex]::Escape($repo) + '/releases/tag/(?<tag>lab-v(?<version>\d+\.\d+\.\d+(?:\.\d+)?)-[a-f0-9]{8})["'']'
+    foreach ($url in @("https://github.com/$repo/releases?q=lab-v", "https://github.com/$repo/releases")) {
+        try {
+            $html = (Invoke-WebRequest -UseBasicParsing -Uri $url -UserAgent 'Mozilla/5.0').Content
+            $candidates += @([regex]::Matches($html,$htmlPattern) | ForEach-Object {
+                [PSCustomObject]@{ Tag = $_.Groups['tag'].Value; Version = $_.Groups['version'].Value }
+            })
+        } catch {}
+        if ($candidates.Count) { break }
+    }
+}
+if (!$candidates.Count) { throw 'No complete published Windows Lab release could be discovered. No Stable release was selected.' }
+$release = $candidates | Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
+if ($release.Tag -notmatch $pattern) { throw 'Invalid Lab release tag.' }
+$name = "OpenMediaPlayer-$($release.Version)-windows-x64.zip"
+$base = "https://github.com/$repo/releases/download/$($release.Tag)"
+$work = Join-Path ([IO.Path]::GetTempPath()) ('omp-lab-' + [Guid]::NewGuid().ToString('N'))
+$destination = Join-Path $env:LOCALAPPDATA 'Programs\Open Media Player Lab'
+$stage = "$destination.stage-$([Guid]::NewGuid().ToString('N'))"
+$backup = "$destination.backup-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $work,$stage -Force | Out-Null
 try {
     $sumPath = Join-Path $work 'SHA256SUMS.txt'
-    Invoke-WebRequest -UseBasicParsing -Uri $sums.browser_download_url -Headers $headers -OutFile $sumPath
-    if ($null -ne $setup) {
-        $setupPath = Join-Path $work $setup.name
-        Invoke-WebRequest -UseBasicParsing -Uri $setup.browser_download_url -Headers $headers -OutFile $setupPath
-        Assert-Sha256 $setupPath $setup.name $sumPath
-        Start-Process -FilePath $setupPath -Wait
-        Write-Host "Installed Open Media Player Lab $($release.tag_name) using $($setup.name)"
-        return
-    }
-
-    if ($null -eq $zip) { throw 'The Lab release has no setup EXE or Windows ZIP.' }
-    $zipPath = Join-Path $work $zip.name
-    Invoke-WebRequest -UseBasicParsing -Uri $zip.browser_download_url -Headers $headers -OutFile $zipPath
-    Assert-Sha256 $zipPath $zip.name $sumPath
-    $destination = Join-Path $env:LOCALAPPDATA 'Programs\Open Media Player Lab'
-    $stage = "$destination.stage-$([Guid]::NewGuid())"
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    $zipPath = Join-Path $work $name
+    Write-Host "Downloading Open Media Player $($release.Version) Lab..."
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile $sumPath
+    $checksumPattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($name) + '$'
+    $expected = @(Get-Content -LiteralPath $sumPath | ForEach-Object { if ($_ -match $checksumPattern) { $Matches[1] } })
+    if ($expected.Count -ne 1) { throw "No unique checksum for the Windows Lab ZIP ($name)." }
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $zipPath
+    if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $expected[0]) { throw 'SHA-256 mismatch; installation stopped.' }
     Expand-Archive -LiteralPath $zipPath -DestinationPath $stage
     $exe = @(Get-ChildItem -LiteralPath $stage -Filter 'OpenMediaPlayer.exe' -File -Recurse)
-    if ($exe.Count -ne 1) { throw 'The Lab Windows ZIP has an unexpected layout.' }
-    if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
-    Move-Item -LiteralPath $stage -Destination $destination
-    Start-Process -FilePath (Join-Path $destination 'OpenMediaPlayer.exe') -WorkingDirectory $destination
-    Write-Host "Installed Open Media Player Lab $($release.tag_name) at $destination"
+    if ($exe.Count -ne 1) { throw 'Unexpected Lab Windows ZIP layout.' }
+    $payload = $exe[0].DirectoryName
+    $runningPath = Join-Path $destination 'OpenMediaPlayer.exe'
+    foreach ($process in @(Get-Process -Name OpenMediaPlayer -ErrorAction SilentlyContinue)) {
+        try { $path = $process.Path } catch { continue }
+        if ($path -eq $runningPath) {
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(10000)) { throw 'Close the previous Lab player and retry.' }
+        }
+    }
+    if (Test-Path -LiteralPath $destination) { Move-Item -LiteralPath $destination -Destination $backup }
+    try {
+        Move-Item -LiteralPath $payload -Destination $destination
+        Start-Process -FilePath (Join-Path $destination 'OpenMediaPlayer.exe') -WorkingDirectory $destination
+    } catch {
+        if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
+        if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $destination }
+        throw
+    }
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+    Write-Host "Installed Open Media Player $($release.Version) Lab."
 } finally {
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    foreach ($directory in @($stage,$work)) { if (Test-Path -LiteralPath $directory) { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue } }
 }

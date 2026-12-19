@@ -28,23 +28,24 @@ sealed partial class MainWindow
     {
         var win = new Window
         {
-            Title = L("Settings", "Cài đặt"), Owner = this, Width = Math.Min(880, SystemParameters.WorkArea.Width - 24),
-            Height = Math.Min(650, SystemParameters.WorkArea.Height - 36), MinWidth = 540, MinHeight = 360,
+            Title = L("Settings", "Cài đặt"), Owner = this, Width = Math.Min(800, SystemParameters.WorkArea.Width - 24),
+            Height = Math.Min(560, SystemParameters.WorkArea.Height - 36), MinWidth = 540, MinHeight = 360,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = surface, Foreground = ink,
             FontFamily = new FontFamily("Segoe UI"), FontSize = 13, ShowInTaskbar = false
         };
         var root = new Grid { Background = surface };
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(60) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(55) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(28) });
         win.Content = root;
         // Client-drawn title bar matches the active theme even on Windows 10.
         win.WindowStyle = WindowStyle.None;
-        WindowChrome.SetWindowChrome(win, new WindowChrome { CaptionHeight = 44, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
-        var titleBar = new Grid { Background = panel };
-        titleBar.Children.Add(new TextBlock { Text = L("Settings", "Cài đặt") + " · Open Media Player", FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(17, 0, 55, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = ink });
-        var close = B("×", () => win.Close()); close.Width = 38; close.Height = 30; close.MinHeight = 30; close.FontSize = 19; close.Padding = new Thickness(0); close.HorizontalAlignment = HorizontalAlignment.Right; close.VerticalAlignment = VerticalAlignment.Center; close.Margin = new Thickness(0, 0, 8, 0); close.ToolTip = L("Close", "Đóng");
+        WindowChrome.SetWindowChrome(win, new WindowChrome { CaptionHeight = 60, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
+        var titleBar = new Grid { Background = surface };
+        var titleLabel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(17,0,100,0), VerticalAlignment = VerticalAlignment.Center }; titleLabel.Children.Add(Glyph("settings",accent,20)); titleLabel.Children.Add(new TextBlock { Text = L("Settings", "Cài đặt"), FontSize = 18, FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Foreground = ink }); titleBar.Children.Add(titleLabel);
+        var close = B("Done", () => win.Close()); close.Content = L("Done","Xong"); close.Width = 74; close.Height = 32; close.MinHeight = 32; close.Background = accent; close.Foreground = accentInk; close.FontSize = 13; close.Padding = new Thickness(5,0,5,0); close.HorizontalAlignment = HorizontalAlignment.Right; close.VerticalAlignment = VerticalAlignment.Center; close.Margin = new Thickness(0, 0, 17, 0); close.ToolTip = L("Close", "Đóng");
         WindowChrome.SetIsHitTestVisibleInChrome(close, true); titleBar.Children.Add(close); root.Children.Add(titleBar);
+        var separator = new Border { Background=outline, Height=1, VerticalAlignment=VerticalAlignment.Bottom }; titleBar.Children.Add(separator);
         var layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(205) });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -52,16 +53,17 @@ sealed partial class MainWindow
         var side = new StackPanel { Margin = new Thickness(10, 12, 10, 12) };
         var sidebar = new ScrollViewer { Background = sidebarFill, Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         layout.Children.Add(sidebar);
+        var sideLine = new Border { Width=1, HorizontalAlignment=HorizontalAlignment.Right, Background=outline }; layout.Children.Add(sideLine);
         var right = new DockPanel { Margin = new Thickness(22, 17, 21, 14) };
         Grid.SetColumn(right, 1); layout.Children.Add(right);
-        var pageTitle = new TextBlock { FontSize = 24, FontWeight = FontWeights.SemiBold, Foreground = ink, Margin = new Thickness(0, 0, 0, 12) };
+        var pageTitle = new TextBlock { FontSize = 19, FontWeight = FontWeights.SemiBold, Foreground = ink, Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(pageTitle, Dock.Top); right.Children.Add(pageTitle);
         var body = new StackPanel();
         var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         right.Children.Add(scroll);
-        var footer = new DockPanel { Background = panel, LastChildFill = true, Margin = new Thickness(0), };
+        var footer = new DockPanel { Background = surface, LastChildFill = true, Margin = new Thickness(0), };
         Grid.SetRow(footer, 2); root.Children.Add(footer);
-        var done = B("Done", () => win.Close()); done.Content = L("Done", "Xong"); done.Background = accent; done.Foreground = accentInk; done.MinWidth = 90; done.Margin = new Thickness(6, 8, 16, 8); win.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; win.Close(); } }; DockPanel.SetDock(done, Dock.Right); footer.Children.Add(done);
+        win.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; win.Close(); } };
         var version = new TextBlock { Text = "Open Media Player · " + RunningVersion + " · Lab / x64", ToolTip = RunningBuild, VerticalAlignment = VerticalAlignment.Center, Foreground = mutedInk, Margin = new Thickness(14, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
         footer.Children.Add(version);
 
@@ -125,12 +127,13 @@ sealed partial class MainWindow
         }
         void SliderRow(string title, double value, double min, double max, double step, Action<double> set, Func<double,string> label)
         {
-            var slider = new Slider { Minimum = min, Maximum = max, TickFrequency = step, IsSnapToTickEnabled = true, Width = 132, Value = Math.Clamp(value, min, max) };
+            var slider = new Slider { Minimum = min, Maximum = max, TickFrequency = step, IsSnapToTickEnabled = true, HorizontalAlignment=HorizontalAlignment.Stretch, Value = Math.Clamp(value, min, max) };
             StyleMacSlider(slider);
             var valueText = new TextBlock { Text = label(slider.Value), FontSize = 11, Foreground = mutedInk, HorizontalAlignment = HorizontalAlignment.Right };
-            var stack = new StackPanel { Children = { valueText, slider } };
+            var heading = new DockPanel { LastChildFill = true }; DockPanel.SetDock(valueText,Dock.Right); heading.Children.Add(valueText); heading.Children.Add(Label(title));
+            var stack = new StackPanel { Margin=new Thickness(0,10,0,8), Children = { heading, slider } };
             slider.ValueChanged += (_, _) => { valueText.Text = label(slider.Value); set(slider.Value); prefs.Save(); };
-            Row(title, stack);
+            Add(stack);
         }
         void Secret(string title, string value, Action<string> set)
         {
@@ -138,6 +141,7 @@ sealed partial class MainWindow
             box.PasswordChanged += (_, _) => set(box.Password); Row(title, box);
         }
         KeyValuePair<string,string> Opt(string key, string name) => new(key, name);
+        string gestureCategory = "all";
         void Page(string id)
         {
             body.Children.Clear(); card = null; scroll.ScrollToTop();
@@ -147,7 +151,8 @@ sealed partial class MainWindow
             {
                 case "general":
                     Group(L("Interface", "Giao diện"));
-                    ActionRow(I18n.T("Interface language"), I18n.T("Interface language"), ChooseLanguage, I18n.Languages.TryGetValue(I18n.Language, out var lang) ? lang : I18n.Language);
+                    SelectRow(I18n.T("Interface language"), I18n.Enabled.Select(x=>Opt(x,I18n.Languages[x])), prefs.UiLanguage, v => { prefs.UiLanguage=v; prefs.Save(); if(v!=I18n.Language && PopupTheme.Show(win,I18n.T("Restart to apply the language?"),I18n.T("Interface language"),MessageBoxButton.YesNo)==MessageBoxResult.Yes){ try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=true}); win.Close(); Close();}catch(Exception ex){status.Text=ex.Message;} } });
+                    Switch(L("Open at login","Mở khi đăng nhập"), LaunchAtLoginEnabled(), SetLaunchAtLogin, L("Launch Open Media Player when signing in to Windows. Installed builds only.","Mở Open Media Player khi đăng nhập Windows. Chỉ dùng cho bản đã cài."), !IsTemporaryPreview());
                     Switch(I18n.T("Always on top"), prefs.AlwaysOnTop, v => { prefs.AlwaysOnTop = v; Topmost = v; });
                     Group(L("Library", "Thư viện"));
                     Switch(I18n.T("Auto-refresh library every minute"), prefs.AutoRefresh, v => prefs.AutoRefresh = v);
@@ -159,7 +164,7 @@ sealed partial class MainWindow
                 case "appearance":
                     Group(L("Theme and effects","Chủ đề và hiệu ứng"));
                     SelectRow(I18n.T("Theme"), new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}.Select(x => Opt(x,I18n.T(x))), prefs.Theme, v => { prefs.Theme = v; ApplyTheme(); Render(); PopupTheme.Apply(win); WindowChromeTheme.Apply(win); });
-                    Switch(I18n.T("Disable all effects"), prefs.DisableEffects, v => prefs.DisableEffects = v);
+                    Switch(L("Enable all effects","Bật toàn bộ hiệu ứng"), !prefs.DisableEffects, v => prefs.DisableEffects = !v, L("Disable animations and audio fades for immediate controls.","Tắt chuyển cảnh và fade âm thanh để điều khiển ngay lập tức."));
                     Group(I18n.T("Playback control size"));
                     void Size(string key, bool full, bool height) => SliderRow(I18n.T(key), height ? TransportHeightPreference(full) : TransportButtonPreference(full), height ? .9 : .7, 2, .05, v => { if(height){if(full)prefs.FullscreenTransportHeightScale=v;else prefs.WindowTransportHeightScale=v;}else{if(full)prefs.FullscreenTransportButtonScale=v;else prefs.WindowTransportButtonScale=v;} QueueTransportScale(); }, v => Math.Round(v*100)+"%");
                     Size("Windowed player buttons", false, false); Size("Windowed control bar height", false, true); Size("Fullscreen player buttons", true, false); Size("Fullscreen control bar height", true, true);
@@ -169,32 +174,59 @@ sealed partial class MainWindow
                     break;
                 case "playback":
                     Group(L("Resume playback","Tiếp tục phát"));
-                    Switch(I18n.T("Show last media on startup"), prefs.ReopenLastFile, v => prefs.ReopenLastFile = v);
-                    Switch(I18n.T("Resume last playback position"), prefs.RestoreLastPosition, v => prefs.RestoreLastPosition = v);
-                    Switch(I18n.T("Play automatically on reopening"), prefs.AutoplayRestoredFile, v => prefs.AutoplayRestoredFile = v);
+                    Switch(I18n.T("Show last media on startup"), prefs.ReopenLastFile, v => { prefs.ReopenLastFile = v; Page(id); });
+                    Switch(I18n.T("Resume last playback position"), prefs.RestoreLastPosition, v => prefs.RestoreLastPosition = v, "", prefs.ReopenLastFile);
+                    Switch(I18n.T("Play automatically on reopening"), prefs.AutoplayRestoredFile, v => prefs.AutoplayRestoredFile = v, "", prefs.ReopenLastFile);
                     Switch(I18n.T("Resume unfinished videos"), prefs.ResumeUnfinishedVideos, v => prefs.ResumeUnfinishedVideos = v, I18n.T("When opening a video again, continue from its saved position instead of the beginning."));
                     Group(L("Controls and windows","Điều khiển và cửa sổ"));
-                    Switch(I18n.T("Show quick playback controls"), prefs.QuickControls, v => { prefs.QuickControls = v; ConfigureQuickControls(); });
-                    Switch(L("Combine quick controls","Gộp điều khiển nhanh"), prefs.CombinedQuickControls, v => { prefs.CombinedQuickControls = v; ConfigureQuickControls(); }, L("Single click: play/pause · double: next · triple: previous", "Một lần: phát/tạm dừng · hai lần: tiếp · ba lần: trước"));
+                    Switch(I18n.T("Show quick playback controls"), prefs.QuickControls, v => { prefs.QuickControls = v; ConfigureQuickControls(); Page(id); });
+                    Switch(L("Combine quick controls","Gộp điều khiển nhanh"), prefs.CombinedQuickControls, v => { prefs.CombinedQuickControls = v; ConfigureQuickControls(); }, L("Single click: play/pause · double: next · triple: previous", "Một lần: phát/tạm dừng · hai lần: tiếp · ba lần: trước"), prefs.QuickControls);
                     Switch(I18n.T("Auto picture in picture"), prefs.AutoPiP, v => prefs.AutoPiP = v);
                     Switch(L("Keep display awake for video","Giữ màn hình sáng khi xem video"), prefs.KeepDisplayAwake, v => prefs.KeepDisplayAwake = v);
                     Switch(L("Keep display awake for music","Giữ màn hình sáng khi nghe nhạc"), prefs.KeepDisplayAwakeForMusic, v => prefs.KeepDisplayAwakeForMusic = v);
                     break;
                 case "gestures":
                     Group(L("Gesture controls","Điều khiển cử chỉ"));
-                    Switch(I18n.T("Trackpad gestures"), prefs.MediaGestures, v => { prefs.MediaGestures = v; CancelSwipe(); });
-                    Switch(I18n.T("Two-finger swipe to change media"), prefs.HorizontalSwipe, v => { prefs.HorizontalSwipe = v; CancelSwipe(); });
-                    Group(L("Media · music, video, photos","Nội dung · nhạc, video, ảnh"));
-                    Note("↕  " + L("Swipe up / down","Vuốt lên / xuống"), L("Enter fullscreen; leave fullscreen or return to the library. Touch or Precision Touchpad events depend on the device driver.","Vào toàn màn hình; thoát toàn màn hình hoặc về thư viện. Sự kiện cảm ứng / touchpad phụ thuộc trình điều khiển thiết bị."));
-                    Note("↔  " + L("Swipe left / right","Vuốt trái / phải"), L("Previous / next media with a following preview; horizontal wheel is supported.","Chuyển nội dung trước / sau với hiệu ứng xem trước; hỗ trợ cuộn ngang."));
-                    Note("⊕  " + L("Pinch / Ctrl + wheel","Chụm ngón / Ctrl + cuộn"), L("Zoom photos around the pointer, or zoom video around its center.","Thu phóng ảnh tại con trỏ, hoặc thu phóng video ở tâm."));
-                    Note("✥  " + L("Pan and swipe at edge","Kéo ảnh và vuốt qua mép"), L("Move a zoomed photo; horizontal overflow can switch media.","Di chuyển ảnh đang phóng; vuốt quá mép ngang để chuyển nội dung."));
-                    Note("↻  " + L("Rotate","Xoay"), L("Two-finger rotation on photos, with angle snapping.","Xoay ảnh bằng hai ngón, có tự bắt góc."));
-                    Note("↖  " + L("Mouse gestures","Cử chỉ chuột"), L("Wheel zooms media, drag pans photos, double-click toggles fullscreen for photos and video, single-click video toggles playback. Press 0 to reset.","Cuộn để thu phóng, kéo ảnh để di chuyển, nhấp đúp ảnh/video để toàn màn hình, nhấp một lần video để phát/dừng. Phím 0 đặt lại."));
-                    Group(L("Library and picture in picture","Thư viện và cửa sổ nổi"));
-                    Note("⊞  " + L("Library density","Mật độ thư viện"), L("Ctrl + wheel or pinch on the grid changes thumbnail density; ordinary scrolling and right-click menus remain available.","Ctrl + cuộn hoặc chụm ngón trên lưới để đổi mật độ ảnh; vẫn cuộn và mở menu chuột phải bình thường."));
-                    Note("▣  " + L("Picture in picture","Cửa sổ nổi"), L("Pinch or Ctrl + wheel to resize, drag to move, double-click to close.","Chụm ngón hoặc Ctrl + cuộn để đổi kích thước, kéo để di chuyển, nhấp đúp để đóng."));
-                    Note(L("Windows input limitations","Giới hạn thao tác trên Windows"), L("Video free panning and rotation are not yet supported by the current VLC viewport. Some touchpads reserve multi-finger gestures for Windows.","Khung VLC hiện chưa hỗ trợ kéo tự do và xoay video. Một số touchpad giữ riêng cử chỉ nhiều ngón cho Windows."));
+                    Switch(I18n.T("Trackpad gestures"), prefs.MediaGestures, v => { prefs.MediaGestures = v; CancelSwipe(); Page(id); });
+                    Switch(I18n.T("Two-finger swipe to change media"), prefs.HorizontalSwipe, v => { prefs.HorizontalSwipe = v; CancelSwipe(); }, "", prefs.MediaGestures);
+                    Group(L("Gesture guide category","Nhóm thao tác"));
+                    SelectRow(L("Show gestures for","Hiện thao tác cho"),new[]{Opt("all",L("All gestures","Tất cả")),Opt("music",I18n.T("Music")),Opt("video",I18n.T("Videos")),Opt("photos",I18n.T("Photos")),Opt("iptv",I18n.T("IPTV / Streams")),Opt("files",L("File management","Quản lý tệp"))},gestureCategory,v=>{gestureCategory=v;win.Dispatcher.BeginInvoke(new Action(()=>Page(id)));});
+                    bool Scope(params string[] types)=>gestureCategory=="all"||types.Contains(gestureCategory);
+                    if(Scope("music","video","photos","iptv")){
+                        Group(L("Media navigation","Điều hướng nội dung"));
+                        Note("↑  "+L("Swipe up","Vuốt lên"),L("Enter fullscreen.","Vào toàn màn hình."));
+                        Note("↓  "+L("Swipe down","Vuốt xuống"),L("Exit fullscreen or return to the library.","Thoát toàn màn hình hoặc trở về thư viện."));
+                        Note("↔  "+L("Swipe left / right","Vuốt trái / phải"),L("Previous / next media with an interactive preview. Horizontal wheel input also works.","Chuyển nội dung trước/sau với xem trước tương tác. Hỗ trợ cuộn ngang."));
+                    }
+                    if(Scope("video","photos","iptv")){
+                        Group(L("Zoom and viewport","Thu phóng và khung nhìn"));
+                        Note("⊕  "+L("Spread two fingers","Tách hai ngón"),L("Zoom in around the pointer on photos and around the crop position on supported videos.","Phóng ảnh tại con trỏ, phóng video tại vùng cắt nếu được hỗ trợ."));
+                        Note("⊖  "+L("Pinch two fingers","Chụm hai ngón"),L("Zoom out.","Thu nhỏ."));
+                        Note("✥  "+L("Pan while zoomed","Kéo khi đã phóng"),L("Pan a photo or a supported VLC video using a bounded crop.","Kéo ảnh hoặc video VLC được hỗ trợ trong giới hạn vùng cắt."));
+                        Note("⇆  "+L("Swipe past the edge","Vuốt qua mép"),L("Switch media after reaching the horizontal edge of a zoomed photo/video.","Đổi nội dung khi vuốt quá mép ngang ảnh/video đang phóng."));
+                        if(Scope("photos"))Note("↻  "+L("Rotate with two fingers","Xoay hai ngón"),L("Rotate photos with angle snapping. Video rotation is not available.","Xoay ảnh có bắt góc. Chưa hỗ trợ xoay video."));
+                        if(Scope("photos"))Note("◎  "+L("Double tap","Chạm hai lần"),L("Toggle between normal and enlarged photo view.","Đổi giữa ảnh bình thường và ảnh phóng."));
+                        Note("↕  "+L("Mouse wheel","Cuộn chuột"),L("Wheel or Ctrl + wheel zooms.","Cuộn hoặc Ctrl + cuộn để thu phóng."));
+                        Note("✥  "+L("Mouse drag","Kéo chuột"),L("Drag a zoomed photo or supported video.","Kéo ảnh/video được hỗ trợ đang phóng."));
+                        Note("⛶  "+L("Double-click","Nhấp đúp"),L("Toggle fullscreen.","Đổi chế độ toàn màn hình."));
+                        if(Scope("video","iptv"))Note("▶  "+L("Single click","Nhấp một lần"),L("Toggle video playback.","Phát / tạm dừng video."));
+                        Note("0  "+L("Reset view","Đặt lại khung nhìn"),L("Restore zoom and position.","Khôi phục độ phóng và vị trí."));
+                    }
+                    if(Scope("music","video","photos","iptv"))Note("⌨  "+L("Keyboard","Bàn phím"),L("See Keyboard shortcuts for available keys.","Xem mục Phím tắt để biết các phím."));
+                    if(Scope("files")){
+                        Group(L("Library gestures","Thao tác thư viện"));
+                        Note("⊕  "+L("Spread / Ctrl + wheel up","Tách ngón / Ctrl + cuộn lên"),L("Increase thumbnail size.","Tăng kích thước ảnh thu nhỏ."));
+                        Note("⊖  "+L("Pinch / Ctrl + wheel down","Chụm ngón / Ctrl + cuộn xuống"),L("Decrease thumbnail size. Independent of media trackpad gestures.","Giảm kích thước ảnh thu nhỏ. Độc lập với thao tác trackpad nội dung."));
+                        Note("▦  "+L("Grid density menu","Menu mật độ lưới"),L("Right-click the grid layout button to choose small, medium or large thumbnails.","Nhấp chuột phải vào nút bố cục lưới để chọn ảnh nhỏ, vừa hoặc lớn."));
+                        Note("↕  "+L("Scroll","Cuộn"),L("Normal library scrolling.","Cuộn thư viện bình thường."));
+                        Note("▤  "+L("Context menu","Menu ngữ cảnh"),L("Right-click media to manage it.","Nhấp chuột phải vào nội dung để quản lý."));
+                        Note("⇥  "+L("Drag files into OMP","Kéo tệp vào OMP"),L("Drop files from Explorer to open them. Internal drag reordering is not yet available.","Thả tệp từ Explorer để mở. Chưa hỗ trợ kéo sắp xếp trong ứng dụng."));
+                    }
+                    if(Scope("video","iptv")){
+                        Group(L("Picture in picture","Cửa sổ nổi"));
+                        Note("▣  "+L("Picture in picture gestures","Cử chỉ cửa sổ nổi"),L("Pinch or Ctrl + wheel to resize, drag to move, double-click to close.","Chụm ngón hoặc Ctrl + cuộn để đổi kích thước, kéo để di chuyển, nhấp đúp để đóng."));
+                    }
+                    Note(L("Windows input limitations","Giới hạn thao tác trên Windows"),L("Some touchpads reserve multi-finger gestures for Windows; video rotation and internal drag reordering are not supported yet. Physical-device verification is required.","Một số touchpad giữ riêng cử chỉ nhiều ngón cho Windows; chưa hỗ trợ xoay video và kéo sắp xếp nội bộ. Cần kiểm tra trên thiết bị thực."));
                     break;
                 case "shortcuts":
                     Group(L("Playback and navigation","Phát và điều hướng"));
@@ -214,6 +246,7 @@ sealed partial class MainWindow
                     break;
                 case "metadata":
                     Group(L("Artwork & lyrics","Ảnh bìa và lời nhạc"));
+                    ActionRow(L("Refresh current media","Làm mới thông tin nội dung"),L("Refresh","Làm mới"),()=>{if(current!=null){enrichment?.Cancel();_=Enrich(current);}});
                     Switch(I18n.T("Automatically look up metadata online (opt-in)"), prefs.Online, v => { prefs.Online = v; enrichment?.Cancel(); if(v&&current!=null)_=Enrich(current); });
                     Switch(I18n.T("Save music tags into files"), prefs.EmbedMusicMetadata, v => prefs.EmbedMusicMetadata = v, I18n.T("When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio."));
                     Switch(L("Click lyrics to seek","Nhấp lời nhạc để tua"), prefs.LyricSeek, v => prefs.LyricSeek = v);
@@ -222,6 +255,7 @@ sealed partial class MainWindow
                     break;
                 case "subtitles":
                     Group(L("Subtitles","Phụ đề"));
+                    Switch(L("Automatically find subtitles","Tự tìm phụ đề"), prefs.AutoFindSubtitles, v=>prefs.AutoFindSubtitles=v,L("Search by video filename when online lookup is enabled and a provider key is set.","Tìm theo tên video khi bật tra cứu trực tuyến và có khóa nhà cung cấp."));
                     ActionRow(I18n.T("Subtitle style"), L("Customize","Tùy chỉnh"), SubtitleStyle);
                     SelectRow(L("Search language","Ngôn ngữ tìm kiếm"), new[]{"vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"}.Select(x=>Opt(x,I18n.Languages.TryGetValue(x,out var n)?n:x)), prefs.Language, v => prefs.Language=v);
                     Secret(I18n.T("OpenSubtitles API key"), subKey, s => subKey=s);
@@ -264,7 +298,7 @@ sealed partial class MainWindow
                 try
                 {
                     CaptureAuditDialog(win, root, capturePath);
-                    if (prefs.Theme == "Graphite Purple")
+                    if (prefs.Theme == "Graphite Purple" || !capturePath.Contains("theme-audit-win"))
                     {
                         foreach (var page in pages.Where(p => p.Id != "general"))
                         {

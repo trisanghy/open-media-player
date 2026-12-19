@@ -6,15 +6,38 @@
     <Nullable>enable</Nullable>
     <AssemblyName>OpenMediaPlayer.Setup</AssemblyName>
     <RootNamespace>OpenMediaPlayer.Setup</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version Condition="'$(OMP_VERSION)' == ''">1.0.0</Version>
+    <Version Condition="'$(OMP_VERSION)' != ''">$(OMP_VERSION)</Version>
+    <InformationalVersion Condition="'$(GITHUB_SHA)' != '' and '$(OMP_VERSION)' != ''">$(OMP_VERSION)+$(GITHUB_SHA)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishTrimmed>false</PublishTrimmed>
+    <PayloadSource Condition="'$(PayloadSource)' == '' and '$(RUNNER_TEMP)' != ''">$(RUNNER_TEMP)\omp-win</PayloadSource>
+    <PayloadStage Condition="'$(RUNNER_TEMP)' != ''">$(RUNNER_TEMP)\omp-setup-payload-stage</PayloadStage>
+    <PayloadStage Condition="'$(PayloadStage)' == ''">$(MSBuildProjectDirectory)\obj\setup-payload-stage</PayloadStage>
+    <PayloadZip>$(PayloadStage).zip</PayloadZip>
+    <BuildChannel Condition="'$(GITHUB_REF_NAME)' == 'experiment/open-media-player-lab'">Lab</BuildChannel>
+    <BuildChannel Condition="'$(GITHUB_REF_NAME)' == 'experiment/open-media-player-self-optimize'">Self Optimize</BuildChannel>
+    <BuildChannel Condition="'$(BuildChannel)' == ''">Stable</BuildChannel>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="PortableProgram.cs" />
+    <EmbeddedResource Include="$(PayloadZip)" LogicalName="OpenMediaPlayer.Setup.payload.zip" />
+    <AssemblyMetadata Include="BuildChannel" Value="$(BuildChannel)" />
   </ItemGroup>
+  <Target Name="BuildVerifiedSetupPayload" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(PayloadSource)' == '' or !Exists('$(PayloadSource)\OpenMediaPlayer.exe')" Text="Setup requires the already built Windows app payload (PayloadSource)." />
+    <RemoveDir Directories="$(PayloadStage)" />
+    <MakeDir Directories="$(PayloadStage)" />
+    <ItemGroup>
+      <SetupFile Include="$(PayloadSource)\**\*" Exclude="$(PayloadSource)\OpenMediaPlayer.Portable.exe;$(PayloadSource)\OpenMediaPlayer.Setup.exe" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SetupFile)" DestinationFiles="@(SetupFile->'$(PayloadStage)\%(RecursiveDir)%(Filename)%(Extension)')" />
+    <ZipDirectory SourceDirectory="$(PayloadStage)" DestinationFile="$(PayloadZip)" Overwrite="true" />
+    <RemoveDir Directories="$(PayloadStage)" />
+  </Target>
 </Project>

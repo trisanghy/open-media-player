@@ -10,6 +10,89 @@ namespace OpenMediaPlayer;
 
 sealed partial class MainWindow
 {
+    const string StartupRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string StartupRegistryName = "Open Media Player";
+    bool LaunchAtLoginEnabled()
+    {
+        try { using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(StartupRegistryPath); return key?.GetValue(StartupRegistryName) is string path && path.Length > 0; }
+        catch { return false; }
+    }
+    void SetLaunchAtLogin(bool enabled)
+    {
+        if (IsTemporaryPreview()) return;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupRegistryPath);
+            if (enabled && Environment.ProcessPath is string path && System.IO.File.Exists(path)) key.SetValue(StartupRegistryName, "\"" + path + "\"");
+            else key.DeleteValue(StartupRegistryName, false);
+        }
+        catch(Exception ex) { status.Text = ex.Message; }
+    }
+
+    double videoPanX,videoPanY;
+    bool videoCropActive;
+    bool TryApplyVideoCrop()
+    {
+        videoCropActive=false;
+        if(videoZoom<=1||videoSizing=="original"||castName.Length>0)return false;
+        uint w=0,h=0;
+        if(!player.Size(0,ref w,ref h)||w<2||h<2||w>int.MaxValue||h>int.MaxValue)return false;
+        var crop=VideoViewport.Crop((int)w,(int)h,videoZoom,videoPanX,videoPanY,videoSizing=="fill"?video.ActualWidth/video.ActualHeight:0);
+        player.CropGeometry=$"{crop.Width}x{crop.Height}+{crop.X}+{crop.Y}";
+        player.Scale=0f;videoCropActive=true;return true;
+    }
+
+    void PanVideo(double dx,double dy,bool allowSwipe)
+    {
+        if(currentMode!="video"||videoZoom<=1||castName.Length>0)return;
+        if(swipeSurface!=null&&!swipeRunning){if(allowSwipe&&prefs.HorizontalSwipe)DragSwipe(dx);return;}
+        if(!videoCropActive)return;
+        double spanX=Math.Max(1,video.ActualWidth*(videoZoom-1)/2),spanY=Math.Max(1,video.ActualHeight*(videoZoom-1)/2);
+        double before=videoPanX;
+        videoPanX=Math.Clamp(videoPanX-dx/spanX,-1,1);videoPanY=Math.Clamp(videoPanY-dy/spanY,-1,1);ApplyVideoSizing();
+        double residual=dx-(before-videoPanX)*spanX;
+        if(allowSwipe&&prefs.HorizontalSwipe&&Math.Abs(dx)>Math.Abs(dy)*1.3&&Math.Abs(residual)>.5)DragSwipe(residual);
+    }
+
+    void ConfigureVideoMousePan(Grid overlay)
+    {
+        Point start=new(),previous=new();bool dragging=false,moved=false;
+        overlay.PreviewMouseLeftButtonDown+=(_,e)=>{
+            if(e.OriginalSource!=overlay||e.StylusDevice!=null)return;
+            if(e.ClickCount>=2){VideoMouseClick(e.ClickCount);e.Handled=true;return;}
+            if(videoZoom>1&&videoCropActive){start=previous=e.GetPosition(overlay);moved=false;dragging=overlay.CaptureMouse();e.Handled=dragging;}
+            else {VideoMouseClick(1);e.Handled=true;}
+        };
+        overlay.PreviewMouseMove+=(_,e)=>{
+            if(!dragging||!overlay.IsMouseCaptured)return;
+            var p=e.GetPosition(overlay);
+            if((p-start).Length>5)moved=true;
+            if(moved)PanVideo(p.X-previous.X,p.Y-previous.Y,false);
+            previous=p;e.Handled=true;
+        };
+        overlay.PreviewMouseLeftButtonUp+=(_,e)=>{
+            if(!dragging)return;dragging=false;overlay.ReleaseMouseCapture();if(!moved)VideoMouseClick(1);e.Handled=true;
+        };
+        overlay.LostMouseCapture+=(_,_)=>dragging=false;
+    }
+
+    void ConfigurePhotoDoubleTap()
+    {
+        Point down=new(),last=new();DateTime started=DateTime.MinValue,previousTap=DateTime.MinValue;
+        var activeTouches=new System.Collections.Generic.HashSet<int>();bool multi=false;
+        image.PreviewTouchDown+=(_,e)=>{
+            activeTouches.Add(e.TouchDevice.Id);
+            if(activeTouches.Count==1){down=e.GetTouchPoint(screen).Position;started=DateTime.UtcNow;multi=false;}else{multi=true;previousTap=DateTime.MinValue;}
+        };
+        image.PreviewTouchUp+=(_,e)=>{
+            activeTouches.Remove(e.TouchDevice.Id);if(multi||activeTouches.Count!=0||!prefs.MediaGestures||currentMode!="photo")return;
+            var p=e.GetTouchPoint(screen).Position;var now=DateTime.UtcNow;
+            if((p-down).Length>12||(now-started).TotalMilliseconds>280){previousTap=DateTime.MinValue;return;}
+            if((now-previousTap).TotalMilliseconds<350&&(p-last).Length<35){ZoomPhotoAt(photoScale.ScaleX>1?1:2,p);previousTap=DateTime.MinValue;e.Handled=true;}
+            else {previousTap=now;last=p;}
+        };
+    }
+
     readonly DispatcherTimer preciseWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(140) };
     double preciseWheelY;
     static bool IsDiscreteWheel(int delta) => (Keyboard.Modifiers & ModifierKeys.Control) != 0 || (delta != 0 && delta % 120 == 0);
@@ -71,7 +154,7 @@ sealed partial class MainWindow
         entries.IsManipulationEnabled = true;
         entries.ManipulationStarting += (_, e) =>
         {
-            if (!prefs.MediaGestures || !gridMedia || !browserOpen) { e.Cancel(); return; }
+            if (!gridMedia || !browserOpen) { e.Cancel(); return; }
             pinch = 1; e.ManipulationContainer = entries; e.Mode = ManipulationModes.Scale;
         };
         entries.ManipulationDelta += (_, e) =>
@@ -176,4 +259,21 @@ sealed partial class MainWindow
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern uint GetDoubleClickTime();
     static double WindowsDoubleClickTime() => Math.Clamp((double)GetDoubleClickTime(), 150, 1500);
+}
+
+internal static class VideoViewport
+{
+    public static (int Width,int Height,int X,int Y) Crop(int sourceWidth,int sourceHeight,double zoom,double panX,double panY,double fillRatio)
+    {
+        int w=Math.Max(2,sourceWidth),h=Math.Max(2,sourceHeight);
+        double baseWidth=w,baseHeight=h;
+        if(double.IsFinite(fillRatio)&&fillRatio>0)
+        {
+            if((double)w/h>fillRatio)baseWidth=h*fillRatio;else baseHeight=w/fillRatio;
+        }
+        double scale=Math.Clamp(zoom,1,10);
+        int cw=Math.Clamp((int)Math.Round(baseWidth/scale),2,w),ch=Math.Clamp((int)Math.Round(baseHeight/scale),2,h);
+        int x=Math.Clamp((int)Math.Round((w-cw)*(Math.Clamp(panX,-1,1)+1)/2),0,w-cw),y=Math.Clamp((int)Math.Round((h-ch)*(Math.Clamp(panY,-1,1)+1)/2),0,h-ch);
+        return(cw,ch,x,y);
+    }
 }
