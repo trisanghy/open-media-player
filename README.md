@@ -130,6 +130,11 @@ Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã m�
 
 **[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
 
+| Nền tảng | Gói Stable hiện có |
+|---|---|
+| macOS Apple Silicon | DMG ARM64 |
+| Windows x64 | ZIP portable chứa `OpenMediaPlayer.exe`; hiện chưa có Setup EXE riêng |
+
 **macOS Apple Silicon · Terminal**
 
 ```bash
