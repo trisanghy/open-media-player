@@ -139,7 +139,7 @@ Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã m�
 **Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
 Tự tải, kiểm tra SHA-256, cài và mở ứng dụng. Không build hoặc mở Finder. macOS ký ad-hoc, chưa notarize; không tắt Gatekeeper.
