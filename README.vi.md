@@ -39,7 +39,7 @@
 **Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
 Tự tải, kiểm tra SHA-256, cài và mở ứng dụng. Không build hoặc mở Finder.
@@ -105,8 +105,8 @@ Hai ảnh hiển thị là ảnh lịch sử Mac 0.9.211. Các artifact liên k�
 
 | Hệ điều hành | Bản thử nghiệm |
 |---|---|
-| Mac ARM64 | [Build từ nguồn](open-media-player/build-latest-mac.sh) · [Mở bản preview lưu trữ](open-media-player/run-latest-mac.sh) |
-| Windows x64 | [ZIP đã qua CI](open-media-player/install-latest-windows.ps1) · [Bằng chứng kiểm thử](https://github.com/trisanghy/open-media-player/actions/runs/47273434295/artifacts/15812735640) |
+| Mac ARM64 | [DMG Stable](https://github.com/trisanghy/open-media-player/releases/latest) |
+| Windows x64 | [ZIP Stable](https://github.com/trisanghy/open-media-player/releases/latest) |
 | Tiến độ mới nhất | [GitHub Actions](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) |
 
 Artifact có thời hạn lưu và có thể yêu cầu đăng nhập. Kiểm tra commit, checksum nếu có và nguồn tải trước khi mở. Bản Mac đã lưu có thể cũ hơn HEAD. Không tắt cơ chế bảo mật toàn hệ thống để chạy ứng dụng chưa xác minh.
