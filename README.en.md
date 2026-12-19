@@ -126,6 +126,11 @@ Recognition is not a guarantee of decoding every variant. Actual playback depend
 
 **[Latest Stable / 0.10.2.259](https://github.com/trisanghy/open-media-player/releases/latest)**
 
+| Platform | Stable package available |
+|---|---|
+| macOS Apple Silicon | ARM64 DMG |
+| Windows x64 | Portable ZIP containing `OpenMediaPlayer.exe`; no separate Setup EXE is published yet |
+
 **macOS Apple Silicon · Terminal**
 
 ```bash
