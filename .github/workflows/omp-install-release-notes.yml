@@ -23,7 +23,7 @@ jobs:
     steps:
       - name: Add fixed macOS and Windows commands without changing assets
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           INSTALL_BRANCH: 'experiment/open-media-player-lab'
           MAC_INSTALL_URL: 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh'
           WINDOWS_INSTALL_URL: 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1'
@@ -31,47 +31,43 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          tag="\${{ github.event.release.tag_name || inputs.tag || '' }}"
+          tag="${{ github.event.release.tag_name || inputs.tag || '' }}"
           if [[ -z "$tag" ]]; then
             tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
           fi
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > before.json
           jq -e '.draft == false and .prerelease == false and (.tag_name | test("^[vV][0-9]+(\\.[0-9]+)+$"))' before.json >/dev/null
           id="$(jq -r .id before.json)"
+          cat > stable-block.md <<'BLOCK'
+<!-- TRISANGHY_STABLE_INSTALL_BEGIN -->
+## Cài đặt Stable cố định / Fixed Stable install
+
+Lệnh dưới đây luôn lấy bản Stable mới nhất, kiểm tra SHA-256/chữ ký, tự đóng ứng dụng cũ, cài hoặc cập nhật rồi mở ứng dụng mới. Không lấy Lab, Preview hay artifact CI.
+
+### macOS
+
+```bash
+/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh" -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
+```
+
+### Windows x64
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+```
+
+Dữ liệu và cấu hình người dùng được giữ nguyên. Nếu ứng dụng không thể thoát bình thường, trình cài sẽ dừng hoặc xử lý tiến trình theo chính sách an toàn của từng ứng dụng.
+<!-- TRISANGHY_STABLE_INSTALL_END -->
+BLOCK
           python3 - <<'PY'
-          import json, os, re
+          import json, re
           release = json.load(open('before.json', encoding='utf-8'))
-          mac = os.environ['MAC_INSTALL_URL']
-          win = os.environ['WINDOWS_INSTALL_URL']
-          suffix = os.environ['WINDOWS_COMMAND_SUFFIX']
-          mac_cmd = "/bin/bash -c 'set -e; p=\\$(mktemp); trap \"rm -f \\\"\\$p\\\"\" EXIT; curl -fsSL --retry 3 \"" + mac + "\" -o \"\\$p\"; chmod u+x \"\\$p\"; /bin/bash \"\\$p\"'"
-          win_cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing '" + win + "').Content))" + suffix + "\""
-          block = "\\n".join([
-              '<!-- TRISANGHY_STABLE_INSTALL_BEGIN -->',
-              '## Cài đặt Stable cố định / Fixed Stable install',
-              '',
-              'Lệnh dưới đây luôn lấy bản Stable mới nhất, kiểm tra SHA-256/chữ ký, tự đóng ứng dụng cũ, cài hoặc cập nhật rồi mở ứng dụng mới. Không lấy Lab, Preview hay artifact CI.',
-              '',
-              '### macOS',
-              '',
-              '```bash',
-              mac_cmd,
-              '```',
-              '',
-              '### Windows x64',
-              '',
-              '```powershell',
-              win_cmd,
-              '```',
-              '',
-              'Dữ liệu và cấu hình người dùng được giữ nguyên. Nếu ứng dụng không thể thoát bình thường, trình cài sẽ dừng hoặc xử lý tiến trình theo chính sách an toàn của từng ứng dụng.',
-              '<!-- TRISANGHY_STABLE_INSTALL_END -->',
-          ])
+          block = open('stable-block.md', encoding='utf-8').read().rstrip()
           body = release.get('body') or ''
-          body = re.sub(r'\\n?<!-- TRISANGHY_STABLE_INSTALL_BEGIN -->.*?<!-- TRISANGHY_STABLE_INSTALL_END -->', '', body, flags=re.S)
-          body = re.sub(r'\\n?<!-- OMP_STABLE_INSTALL_BEGIN -->.*?<!-- OMP_STABLE_INSTALL_END -->', '', body, flags=re.S)
-          body = re.sub(r'\\n?<!-- mac-terminal-stable-guide-v1 -->.*\\Z', '', body, flags=re.S)
-          release['body'] = body.rstrip() + '\\n\\n' + block + '\\n'
+          body = re.sub(r'\n?<!-- TRISANGHY_STABLE_INSTALL_BEGIN -->.*?<!-- TRISANGHY_STABLE_INSTALL_END -->', '', body, flags=re.S)
+          body = re.sub(r'\n?<!-- OMP_STABLE_INSTALL_BEGIN -->.*?<!-- OMP_STABLE_INSTALL_END -->', '', body, flags=re.S)
+          body = re.sub(r'\n?<!-- mac-terminal-stable-guide-v1 -->.*\Z', '', body, flags=re.S)
+          release['body'] = body.rstrip() + '\n\n' + block + '\n'
           json.dump({'body': release['body']}, open('payload.json', 'w', encoding='utf-8'), ensure_ascii=False)
           PY
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" --input payload.json > response.json
