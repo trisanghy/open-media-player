@@ -1,107 +1,93 @@
 # Install the latest published Stable Open Media Player for Windows x64.
+# This is a per-user install: it does not require Administrator rights.
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+Set-StrictMode -Version Latest
+
+if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64' -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    throw 'Windows x64 is required.'
+}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-if (-not [Environment]::Is64BitOperatingSystem -or
-    $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or
-    $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') {
-    throw 'Open Media Player Stable currently supports Windows x64 only.'
-}
-
-$headers = @{
-    'User-Agent' = 'OpenMediaPlayer-Stable-Installer'
-    'Accept' = 'application/vnd.github+json'
-    'Cache-Control' = 'no-cache'
-}
-$release = Invoke-RestMethod -Uri 'https://api.github.com/repos/trisanghy/open-media-player/releases/latest' -Headers $headers
-if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v\d+\.\d+\.\d+(\.\d+)?$') {
-    throw 'No published Stable Open Media Player release is available.'
+$api = 'https://api.github.com/repos/trisanghy/open-media-player/releases/latest'
+$headers = @{ 'User-Agent' = 'OpenMediaPlayer-Stable-Installer'; Accept = 'application/vnd.github+json' }
+$release = Invoke-RestMethod -UseBasicParsing -Uri $api -Headers $headers
+if ($release.draft -or $release.prerelease -or $release.tag_name -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$') {
+    throw 'GitHub did not return a published Stable release.'
 }
 
 $version = $release.tag_name.Substring(1)
 $base = "https://github.com/trisanghy/open-media-player/releases/download/$($release.tag_name)"
-$asset = "OpenMediaPlayer-$version-windows-x64.zip"
-$package = @($release.assets | Where-Object {
-    $_.name -eq $asset -and $_.browser_download_url -eq "$base/$asset" -and $_.size -gt 0
-})
-$checksum = @($release.assets | Where-Object {
-    $_.name -eq 'SHA256SUMS.txt' -and $_.browser_download_url -eq "$base/SHA256SUMS.txt" -and $_.size -gt 0
-})
-if ($package.Count -ne 1 -or $checksum.Count -ne 1) {
-    throw "Stable Windows package or SHA256SUMS.txt is missing from $($release.tag_name)."
-}
+$assets = @($release.assets)
+$setupName = "OpenMediaPlayer-$version-windows-x64-setup.exe"
+$zipName = "OpenMediaPlayer-$version-windows-x64.zip"
+$setup = @($assets | Where-Object { $_.name -eq $setupName -and $_.browser_download_url -eq "$base/$setupName" })
+$zip = @($assets | Where-Object { $_.name -eq $zipName -and $_.browser_download_url -eq "$base/$zipName" })
+$checksums = @($assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' -and $_.browser_download_url -eq "$base/SHA256SUMS.txt" })
+if ($checksums.Count -ne 1) { throw "Stable $version has no verified SHA256SUMS.txt asset." }
+if ($setup.Count -ne 1 -and $zip.Count -ne 1) { throw "Stable $version has neither the setup EXE nor the Windows ZIP asset." }
 
-$work = Join-Path ([IO.Path]::GetTempPath()) ('omp-stable-' + [Guid]::NewGuid().ToString('N'))
+$work = Join-Path ([IO.Path]::GetTempPath()) ('omp-stable-' + [Guid]::NewGuid())
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\Open Media Player'
-$stage = "$dest.stage-$([Guid]::NewGuid().ToString('N'))"
-$backup = "$dest.backup-$([Guid]::NewGuid().ToString('N'))"
+$stage = "$dest.stage-$([Guid]::NewGuid())"
+$backup = "$dest.backup-$([Guid]::NewGuid())"
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 
+function Assert-Sha256([string]$path, [string]$name, [string]$sumPath) {
+    $pattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($name) + '$'
+    $expected = @(Get-Content -LiteralPath $sumPath | ForEach-Object { if ($_ -match $pattern) { $Matches[1] } })
+    if ($expected.Count -ne 1) { throw "No unique SHA-256 entry for $name." }
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
+    if ($actual -ne $expected[0]) { throw "SHA-256 mismatch for $name; installation stopped." }
+}
+
 try {
-    $zip = Join-Path $work $asset
     $sum = Join-Path $work 'SHA256SUMS.txt'
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $zip
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile $sum
-
-    $pattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($asset) + '$'
-    $match = @(Get-Content -LiteralPath $sum | ForEach-Object {
-        if ($_ -match $pattern) { $Matches[1] }
-    })
-    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
-    if ($match.Count -ne 1 -or $actual -ne $match[0]) {
-        throw 'SHA-256 mismatch; installation stopped.'
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -Headers $headers -OutFile $sum
+    if ($setup.Count -eq 1) {
+        # The setup EXE performs the same verified per-user install without requiring an admin prompt.
+        $installer = Join-Path $work $setupName
+        Invoke-WebRequest -UseBasicParsing -Uri $setup[0].browser_download_url -Headers $headers -OutFile $installer
+        Assert-Sha256 $installer $setupName $sum
+        Start-Process -FilePath $installer -Wait
+        Write-Host "Installed Stable Open Media Player $version using $setupName"
+        return
     }
 
-    foreach ($process in @(Get-Process -Name OpenMediaPlayer -ErrorAction SilentlyContinue)) {
-        [void]$process.CloseMainWindow()
-        if (-not $process.WaitForExit(10000)) {
-            throw 'Quit Open Media Player and retry.'
-        }
-    }
-
+    # Compatibility path for older Stable releases that predate the setup EXE.
+    $archive = Join-Path $work $zipName
+    Invoke-WebRequest -UseBasicParsing -Uri $zip[0].browser_download_url -Headers $headers -OutFile $archive
+    Assert-Sha256 $archive $zipName $sum
     New-Item -ItemType Directory -Path (Split-Path -Parent $dest) -Force | Out-Null
-    Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
-    $stagedExe = Join-Path $stage 'OpenMediaPlayer.exe'
-    if (-not (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
-        throw 'The Stable Windows package does not contain OpenMediaPlayer.exe at its root.'
-    }
-
+    Expand-Archive -LiteralPath $archive -DestinationPath $stage
+    $exeCandidates = @(Get-ChildItem -LiteralPath $stage -Filter 'OpenMediaPlayer.exe' -File -Recurse)
+    if ($exeCandidates.Count -ne 1) { throw 'The Windows package does not contain one OpenMediaPlayer.exe.' }
     if (Test-Path -LiteralPath $dest) {
         $old = Get-Item -LiteralPath $dest
-        if ($old.Attributes -band [IO.FileAttributes]::ReparsePoint -or
-            -not (Test-Path -LiteralPath (Join-Path $dest 'OpenMediaPlayer.exe') -PathType Leaf)) {
-            throw 'Existing Open Media Player destination is unexpected; installation stopped.'
+        if (($old.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not (Test-Path -LiteralPath (Join-Path $dest 'OpenMediaPlayer.exe') -PathType Leaf)) {
+            throw 'Unexpected existing destination.'
         }
-        Move-Item -LiteralPath $dest -Destination $backup
     }
-
+    foreach ($process in @(Get-Process OpenMediaPlayer -ErrorAction SilentlyContinue)) {
+        [void]$process.CloseMainWindow()
+        if (-not $process.WaitForExit(10000)) { throw 'Close Open Media Player and retry.' }
+    }
+    if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination $backup }
     try {
         Move-Item -LiteralPath $stage -Destination $dest
-        $installedExe = Join-Path $dest 'OpenMediaPlayer.exe'
-        Start-Process -FilePath $installedExe -WorkingDirectory $dest
+        $exe = Join-Path $dest 'OpenMediaPlayer.exe'
+        Start-Process -FilePath $exe -WorkingDirectory $dest
     } catch {
         if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
         if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $dest }
         throw
     }
-
-    if (Test-Path -LiteralPath $backup) {
-        Remove-Item -LiteralPath $backup -Recurse -Force
-    }
-
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
     try {
-        $desktop = [Environment]::GetFolderPath('Desktop')
-        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(
-            (Join-Path $desktop 'Open Media Player.lnk')
-        )
-        $shortcut.TargetPath = $installedExe
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Open Media Player.lnk'))
+        $shortcut.TargetPath = $exe
         $shortcut.WorkingDirectory = $dest
         $shortcut.Save()
-    } catch {
-        Write-Warning "Installed, but desktop shortcut creation failed: $_"
-    }
-
+    } catch { Write-Warning "Installed, but desktop shortcut creation failed: $_" }
     Write-Host "Installed Stable Open Media Player $version at $dest"
 } finally {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
