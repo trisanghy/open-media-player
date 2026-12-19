@@ -39,26 +39,26 @@ jobs:
           jq -e '.draft == false and .prerelease == false and (.tag_name | test("^[vV][0-9]+(\\.[0-9]+)+$"))' before.json >/dev/null
           id="$(jq -r .id before.json)"
           cat > stable-block.md <<'BLOCK'
-<!-- TRISANGHY_STABLE_INSTALL_BEGIN -->
-## Cài đặt Stable cố định / Fixed Stable install
-
-Lệnh dưới đây luôn lấy bản Stable mới nhất, kiểm tra SHA-256/chữ ký, tự đóng ứng dụng cũ, cài hoặc cập nhật rồi mở ứng dụng mới. Không lấy Lab, Preview hay artifact CI.
-
-### macOS
-
-```bash
-/bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh" -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
-```
-
-### Windows x64
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
-```
-
-Dữ liệu và cấu hình người dùng được giữ nguyên. Nếu ứng dụng không thể thoát bình thường, trình cài sẽ dừng hoặc xử lý tiến trình theo chính sách an toàn của từng ứng dụng.
-<!-- TRISANGHY_STABLE_INSTALL_END -->
-BLOCK
+          <!-- TRISANGHY_STABLE_INSTALL_BEGIN -->
+          ## Cài đặt Stable cố định / Fixed Stable install
+          
+          Lệnh dưới đây luôn lấy bản Stable mới nhất, kiểm tra SHA-256/chữ ký, tự đóng ứng dụng cũ, cài hoặc cập nhật rồi mở ứng dụng mới. Không lấy Lab, Preview hay artifact CI.
+          
+          ### macOS
+          
+          ```bash
+          /bin/bash -c 'set -e; p=$(mktemp); trap "rm -f \"$p\"" EXIT; curl -fsSL --retry 3 "https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-mac.sh" -o "$p"; chmod u+x "$p"; /bin/bash "$p"'
+          ```
+          
+          ### Windows x64
+          
+          ```powershell
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+          ```
+          
+          Dữ liệu và cấu hình người dùng được giữ nguyên. Nếu ứng dụng không thể thoát bình thường, trình cài sẽ dừng hoặc xử lý tiến trình theo chính sách an toàn của từng ứng dụng.
+          <!-- TRISANGHY_STABLE_INSTALL_END -->
+          BLOCK
           python3 - <<'PY'
           import json, re
           release = json.load(open('before.json', encoding='utf-8'))
