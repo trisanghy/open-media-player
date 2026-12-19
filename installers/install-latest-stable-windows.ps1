@@ -241,7 +241,6 @@ $version = $release.tag_name.Substring(1)
 $base = "https://github.com/trisanghy/open-media-player/releases/download/$($release.tag_name)"
 if (@($release.assets).Count -eq 0) {
     $release.assets = @(
-        [pscustomobject]@{ name = "OpenMediaPlayer-$version-windows-x64-setup.exe"; browser_download_url = "$base/OpenMediaPlayer-$version-windows-x64-setup.exe" }
         [pscustomobject]@{ name = "OpenMediaPlayer-$version-windows-x64.zip"; browser_download_url = "$base/OpenMediaPlayer-$version-windows-x64.zip" }
         [pscustomobject]@{ name = 'SHA256SUMS.txt'; browser_download_url = "$base/SHA256SUMS.txt" }
     )
