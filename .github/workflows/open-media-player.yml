@@ -424,13 +424,13 @@ jobs:
           }
           if (!$sevenZip) { throw '7-Zip is required to build the portable Windows EXE.' }
           $sevenZipPath = $sevenZip.Source
-          $sfxCandidates = @(
-            (Join-Path (Split-Path $sevenZipPath) '7z.sfx'),
-            (Join-Path ${env:ProgramFiles} '7-Zip/7z.sfx'),
+          $sfx = @(
+            (Join-Path (Split-Path $sevenZipPath) '7z.sfx')
+            (Join-Path ${env:ProgramFiles} '7-Zip/7z.sfx')
             (Join-Path ${env:ProgramFiles(x86)} '7-Zip/7z.sfx')
-          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
-          if ($sfxCandidates.Count -eq 0) { throw 'Missing 7-Zip SFX module (7z.sfx).' }
-          $sfx = $sfxCandidates[0]
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace([string]$sfx)) { throw 'Missing 7-Zip SFX module (7z.sfx).' }
+          $sfx = [string]$sfx
           $stage = Join-Path $env:RUNNER_TEMP 'omp-portable-stage'
           $archive = Join-Path $env:RUNNER_TEMP 'omp-portable.7z'
           $config = Join-Path $env:RUNNER_TEMP 'omp-portable-config.txt'
