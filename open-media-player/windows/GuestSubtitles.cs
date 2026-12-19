@@ -12,7 +12,7 @@ namespace OpenMediaPlayer;
 internal static class GuestSubtitles
 {
     const string Host="https://subtitles.website";
-    static string Normal(string s)=>Regex.Replace(s.Normalize(NormalizationForm.FormD).ToLowerInvariant(),@"[^\p{L}\p{N}]","");
+    internal static string Normal(string s)=>Regex.Replace(s.Normalize(NormalizationForm.FormD).ToLowerInvariant(),@"[^\p{L}\p{N}]","");
     static bool Id(string s)=>Regex.IsMatch(s,@"^[A-Za-z0-9_-]{1,100}$");
     public static List<Subtitle> Parse(JsonElement root,string title,string? year,string language,string filename)
     {
@@ -38,19 +38,23 @@ internal static class GuestSubtitles
     public static bool SafePath(string path)=>path.StartsWith("/uploads/",StringComparison.Ordinal)&&
         !path.Contains("..")&&!path.Contains('%')&&!path.Contains('\\')&&!path.Contains('?')&&!path.Contains('#')&&
         Regex.IsMatch(path,@"^/uploads/[A-Za-z0-9/_\-.]+$")&&path.EndsWith(".srt",StringComparison.OrdinalIgnoreCase);
+    internal static string DownloadUrl(string path)=>SafePath(path)?Host+"/strapi"+path:throw new InvalidDataException("Unexpected subtitle path");
     public static async Task<byte[]> Download(string id,CancellationToken token)
     {
         if(!Id(id))throw new InvalidDataException("Invalid guest subtitle ID");
         using var doc=await Providers.Json(Host+"/strapi/api/search/download/"+id,token);
         var path=doc.RootElement.Text("download_url");if(!SafePath(path))throw new InvalidDataException("Unexpected subtitle path");
-        var bytes=await Providers.Bytes(Host+path,token);
+        var bytes=await Providers.Bytes(DownloadUrl(path),token);
+        ValidateSrt(bytes);return bytes;
+    }
+    internal static void ValidateSrt(byte[] bytes)
+    {
         var text=bytes.Length>=2&&(bytes[0]==255&&bytes[1]==254)?Encoding.Unicode.GetString(bytes):bytes.Length>=2&&(bytes[0]==254&&bytes[1]==255)?Encoding.BigEndianUnicode.GetString(bytes):Encoding.UTF8.GetString(bytes);
         if(!Regex.IsMatch(text,@"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}"))throw new InvalidDataException("Invalid SRT subtitle");
-        return bytes;
     }
     public static void Test()
     {
         using var doc=JsonDocument.Parse("""{"data":[{"id":"ok","film_title":"Film","format":"srt","language":{"code":"vi"},"release":"Film.S01E02.2024"},{"id":"bad","film_title":"Film","format":"srt","language":{"code":"en"},"release":"Film.S01E02.2024"},{"id":"wrong","film_title":"Film","format":"srt","language":{"code":"vi"},"release":"Film.S01E03.2024"}]}""");
-        if(Parse(doc.RootElement,"Film","2024","vi","Film.S01E02").Count!=1||SafePath("/uploads/../bad.srt")||SafePath("/uploads/%2e%2e/bad.srt")||!SafePath("/uploads/good.srt"))throw new Exception("Guest subtitle policy");
+        if(Parse(doc.RootElement,"Film","2024","vi","Film.S01E02").Count!=1||SafePath("/uploads/../bad.srt")||SafePath("/uploads/%2e%2e/bad.srt")||!SafePath("/uploads/good.srt")||DownloadUrl("/uploads/good.srt")!="https://subtitles.website/strapi/uploads/good.srt")throw new Exception("Guest subtitle policy");
     }
 }

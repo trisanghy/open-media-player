@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -28,7 +29,7 @@ sealed partial class MainWindow
         var temp=dialog.FileName+"."+Guid.NewGuid().ToString("N")+".tmp";
         try{
             int count=await Task.Run(()=>{
-                int written=0;long total=0;
+                int written=0;long total=0;var manifestTracks=new List<object>();var manifestFiles=new List<string>();
                 using var zip=ZipFile.Open(temp,ZipArchiveMode.Create);
                 foreach(var track in tracks){
                     try{
@@ -47,12 +48,26 @@ sealed partial class MainWindow
                             var entry=zip.CreateEntry("lyrics/"+baseName+"-"+id[..12]+(timed?".lrc":".txt"));
                             using var writer=new StreamWriter(entry.Open(),new UTF8Encoding(false));writer.Write(text);written++;
                         }else{
-                            string? path=SongArtwork.EmbeddedSource(track.Location);if(path==null)continue;
-                            long size=new FileInfo(path).Length;if(size<=0||size>16*1024*1024||total+size>1024L*1024*1024)continue;
-                            zip.CreateEntryFromFile(path,"covers/"+id+".png",CompressionLevel.Fastest);total+=size;written++;
+                            byte[]? bytes=null;string title=track.Title,artist="",album="";
+                            string? path=SongArtwork.EmbeddedSource(track.Location);
+                            if(path!=null&&new FileInfo(path).Length<=32*1024*1024)bytes=File.ReadAllBytes(path);
+                            try{using var tags=TagLib.File.Create(track.Uri.LocalPath);title=tags.Tag.Title??title;artist=string.Join(", ",tags.Tag.Performers);album=tags.Tag.Album??"";
+                                if(bytes==null)bytes=tags.Tag.Pictures.FirstOrDefault(x=>x.Data.Data.Length<=32*1024*1024)?.Data.Data;
+                            }catch{}
+                            if(bytes==null)foreach(var side in Library.Sidecars(track.Uri,".jpg",".jpeg",".png")){if(new FileInfo(side).Length<=32*1024*1024){bytes=File.ReadAllBytes(side);break;}}
+                            if(bytes==null||bytes.Length==0)continue;
+                            using var input=new MemoryStream(bytes);var decoder=BitmapDecoder.Create(input,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
+                            var frame=decoder.Frames[0];int width=frame.PixelWidth,height=frame.PixelHeight;if(width<=0||height<=0||width>8192||height>8192||(long)width*height>40_000_000)continue;
+                            input.Position=0;var bitmap=new BitmapImage();bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;bitmap.StreamSource=input;bitmap.EndInit();bitmap.Freeze();
+                            var encoder=new JpegBitmapEncoder{QualityLevel=98};encoder.Frames.Add(BitmapFrame.Create(bitmap));using var jpeg=new MemoryStream();encoder.Save(jpeg);
+                            if(jpeg.Length>32*1024*1024||total+jpeg.Length>1024L*1024*1024)continue;
+                            var name=id.ToLowerInvariant()+".jpg";var entry=zip.CreateEntry("covers/"+name,CompressionLevel.Fastest);
+                            using(var output=entry.Open()){jpeg.Position=0;jpeg.CopyTo(output);}total+=jpeg.Length;written++;
+                            manifestFiles.Add(name);manifestTracks.Add(new{id=id.ToLowerInvariant(),file=name,title,artist,album,filenameHint=baseName,width,height});
                         }
-                    }catch(IOException){}catch(UnauthorizedAccessException){}catch(TagLib.CorruptFileException){}catch(TagLib.UnsupportedFormatException){}
+                    }catch(IOException){}catch(UnauthorizedAccessException){}catch(TagLib.CorruptFileException){}catch(TagLib.UnsupportedFormatException){}catch(NotSupportedException){}catch(FileFormatException){}
                 }
+                if(!exportLyrics){var manifest=zip.CreateEntry("manifest.json");using var output=manifest.Open();JsonSerializer.Serialize(output,new{format="OMP-cover-exchange-v1",files=manifestFiles.OrderBy(x=>x).ToArray(),tracks=manifestTracks});}
                 return written;
             });
             File.Move(temp,dialog.FileName,true);PopupTheme.Show(owner,L("Exported: ","Đã xuất: ")+count,L("Library backup","Sao lưu thư viện"),MessageBoxButton.OK);
@@ -72,16 +87,16 @@ sealed partial class MainWindow
                 if(zip.Entries.Count>20000)throw new InvalidDataException("Archive too large");
                 foreach(var entry in zip.Entries){
                     string name=entry.FullName;
-                    if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^covers/[A-F0-9]{64}\.png$")||entry.Length<=0||entry.Length>16*1024*1024)continue;
-                    string id=name.Substring(7,64);if(!tracks.TryGetValue(id,out string? location)||!seen.Add(id))continue;
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"^covers/[a-fA-F0-9]{64}\.(png|jpg|jpeg|webp|heic|tiff|tif)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase)||entry.Length<=0||entry.Length>32*1024*1024)continue;
+                    string id=name.Substring(7,64).ToUpperInvariant();if(!tracks.TryGetValue(id,out string? location)||!seen.Add(id))continue;
                     if(total+entry.Length>1024L*1024*1024)break;total+=entry.Length;
                     try{
                         using var stream=entry.Open();using var memory=new MemoryStream();byte[] buffer=new byte[8192];int n;
-                        while((n=stream.Read(buffer,0,buffer.Length))>0){if(memory.Length+n>16*1024*1024)throw new InvalidDataException("Cover exceeds limit");memory.Write(buffer,0,n);}
+                        while((n=stream.Read(buffer,0,buffer.Length))>0){if(memory.Length+n>32*1024*1024)throw new InvalidDataException("Cover exceeds limit");memory.Write(buffer,0,n);}
                         memory.Position=0;var decoder=BitmapDecoder.Create(memory,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);
                         var frame=decoder.Frames[0];if(frame.PixelWidth<=0||frame.PixelHeight<=0||(long)frame.PixelWidth*frame.PixelHeight>40_000_000)continue;
                         memory.Position=0;var bitmap=new BitmapImage();bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;bitmap.DecodePixelWidth=1200;bitmap.StreamSource=memory;bitmap.EndInit();bitmap.Freeze();
-                        SongArtwork.SaveManual(location,bitmap);done++;
+                        if(SongArtwork.SaveManual(location,bitmap))done++;
                     }catch{}
                 }
                 return done;

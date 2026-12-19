@@ -32,7 +32,7 @@ sealed class SavedCollection {
  public List<Entry> Entries{get;set;}=new();
 }
 record Lyric(double Seconds,string Text);
-record Subtitle(int Id,string Name,string Language,string Release,int Downloads,string? GuestDocumentId=null);
+record Subtitle(int Id,string Name,string Language,string Release,int Downloads,string? GuestDocumentId=null,string? DirectUrl=null);
 enum RepeatMode{Off,All,One}
 static class Library {
   public static List<Entry> ExternalFiles(IEnumerable<string> paths){

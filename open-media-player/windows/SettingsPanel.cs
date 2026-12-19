@@ -204,7 +204,8 @@ sealed partial class MainWindow
                         Note("⊖  "+L("Pinch two fingers","Chụm hai ngón"),L("Zoom out.","Thu nhỏ."));
                         Note("✥  "+L("Pan while zoomed","Kéo khi đã phóng"),L("Pan a photo or a supported VLC video using a bounded crop.","Kéo ảnh hoặc video VLC được hỗ trợ trong giới hạn vùng cắt."));
                         Note("⇆  "+L("Swipe past the edge","Vuốt qua mép"),L("Switch media after reaching the horizontal edge of a zoomed photo/video.","Đổi nội dung khi vuốt quá mép ngang ảnh/video đang phóng."));
-                        if(Scope("photos"))Note("↻  "+L("Rotate with two fingers","Xoay hai ngón"),L("Rotate photos with angle snapping. Video rotation is not available.","Xoay ảnh có bắt góc. Chưa hỗ trợ xoay video."));
+                        if(Scope("photos"))Note("↻  "+L("Rotate with two fingers","Xoay hai ngón"),L("Rotate photos with angle snapping.","Xoay ảnh có bắt góc."));
+                        if(Scope("video"))Note("↻  "+L("Rotate with two fingers (experimental)","Xoay hai ngón (thử nghiệm)"),L("Turn a local seekable video by 90° when the gesture ends. Decoder restarts; unavailable while casting or in PiP.","Xoay video cục bộ có thể tua theo bước 90° khi kết thúc thao tác. Bộ giải mã khởi động lại; không hỗ trợ khi Cast hoặc PiP."));
                         if(Scope("photos"))Note("◎  "+L("Double tap","Chạm hai lần"),L("Toggle between normal and enlarged photo view.","Đổi giữa ảnh bình thường và ảnh phóng."));
                         Note("↕  "+L("Mouse wheel","Cuộn chuột"),L("Wheel or Ctrl + wheel zooms.","Cuộn hoặc Ctrl + cuộn để thu phóng."));
                         Note("✥  "+L("Mouse drag","Kéo chuột"),L("Drag a zoomed photo or supported video.","Kéo ảnh/video được hỗ trợ đang phóng."));
@@ -261,6 +262,7 @@ sealed partial class MainWindow
                     Switch(L("Click lyrics to seek","Nhấp lời nhạc để tua"), prefs.LyricSeek, v => prefs.LyricSeek = v);
                     Group(L("Library backups","Sao lưu thư viện"));
                     ActionRow(L("Export saved covers","Xuất ảnh bìa đã lưu"),L("Export ZIP","Xuất ZIP"),()=>ExportLibraryArchive(false));
+                    ActionRow(L("Copy AI cover restoration prompt","Sao chép prompt AI phục hồi ảnh bìa"),L("Copy","Sao chép"),()=>{Clipboard.SetText(L("Restore each original cover in OMP-cover-exchange-v1 using generative image editing. Preserve composition, identity, text, color and the exact 64-character ID. Return covers/ with the original filenames and manifest.json in a valid ZIP. Report unprocessed or failed items; never substitute unrelated artwork.","Phục hồi từng ảnh gốc trong gói OMP-cover-exchange-v1 bằng AI chỉnh sửa ảnh tạo sinh. Giữ bố cục, nhân dạng, chữ, màu và đúng mã ID 64 ký tự. Trả ZIP hợp lệ chứa covers/ với tên tệp gốc và manifest.json. Báo rõ ảnh chưa xử lý hoặc thất bại, không thay ảnh khác."));status.Text=L("Prompt copied","Đã sao chép prompt");});
                     ActionRow(L("Restore saved covers","Khôi phục ảnh bìa đã lưu"),L("Import ZIP","Nhập ZIP"),ImportCoverArchive,L("Matches local tracks without changing media files.","Khớp bài nhạc cục bộ, không sửa tệp media."));
                     ActionRow(L("Export all available lyrics","Xuất toàn bộ lời nhạc có sẵn"),L("Export ZIP","Xuất ZIP"),()=>ExportLibraryArchive(true));
                     Secret(I18n.T("TMDB read access token"), tmdb, s => tmdb = s);
@@ -273,6 +275,7 @@ sealed partial class MainWindow
                     SelectRow(L("Search language","Ngôn ngữ tìm kiếm"), new[]{"vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"}.Select(x=>Opt(x,I18n.Languages.TryGetValue(x,out var n)?n:x)), prefs.Language, v => prefs.Language=v);
                     Secret(I18n.T("OpenSubtitles API key"), subKey, s => subKey=s);
                     Secret(I18n.T("OpenSubtitles access token"), subToken, s => subToken=s);
+                    Secret(L("SubDL API key","Khóa API SubDL"),subdlKey,v=>subdlKey=v);
                     Note(L("Online search","Tìm trực tuyến"), L("Enable online metadata in Artwork & lyrics to search providers. Keys remain in memory.","Bật tra cứu trực tuyến ở Ảnh bìa và lời nhạc để tìm từ nhà cung cấp. Khóa chỉ lưu trong bộ nhớ."));
                     break;
                 case "updates":

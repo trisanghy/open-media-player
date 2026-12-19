@@ -243,6 +243,8 @@ internal static class WindowsParityTests
     public static void Run()
     {
         GuestSubtitles.Test();
+        SubdlSearch.Test();
+        if(QuarterTurnPolicy.Normalize(-1)!=3||QuarterTurnPolicy.Normalize(4)!=0)throw new Exception("Video rotation policy");
         LabReleasePolicy.Test();
         var map=new Dictionary<string,string>();var a=ShortcutPolicy.Actions[0];
         if(!ShortcutPolicy.Assign(map,a,Key.P,ModifierKeys.Control)||ShortcutPolicy.Assign(map,ShortcutPolicy.Actions[1],Key.P,ModifierKeys.Control))throw new Exception("Shortcut conflict");
