@@ -416,17 +416,28 @@ jobs:
         shell: pwsh
         run: |
           $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue
+          if (!$sevenZip) {
+            Write-Host '7-Zip is not on PATH; installing the runner package.'
+            choco install 7zip -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install 7-Zip for the portable Windows EXE.' }
+            $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue
+          }
           if (!$sevenZip) { throw '7-Zip is required to build the portable Windows EXE.' }
           $sevenZipPath = $sevenZip.Source
-          $sfx = Join-Path (Split-Path $sevenZipPath) '7z.sfx'
-          if (!(Test-Path -LiteralPath $sfx -PathType Leaf)) { throw "Missing 7-Zip SFX module: $sfx" }
+          $sfxCandidates = @(
+            (Join-Path (Split-Path $sevenZipPath) '7z.sfx'),
+            (Join-Path ${env:ProgramFiles} '7-Zip/7z.sfx'),
+            (Join-Path ${env:ProgramFiles(x86)} '7-Zip/7z.sfx')
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+          if ($sfxCandidates.Count -eq 0) { throw 'Missing 7-Zip SFX module (7z.sfx).' }
+          $sfx = $sfxCandidates[0]
           $stage = Join-Path $env:RUNNER_TEMP 'omp-portable-stage'
           $archive = Join-Path $env:RUNNER_TEMP 'omp-portable.7z'
           $config = Join-Path $env:RUNNER_TEMP 'omp-portable-config.txt'
           $portable = Join-Path $env:RUNNER_TEMP 'omp-win/OpenMediaPlayer.Portable.exe'
           New-Item -ItemType Directory -Force $stage | Out-Null
           Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/omp-win" -Force |
-            Where-Object { $_.Name -ne 'OpenMediaPlayer.Setup.exe' } |
+            Where-Object { $_.Name -notin @('OpenMediaPlayer.Setup.exe', 'OpenMediaPlayer.Portable.exe') } |
             Copy-Item -Destination $stage -Recurse -Force
           & $sevenZipPath a -t7z -mx=9 -bd -y $archive "$stage/*"
           if ($LASTEXITCODE -ne 0) { throw '7-Zip failed while creating the portable payload.' }
@@ -442,6 +453,10 @@ GUIMode="2"
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $portable -PathType Leaf)) { throw 'Failed to assemble the portable EXE.' }
           if ((Get-Item -LiteralPath $portable).Length -lt 1MB) { throw 'Portable EXE is unexpectedly small.' }
           Write-Host "Created $portable"
+          foreach ($name in @('OpenMediaPlayer.exe', 'OpenMediaPlayer.Setup.exe', 'OpenMediaPlayer.Portable.exe')) {
+            $path = Join-Path $env:RUNNER_TEMP "omp-win/$name"
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Windows package is missing $name" }
+          }
       - name: Preserve exact .NET runtime pack license notices
         shell: pwsh
         run: |
