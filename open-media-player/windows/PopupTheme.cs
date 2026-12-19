@@ -30,6 +30,14 @@ static class PopupTheme
             {
                 if (sender is Window window) Apply(window);
             }));
+        EventManager.RegisterClassHandler(
+            typeof(FrameworkElement),
+            ContextMenuService.ContextMenuOpeningEvent,
+            new ContextMenuEventHandler((sender, _) =>
+            {
+                if (sender is FrameworkElement element && element.ContextMenu is ContextMenu menu)
+                    ApplyContextMenu(menu, Window.GetWindow(element));
+            }));
     }
 
     public static void Apply(Window window)
@@ -194,6 +202,20 @@ static class PopupTheme
         MessageBoxButton.OKCancel => MessageBoxResult.Cancel,
         _ => MessageBoxResult.OK
     };
+
+    private static void ApplyContextMenu(ContextMenu menu, Window? owner)
+    {
+        var surface = Solid(owner?.Background) ?? Color.FromRgb(22, 20, 26);
+        var foreground = Solid(owner?.Foreground) ?? Color.FromRgb(235, 235, 242);
+        var light = Luminance(surface) > 0.58;
+        var accent = light ? Color.FromRgb(115, 71, 191) : Color.FromRgb(161, 168, 204);
+        var field = light ? Color.FromRgb(248, 248, 250) : Blend(surface, foreground, 0.035);
+        var border = light ? Color.FromRgb(215, 213, 224) : Blend(surface, foreground, 0.13);
+        menu.Background = new SolidColorBrush(field);
+        menu.Foreground = new SolidColorBrush(foreground);
+        menu.BorderBrush = new SolidColorBrush(border);
+        StyleTree(menu, foreground, accent, field, border);
+    }
 
     private static void StyleTree(DependencyObject node, Color foreground, Color accent, Color field, Color border)
     {
