@@ -129,7 +129,7 @@ Recognition is not a guarantee of decoding every variant. Actual playback depend
 | Platform | Stable package available |
 |---|---|
 | macOS Apple Silicon | ARM64 DMG |
-| Windows x64 | Portable ZIP containing `OpenMediaPlayer.exe`; no separate Setup EXE is published yet |
+| Windows x64 | Portable ZIP, self-extracting portable EXE, and per-user Setup EXE |
 
 **macOS Apple Silicon · Terminal**
 
@@ -144,6 +144,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Cr
 ```
 
 Downloads, verifies SHA-256, installs and launches. No source build or Finder window. macOS is ad-hoc signed, not notarized.
+
+**Windows x64 · Lab preview**
+
+```bat
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-lab-windows.ps1').Content))"
+```
+
+The Lab command selects the newest complete Lab release, verifies its SHA-256 entry, and prefers the per-user Setup EXE. It never installs a Stable release.
 
 [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
