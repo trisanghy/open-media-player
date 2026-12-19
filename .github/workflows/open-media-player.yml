@@ -393,6 +393,20 @@ jobs:
       - name: Build direct per-user Windows setup EXE
         shell: pwsh
         run: |
+          $payload = Join-Path $env:RUNNER_TEMP 'omp-portable-payload.zip'
+          $payloadSource = Join-Path $env:RUNNER_TEMP 'omp-portable-payload'
+          if (Test-Path $payloadSource) { Remove-Item $payloadSource -Recurse -Force }
+          New-Item -ItemType Directory -Path $payloadSource -Force | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'omp-win/*') $payloadSource -Recurse -Force
+          Compress-Archive -Path (Join-Path $payloadSource '*') -DestinationPath $payload -CompressionLevel Optimal -Force
+          Copy-Item $payload installers/portable-payload.zip -Force
+          dotnet publish installers/OpenMediaPlayer.Portable.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "/p:Version=$env:OMP_VERSION" "/p:InformationalVersion=$env:OMP_VERSION+$env:GITHUB_SHA" -o "$env:RUNNER_TEMP/omp-portable"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $portable = Join-Path $env:RUNNER_TEMP 'omp-portable/OpenMediaPlayer.Portable.exe'
+          if (!(Test-Path $portable -PathType Leaf)) { throw 'Missing direct portable executable' }
+          Copy-Item $portable "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.Portable.exe"
+          Remove-Item installers/portable-payload.zip -Force
+          Remove-Item $payload,$payloadSource -Recurse -Force -ErrorAction SilentlyContinue
           dotnet publish installers/OpenMediaPlayer.Setup.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o "$env:RUNNER_TEMP/omp-setup"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = Join-Path $env:RUNNER_TEMP 'omp-setup/OpenMediaPlayer.Setup.exe'
@@ -721,8 +735,11 @@ jobs:
           cp "release/mac/$dmg" release/assets/
           test -s release/windows/OpenMediaPlayer.exe
           test -s release/windows/OpenMediaPlayer.Setup.exe
+          test -s release/windows/OpenMediaPlayer.Portable.exe
           cp release/windows/OpenMediaPlayer.Setup.exe "release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64-setup.exe"
+          cp release/windows/OpenMediaPlayer.Portable.exe "release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64-portable.exe"
           rm release/windows/OpenMediaPlayer.Setup.exe
+          rm release/windows/OpenMediaPlayer.Portable.exe
           zipfile="$PWD/release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64.zip"
           (cd release/windows && zip -q -r "$zipfile" .)
           unzip -t "$zipfile"
@@ -753,7 +770,7 @@ jobs:
             test "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
             gh release upload "$tag" release/assets/* --clobber
           else
-            gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --draft --title "Open Media Player $OMP_VERSION" --notes "Stable release (technical verification). macOS Apple Silicon DMG, self-contained Windows x64 ZIP, and a direct per-user Windows setup EXE. Native builds, playback/UI regression, package provenance and notice checks passed. Verify downloads using SHA256SUMS.txt. macOS app is ad-hoc signed, not notarized. Project source and third-party terms retain their original licenses. See attached THIRD_PARTY.md for upstream source and library replacement information, dependency-evidence ZIP for exact-build inventory, and REDISTRIBUTION-STATUS.md for unresolved compliance review items. This is not a legal certification."
+            gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --draft --title "Open Media Player $OMP_VERSION" --notes "Stable release (technical verification). macOS Apple Silicon DMG, Windows x64 ZIP, direct per-user setup EXE, and direct portable EXE. Native builds, playback/UI regression, package provenance and notice checks passed. Verify downloads using SHA256SUMS.txt. macOS app is ad-hoc signed, not notarized. Project source and third-party terms retain their original licenses. See attached THIRD_PARTY.md for upstream source and library replacement information, dependency-evidence ZIP for exact-build inventory, and REDISTRIBUTION-STATUS.md for unresolved compliance review items. This is not a legal certification."
           fi
           git push origin "$EVIDENCE_SHA:refs/heads/main"
           gh release edit "$tag" --draft=false --prerelease=false --latest
@@ -838,8 +855,11 @@ jobs:
           cp "release/mac/$dmg" release/assets/
           test -s release/windows/OpenMediaPlayer.exe
           test -s release/windows/OpenMediaPlayer.Setup.exe
+          test -s release/windows/OpenMediaPlayer.Portable.exe
           cp release/windows/OpenMediaPlayer.Setup.exe "release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64-setup.exe"
+          cp release/windows/OpenMediaPlayer.Portable.exe "release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64-portable.exe"
           rm release/windows/OpenMediaPlayer.Setup.exe
+          rm release/windows/OpenMediaPlayer.Portable.exe
           zipfile="$PWD/release/assets/OpenMediaPlayer-${OMP_VERSION}-windows-x64.zip"
           (cd release/windows && zip -q -r "$zipfile" .)
           unzip -t "$zipfile"
@@ -868,4 +888,4 @@ jobs:
             echo "Lab release already exists; refusing to overwrite immutable assets." >&2
             exit 1
           fi
-          gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --prerelease --latest=false --title "Open Media Player ${OMP_VERSION} Lab (${OMP_SHORT_SHA})" --notes "Experimental Lab prerelease. Native CI parity and packaging gates passed; not Stable and not a claim of full Self Optimize cold-start coverage. Source: $GITHUB_SHA. macOS ARM64 DMG, Windows x64 ZIP, and direct per-user Windows setup EXE. Verify SHA256SUMS.txt. Third-party and redistribution notices attached."
+          gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --prerelease --latest=false --title "Open Media Player ${OMP_VERSION} Lab (${OMP_SHORT_SHA})" --notes "Experimental Lab prerelease. Native CI parity and packaging gates passed; not Stable and not a claim of full Self Optimize cold-start coverage. Source: $GITHUB_SHA. macOS ARM64 DMG, Windows x64 ZIP, direct per-user Windows setup EXE, and direct portable EXE. Verify SHA256SUMS.txt. Third-party and redistribution notices attached."
