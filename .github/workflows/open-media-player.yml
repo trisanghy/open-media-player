@@ -449,7 +449,13 @@ jobs:
             ';!@InstallEnd@!'
           ) -join [Environment]::NewLine
           [IO.File]::WriteAllText($config, $configText, [Text.UTF8Encoding]::new($false))
-          cmd /c "copy /b `$"$sfx`" + `$"$config`" + `$"$archive`" `$"$portable`" >nul"
+          $output = [IO.File]::Create($portable)
+          try {
+            foreach ($part in @($sfx, $config, $archive)) {
+              $input = [IO.File]::OpenRead($part)
+              try { $input.CopyTo($output) } finally { $input.Dispose() }
+            }
+          } finally { $output.Dispose() }
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $portable -PathType Leaf)) { throw 'Failed to assemble the portable EXE.' }
           if ((Get-Item -LiteralPath $portable).Length -lt 1MB) { throw 'Portable EXE is unexpectedly small.' }
           Write-Host "Created $portable"
