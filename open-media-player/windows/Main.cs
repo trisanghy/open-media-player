@@ -35,7 +35,7 @@ static class Program {
   string log=Environment.GetEnvironmentVariable("OMP_CRASH_LOG")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenMediaPlayer","crash.log");
   void Report(object? error){try{Directory.CreateDirectory(Path.GetDirectoryName(log)!);File.AppendAllText(log,DateTime.UtcNow.ToString("O")+" "+error+Environment.NewLine);}catch{}}
   AppDomain.CurrentDomain.UnhandledException+=(_,e)=>Report(e.ExceptionObject);
-  try{Core.Initialize();var app=new Application();app.DispatcherUnhandledException+=(_,e)=>Report(e.Exception);app.Run(new MainWindow(args));}catch(Exception ex){Report(ex);throw;}
+  try{Core.Initialize();var app=new Application();WindowChromeTheme.Install(app);app.DispatcherUnhandledException+=(_,e)=>Report(e.Exception);app.Run(new MainWindow(args));}catch(Exception ex){Report(ex);throw;}
  }
  static void Test(Action<string> trace){
   var root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());Directory.CreateDirectory(root);
@@ -170,6 +170,7 @@ sealed class MainWindow:Window {
    _=>(Color.FromRgb(22,20,26),Color.FromRgb(38,37,43),Color.FromRgb(161,168,204),Color.FromRgb(235,235,242))};
   surface.Color=bg;panel.Color=pane;accent.Color=a;ink.Color=fg;accentInk.Color=RelativeLuminance(a)>.179?Colors.Black:Colors.White;musicScrim.Color=prefs.Theme=="Light Minimal"?Color.FromArgb(130,255,255,255):Color.FromArgb(110,0,0,0);fullscreenSurface.Color=Color.FromArgb(238,pane.R,pane.G,pane.B);buttonFill.Color=Blend(pane,a,.10);softAccent.Color=Blend(bg,a,.10);selectionAccent.Color=Blend(pane,a,.19);outline.Color=Blend(pane,a,.19);sidebarFill.Color=Blend(bg,pane,.70);mutedInk.Color=Blend(pane,fg,.65);
   artworkGradient.StartPoint=new Point(0,0);artworkGradient.EndPoint=new Point(1,1);artworkGradient.GradientStops.Clear();artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.52),0));artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.14),1));
+  WindowChromeTheme.Apply(this);
  }
  FrameworkElement Glyph(string name,Brush? brush=null,double size=18,double strokeWidth=1.65){
   var data=name switch{
@@ -1650,8 +1651,12 @@ sealed class MainWindow:Window {
   }
  }
  IntPtr MediaWindowMessage(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp,ref bool handled){
-  if(msg!=0x020E||!prefs.MediaGestures||browserOpen||current==null||(!screen.IsMouseOver&&videoSwipeOverlay?.IsMouseOver!=true)||showingTrackList||flippingTrackList||pipWindow!=null)return IntPtr.Zero;
+  if((msg!=0x020E&&msg!=0x020A)||!prefs.MediaGestures||browserOpen||current==null||(!screen.IsMouseOver&&videoSwipeOverlay?.IsMouseOver!=true)||showingTrackList||flippingTrackList||pipWindow!=null)return IntPtr.Zero;
   double delta=(short)((wp.ToInt64()>>16)&0xffff);
+  if(msg==0x020A&&(System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)!=0){
+   if(currentMode=="photo"){SetPhotoZoom(photoScale.ScaleX*Math.Pow(1.15,delta/120.0));handled=true;return IntPtr.Zero;}
+   if(currentMode=="video"){SetVideoZoom(videoZoom*Math.Pow(1.15,delta/120.0));handled=true;return IntPtr.Zero;}
+  }
   if(currentMode=="photo"&&photoScale.ScaleX>1){PanPhoto(-delta/3,0);handled=true;return IntPtr.Zero;}
   if(currentMode=="video"&&(castName.Length>0||videoZoom>1))return IntPtr.Zero;
   if(!prefs.HorizontalSwipe)return IntPtr.Zero;
