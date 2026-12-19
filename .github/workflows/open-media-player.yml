@@ -441,13 +441,13 @@ jobs:
             Copy-Item -Destination $stage -Recurse -Force
           & $sevenZipPath a -t7z -mx=9 -bd -y $archive "$stage/*"
           if ($LASTEXITCODE -ne 0) { throw '7-Zip failed while creating the portable payload.' }
-          $configText = @'
-;!@Install@!UTF-8!
-Title="Open Media Player"
-RunProgram="OpenMediaPlayer.exe"
-GUIMode="2"
-;!@InstallEnd@!
-'@
+          $configText = @(
+            ';!@Install@!UTF-8!',
+            'Title="Open Media Player"',
+            'RunProgram="OpenMediaPlayer.exe"',
+            'GUIMode="2"',
+            ';!@InstallEnd@!'
+          ) -join [Environment]::NewLine
           [IO.File]::WriteAllText($config, $configText, [Text.UTF8Encoding]::new($false))
           cmd /c "copy /b `$"$sfx`" + `$"$config`" + `$"$archive`" `$"$portable`" >nul"
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $portable -PathType Leaf)) { throw 'Failed to assemble the portable EXE.' }
