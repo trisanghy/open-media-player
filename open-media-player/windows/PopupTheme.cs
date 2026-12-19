@@ -51,8 +51,16 @@ static class PopupTheme
 
         window.FontFamily ??= new FontFamily("Segoe UI");
         if (window.FontSize <= 0) window.FontSize = 13;
-        window.Background = new SolidColorBrush(surface);
-        window.Foreground = new SolidColorBrush(foreground);
+        var fgBrush = window.Foreground ?? new SolidColorBrush(foreground);
+        var fieldBrush = window.Background ?? new SolidColorBrush(field);
+        var accentBrush = new SolidColorBrush(accent);
+        var borderBrush = new SolidColorBrush(border);
+        window.Resources[typeof(ScrollBar)] = ScrollStyle(borderBrush);
+        window.Resources[SystemColors.WindowBrushKey] = fieldBrush;
+        window.Resources[SystemColors.WindowTextBrushKey] = fgBrush;
+        window.Resources[SystemColors.ControlBrushKey] = fieldBrush;
+        window.Resources[SystemColors.ControlTextBrushKey] = fgBrush;
+        window.Resources[SystemColors.HighlightBrushKey] = accentBrush;
         if (window.Content is DependencyObject content)
             StyleTree(content, foreground, accent, field, border);
 
@@ -219,9 +227,6 @@ static class PopupTheme
 
     private static void StyleTree(DependencyObject node, Color foreground, Color accent, Color field, Color border)
     {
-        if (node is TextBlock text && text.ReadLocalValue(TextBlock.ForegroundProperty) == DependencyProperty.UnsetValue)
-            text.Foreground = new SolidColorBrush(foreground);
-
         if (node is Control control)
         {
             if (control.ReadLocalValue(Control.ForegroundProperty) == DependencyProperty.UnsetValue)
@@ -256,6 +261,8 @@ static class PopupTheme
                         combo.Background = new SolidColorBrush(field);
                     if (combo.ReadLocalValue(Control.BorderBrushProperty) == DependencyProperty.UnsetValue)
                         combo.BorderBrush = new SolidColorBrush(border);
+                    if (combo.ReadLocalValue(Control.TemplateProperty) == DependencyProperty.UnsetValue && !combo.IsEditable)
+                        StyleCombo(combo, combo.Background, combo.Foreground, combo.BorderBrush, new SolidColorBrush(Blend(field, accent, .20)));
                     break;
                 case ListBox list:
                     if (list.ReadLocalValue(Control.BackgroundProperty) == DependencyProperty.UnsetValue)
@@ -264,12 +271,12 @@ static class PopupTheme
                         list.BorderBrush = Brushes.Transparent;
                     break;
                 case CheckBox check:
-                    check.Resources[SystemColors.HighlightBrushKey] = new SolidColorBrush(accent);
-                    check.Resources[SystemColors.ControlTextBrushKey] = new SolidColorBrush(foreground);
+                    if (check.ReadLocalValue(Control.TemplateProperty) == DependencyProperty.UnsetValue)
+                        StyleSwitch(check, new SolidColorBrush(accent), new SolidColorBrush(field), new SolidColorBrush(foreground));
                     break;
                 case Slider slider:
-                    slider.Foreground = new SolidColorBrush(accent);
-                    slider.Background = new SolidColorBrush(border);
+                    if (slider.ReadLocalValue(Control.ForegroundProperty) == DependencyProperty.UnsetValue) slider.Foreground = new SolidColorBrush(accent);
+                    if (slider.ReadLocalValue(Control.BackgroundProperty) == DependencyProperty.UnsetValue) slider.Background = new SolidColorBrush(border);
                     break;
             }
         }
@@ -284,11 +291,7 @@ static class PopupTheme
         foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
             StyleTree(child, foreground, accent, field, border);
 
-        if (node is Visual)
-        {
-            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
-                StyleTree(VisualTreeHelper.GetChild(node, i), foreground, accent, field, border);
-        }
+
     }
 
     private static void StyleButton(Button button)
@@ -332,6 +335,97 @@ static class PopupTheme
         template.Triggers.Add(disabled);
         button.Template = template;
         button.HorizontalContentAlignment = HorizontalAlignment.Center;
+    }
+
+
+    // Shared controls retain the application brush objects, so changing theme
+    // refreshes already-open settings and dialogs without recreating controls.
+    private static ControlTemplate ParseTemplate(string xaml) =>
+        (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
+
+    private static readonly Lazy<ControlTemplate> SwitchTemplate = new(() => ParseTemplate("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="CheckBox">
+          <StackPanel Orientation="Horizontal" Background="Transparent">
+            <Border x:Name="Rail" Width="39" Height="22" CornerRadius="11" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+              <Ellipse x:Name="Knob" Width="16" Height="16" HorizontalAlignment="Left" Margin="2,0,2,0" Fill="{TemplateBinding Foreground}"/>
+            </Border>
+            <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+          </StackPanel>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="Rail" Property="Background" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="Knob" Property="Fill" Value="White"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Rail" Property="BorderThickness" Value="2"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Rail" Property="Opacity" Value=".86"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+        """));
+    public static void StyleSwitch(CheckBox check, Brush accent, Brush field, Brush foreground)
+    {
+        check.Template = SwitchTemplate.Value; check.Background = field; check.Foreground = foreground;
+        check.BorderBrush = accent; check.Cursor = Cursors.Hand;
+    }
+
+    private static readonly Lazy<ControlTemplate> ComboTemplate = new(() => ParseTemplate("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ComboBox">
+          <Grid>
+            <ToggleButton x:Name="DropToggle" Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen,Mode=TwoWay,RelativeSource={RelativeSource TemplatedParent}}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+              <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"><Grid><Path Data="M0,0 L5,5 10,0" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/></Grid></Border></ControlTemplate></ToggleButton.Template>
+              <ToggleButton.Foreground><Binding Path="Foreground" RelativeSource="{RelativeSource TemplatedParent}"/></ToggleButton.Foreground>
+            </ToggleButton>
+            <ContentPresenter IsHitTestVisible="False" Margin="9,3,27,3" HorizontalAlignment="Left" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+            <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
+              <Border Margin="0,3,0,0" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Padding="4">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+              </Border>
+            </Popup>
+          </Grid>
+          <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger></ControlTemplate.Triggers>
+        </ControlTemplate>
+        """));
+    private static readonly Lazy<ControlTemplate> ItemTemplate = new(() => ParseTemplate("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ComboBoxItem">
+          <Border x:Name="ItemSurface" CornerRadius="5" Background="Transparent" Padding="8,6"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{Binding Background,RelativeSource={RelativeSource TemplatedParent}}"/></Trigger>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="ItemSurface" Property="Background" Value="{Binding Background,RelativeSource={RelativeSource TemplatedParent}}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+        """));
+    public static void StyleCombo(ComboBox combo, Brush field, Brush foreground, Brush border, Brush selected)
+    {
+        if(combo.IsEditable) return; // editable boxes need PART_EditableTextBox
+        combo.Template = ComboTemplate.Value;
+        combo.Background = field; combo.Foreground = foreground; combo.BorderBrush = border;
+        var style = new Style(typeof(ComboBoxItem));
+        style.Setters.Add(new Setter(Control.TemplateProperty, ItemTemplate.Value));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, selected));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, foreground));
+        combo.ItemContainerStyle = style;
+    }
+
+    private static readonly Lazy<ControlTemplate> ScrollTemplate = new(() => ParseTemplate("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ScrollBar">
+          <Grid Background="Transparent">
+            <Track x:Name="PART_Track" Orientation="{TemplateBinding Orientation}" IsDirectionReversed="True" Focusable="False" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" Value="{Binding Value,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}" ViewportSize="{TemplateBinding ViewportSize}">
+              <Track.DecreaseRepeatButton><RepeatButton x:Name="Before" Command="ScrollBar.PageUpCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+              <Track.Thumb><Thumb Background="{TemplateBinding Foreground}"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Margin="1" CornerRadius="3" Background="{TemplateBinding Background}" Opacity=".75"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+              <Track.IncreaseRepeatButton><RepeatButton x:Name="After" Command="ScrollBar.PageDownCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers><Trigger Property="Orientation" Value="Horizontal"><Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/><Setter TargetName="Before" Property="Command" Value="ScrollBar.PageLeftCommand"/><Setter TargetName="After" Property="Command" Value="ScrollBar.PageRightCommand"/></Trigger></ControlTemplate.Triggers>
+        </ControlTemplate>
+        """));
+    public static Style ScrollStyle(Brush brush)
+    {
+        var style = new Style(typeof(ScrollBar));
+        style.Setters.Add(new Setter(Control.TemplateProperty, ScrollTemplate.Value));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, brush));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, Brushes.Transparent));
+        var vertical = new Trigger { Property = ScrollBar.OrientationProperty, Value = Orientation.Vertical };
+        vertical.Setters.Add(new Setter(FrameworkElement.WidthProperty, 8.0)); style.Triggers.Add(vertical);
+        var horizontal = new Trigger { Property = ScrollBar.OrientationProperty, Value = Orientation.Horizontal };
+        horizontal.Setters.Add(new Setter(FrameworkElement.HeightProperty, 8.0)); style.Triggers.Add(horizontal);
+        return style;
     }
 
     private static Color? Solid(Brush? brush) => brush is SolidColorBrush solid ? solid.Color : null;

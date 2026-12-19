@@ -126,7 +126,7 @@ sealed class QuarterTurnSnap {
   raw=candidate;shown=output;return Wrap(output);
  }
 }
-sealed class MainWindow:Window {
+sealed partial class MainWindow:Window {
  // Hosted CI has no physical audio endpoint. Dummy output is restricted to smoke testing.
  readonly LibVLC engine=Environment.GetEnvironmentVariable("CI")=="true"&&Environment.GetEnvironmentVariable("MEDIA_SMOKE_REPORT")!=null?new LibVLC("--aout=dummy"):new LibVLC();readonly MediaPlayer player;Media? media;
  readonly Preferences prefs=Preferences.Load();
@@ -145,7 +145,7 @@ sealed class MainWindow:Window {
  void SaveSession(){if(Environment.GetEnvironmentVariable("CI")=="true"||current==null||!current.Uri.IsFile)return;var time=Math.Max(0,player.Time/1000.0);prefs.LastSession=current;prefs.LastSessionPosition=pendingResume??pendingSeek??(player.Length>0&&player.Time>=player.Length-500?0:time);prefs.Save();}
  void RestoreSession(){
   if(prefs.StartupVideo is Entry pinned&&pinned.Kind=="Videos"&&pinned.Uri.IsFile&&File.Exists(pinned.Uri.LocalPath)){SetPlaybackList(new[]{pinned},pinned);explicitPlaybackList=false;Enqueue(new[]{pinned});Play(pinned);pendingResume=null;return;}
-  if(prefs.SlideshowAutoStart&&prefs.LastSession is Entry photo&&photo.Kind=="Photos"&&photo.Uri.IsFile&&File.Exists(photo.Uri.LocalPath)){SetPlaybackList(new[]{photo},photo);explicitPlaybackList=false;Enqueue(new[]{photo});Play(photo);StartSlideshow();return;}
+  if(prefs.SlideshowAutoStart&&prefs.LastSession is Entry photo&&photo.Kind=="Photos"&&photo.Uri.IsFile&&File.Exists(photo.Uri.LocalPath)){SetPlaybackList(new[]{photo},photo);explicitPlaybackList=false;Enqueue(new[]{photo});Play(photo);if(prefs.SlideshowFullscreen&&!photoFocus)EnterPhotoFullscreen();StartSlideshow();return;}
   if(!prefs.ReopenLastFile||prefs.LastSession is not Entry item||!item.Uri.IsFile||!File.Exists(item.Uri.LocalPath)||item.Kind=="Playlists"||(item.Kind=="IPTV / Streams"&&!SourceAccepted(item)))return;var pos=prefs.RestoreLastPosition?prefs.LastSessionPosition:0;SetPlaybackList(new[]{item},item);explicitPlaybackList=false;Enqueue(new[]{item});CancelTrackTransition();PlayNow(item,pos,!prefs.AutoplayRestoredFile);SaveSession();}
  void SaveProgress(){SaveSession();if(Environment.GetEnvironmentVariable("CI")=="true"||current?.Kind!="Videos"||!current.Uri.IsFile||player.Length<=15000)return;var t=player.Time/1000.0;var len=player.Length/1000.0;if(Library.Resumable(t,len))prefs.Resume[current.Location]=t;else if(t>=len-8)prefs.Resume.Remove(current.Location);if(prefs.Resume.Count>500)prefs.Resume=prefs.Resume.Where(x=>prefs.History.Any(e=>e.Location==x.Key)).ToDictionary(x=>x.Key,x=>x.Value);prefs.Save();}
  static ImageSource LoadWindowIcon(){
@@ -231,7 +231,7 @@ sealed class MainWindow:Window {
   </ControlTemplate>
   """);
  }
- void ThinScroll(FrameworkElement target){var style=new Style(typeof(ScrollBar));style.Setters.Add(new Setter(FrameworkElement.WidthProperty,5.0));style.Setters.Add(new Setter(Control.BackgroundProperty,Brushes.Transparent));target.Resources[typeof(ScrollBar)]=style;}
+ void ThinScroll(FrameworkElement target){target.Resources[typeof(ScrollBar)]=PopupTheme.ScrollStyle(outline); }
  readonly SpectrumReader spectrumReader=new();readonly SpectrumView compactSpectrum=new(){Height=56},fullSpectrum=new(),rimSpectrum=new(){Rim=true};readonly TranslateTransform spectrumShift=new();readonly Grid coverBackdrop=new(){ClipToBounds=true,IsHitTestVisible=false};readonly WImage previousBackdrop=new(){Stretch=Stretch.UniformToFill},nextBackdrop=new(){Stretch=Stretch.UniformToFill};ImageSource? backdropSource;TimeSpan lastSpectrumFrame;long lastSpectrumSample;
  readonly Grid playbackLayout=new();readonly DispatcherTimer videoIdleTimer=new(){Interval=TimeSpan.FromMilliseconds(100)};readonly Border fullscreenToolbar=new();readonly Slider fullscreenSeek=new(){Minimum=0,Maximum=1};readonly TextBlock fullscreenClock=new(),fullscreenTitle=new();readonly Button fullscreenPlay=new();bool fullscreenUpdating,fullscreenVisible;DateTime fullscreenActivity;Point fullscreenMouse;Grid? windowRoot;bool videoFocus;GridLength priorSide;WindowState priorWindowState;WindowStyle priorWindowStyle;string videoSizing="fit";readonly ColumnDefinition lyricColumn=new(){Width=new GridLength(.9,GridUnitType.Star)};readonly Border lyricCard=new();readonly TextBlock lyricEmpty=new(),miniTitle=new(),miniArtist=new();readonly WImage miniCover=new(){Width=46,Height=46,Stretch=Stretch.UniformToFill};readonly TextBlock coverFallback=new(){Text="♫",FontSize=76,Foreground=Brushes.White,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};readonly Button transportPlay=new();readonly Dictionary<string,Button> navButtons=new();bool lyricsShown=true,lyricsExpanded;double? pendingSeek,pausedMusicSeek;DateTime seekUntil;DispatcherTimer? seekFadeTimer;double seekGain=1,fadeStartGain=1;double? fadeRequested;int fadePhase,completedSeekFades;long fadeStart;const double SeekFadeOutMs=240,SeekFadeInMs=360;long? smokeSeekBefore;DateTime smokeLastTrace=DateTime.MinValue;bool autoSubtitleAttempted,localSubtitleLoaded;readonly List<Subtitle> onlineSubtitleResults=new();readonly StackPanel videoSubtitleActions=new(){Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};string plainLyrics="";
  readonly VideoView video=new();readonly WImage image=new(){Stretch=Stretch.Uniform};readonly WImage cover=new(){Width=210,Height=210,Stretch=Stretch.Uniform};
@@ -241,7 +241,7 @@ sealed class MainWindow:Window {
  readonly DispatcherTimer ticker=new(){Interval=TimeSpan.FromMilliseconds(250)};
  public MainWindow(string[] args){
   I18n.Set(prefs.UiLanguage);sortMedia=prefs.LibrarySort;sortDescending=prefs.LibrarySortDescending;shuffle=prefs.Shuffle;gridMedia=prefs.GridMedia;lyricsShown=prefs.LyricsShown;lyricsExpanded=prefs.LyricsExpanded;volume.Value=Math.Clamp(prefs.Volume,0,100);status.Text=I18n.T("Ready to play");
-  Topmost=prefs.AlwaysOnTop;Title="Open Media Player";Icon=LoadWindowIcon();Width=1060;Height=680;MinWidth=900;MinHeight=600;FontFamily=new FontFamily("Segoe UI");FontSize=13;Background=surface;Foreground=ink;ApplyTheme();history.AddRange(prefs.History);queue.AddRange(prefs.StreamSources.SelectMany(x=>x.Entries).DistinctBy(x=>x.Location));WindowStartupLocation=WindowStartupLocation.CenterScreen;AllowDrop=true;
+  Topmost=prefs.AlwaysOnTop;Title="Open Media Player · "+RunningVersion+" · Lab";Icon=LoadWindowIcon();Width=1060;Height=680;MinWidth=900;MinHeight=600;FontFamily=new FontFamily("Segoe UI");FontSize=13;Background=surface;Foreground=ink;ApplyTheme();history.AddRange(prefs.History);queue.AddRange(prefs.StreamSources.SelectMany(x=>x.Entries).DistinctBy(x=>x.Location));WindowStartupLocation=WindowStartupLocation.CenterScreen;AllowDrop=true;
   // Bind the native video HWND only for video playback; audio never owns it.
   player=new MediaPlayer(engine);player.Volume=(int)volume.Value;
   player.EndReached+=(_,_)=>{long generation=Interlocked.Read(ref playbackGeneration);Dispatcher.BeginInvoke(new Action(()=>{if(generation==Interlocked.Read(ref playbackGeneration)&&!closing&&!userPausedPlayback&&player.State==VLCState.Ended)HandlePlaybackEnd();}));};
@@ -264,7 +264,7 @@ sealed class MainWindow:Window {
 
 
   count.Margin=new Thickness(10,4,10,6);count.TextTrimming=TextTrimming.CharacterEllipsis;DockPanel.SetDock(count,Dock.Bottom);side.Children.Add(count);side.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
-  entries.PreviewMouseWheel+=(_,_)=>lastLibraryScroll=Stopwatch.GetTimestamp();entries.Background=Brushes.Transparent;entries.Padding=new Thickness(4,3,4,3);entries.Foreground=ink;entries.BorderThickness=new Thickness(0);entries.SelectionMode=SelectionMode.Extended;entries.SelectionChanged+=(_,_)=>{if(!renderingSelection){foreach(var e in entries.Items.OfType<ListBoxItem>()){if(e.Tag is Entry item){if(e.IsSelected)chosenIds.Add(item.Location);else chosenIds.Remove(item.Location);}}UpdateSelection();}};entries.HorizontalContentAlignment=HorizontalAlignment.Stretch;ThinScroll(entries);entries.Resources[SystemColors.HighlightBrushKey]=selectionAccent;entries.Resources[SystemColors.InactiveSelectionHighlightBrushKey]=selectionAccent;entries.SizeChanged+=(_,_)=>{if(!gridMedia)return;var width=LibraryCardWidth();foreach(var card in entries.Items.OfType<ListBoxItem>())if(Math.Abs(card.Width-width)>1){card.Width=width;if(card.Content is Border border&&border.Child is StackPanel stack&&stack.Children.Count>0&&stack.Children[0] is Grid imageGrid)imageGrid.Height=Math.Max(84,width*.75);}};
+  ConfigureLibraryDensityGestures();entries.PreviewMouseWheel+=(_,_)=>lastLibraryScroll=Stopwatch.GetTimestamp();entries.Background=Brushes.Transparent;entries.Padding=new Thickness(4,3,4,3);entries.Foreground=ink;entries.BorderThickness=new Thickness(0);entries.SelectionMode=SelectionMode.Extended;entries.SelectionChanged+=(_,_)=>{if(!renderingSelection){foreach(var e in entries.Items.OfType<ListBoxItem>()){if(e.Tag is Entry item){if(e.IsSelected)chosenIds.Add(item.Location);else chosenIds.Remove(item.Location);}}UpdateSelection();}};entries.HorizontalContentAlignment=HorizontalAlignment.Stretch;ThinScroll(entries);entries.Resources[SystemColors.HighlightBrushKey]=selectionAccent;entries.Resources[SystemColors.InactiveSelectionHighlightBrushKey]=selectionAccent;entries.SizeChanged+=(_,_)=>{if(!gridMedia)return;var width=LibraryCardWidth();foreach(var card in entries.Items.OfType<ListBoxItem>())if(Math.Abs(card.Width-width)>1){card.Width=width;if(card.Content is Border border&&border.Child is StackPanel stack&&stack.Children.Count>0&&stack.Children[0] is Grid imageGrid)imageGrid.Height=Math.Max(84,width*.75);}};
   var main=mainLayout;Grid.SetColumn(main,1);grid.Children.Add(main);
   BuildMediaBrowser();main.SizeChanged+=(_,_)=>{if(browserOpen)ResizeBrowser(false);};
   main.Children.Add(screen);
@@ -448,6 +448,7 @@ sealed class MainWindow:Window {
   }
   if(focused is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox or ComboBox)return;
   var mods=System.Windows.Input.Keyboard.Modifiers;
+  if(mods==System.Windows.Input.ModifierKeys.Control&&e.Key==System.Windows.Input.Key.O){if(!e.IsRepeat)OpenFiles();e.Handled=true;return;}
   if((mods&(System.Windows.Input.ModifierKeys.Control|System.Windows.Input.ModifierKeys.Shift|System.Windows.Input.ModifierKeys.Windows))!=0)return;
   var key=e.Key==System.Windows.Input.Key.System?e.SystemKey:e.Key;
   if(mods==System.Windows.Input.ModifierKeys.Alt){
@@ -1311,7 +1312,7 @@ sealed class MainWindow:Window {
   AddBatch(Environment.GetEnvironmentVariable("CI")=="true"?rows.Length:24);
   DebugEvent("library render section="+section+" initial="+offset+" total="+rows.Length);
  }
- double LibraryCardWidth(){double available=Math.Max(150,entries.ActualWidth>20?entries.ActualWidth-20:ActualWidth-sideCol.Width.Value-40);int columns=Math.Max(1,(int)((available+8)/158));return Math.Max(130,Math.Floor(available/columns)-9);}
+ double LibraryCardWidth(){double available=Math.Max(150,entries.ActualWidth>20?entries.ActualWidth-20:ActualWidth-sideCol.Width.Value-40);int columns=Math.Max(1,(int)((available+8)/Math.Clamp(prefs.LibraryCardDensity,110,250)));return Math.Max(100,Math.Floor(available/columns)-9);}
  ListBoxItem MakeMediaCard(Entry item){
   var tile=new ListBoxItem{Tag=item,ToolTip=item.Name,Padding=new Thickness(0),Margin=new Thickness(4),HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,Foreground=ink,Width=gridMedia?LibraryCardWidth():double.NaN,ClipToBounds=true};
   var card=new Border{CornerRadius=new CornerRadius(10),Background=panel,BorderBrush=outline,BorderThickness=new Thickness(1),Padding=new Thickness(5),ClipToBounds=true};tile.Content=card;
@@ -1541,13 +1542,13 @@ sealed class MainWindow:Window {
   var fit=ActionButton("aspect","Video sizing",()=>{});fit.Click+=(_,_)=>ShowSizingMenu(fit);tools.Children.Add(fit);
   tools.Children.Add(ActionButton("cast","Cast / AirPlay",ShowCastDevices));tools.Children.Add(ActionButton("cc","Subtitles",SubtitleWindow));var timer=ActionButton("timer","Sleep timer",ShowSleepTimer);sleepButtons.Add(timer);tools.Children.Add(timer);tools.Children.Add(ActionButton("unfull","Exit video fullscreen",ToggleVideoFullscreen));
   fullscreenTitle.Foreground=ink;fullscreenTitle.TextTrimming=TextTrimming.CharacterEllipsis;fullscreenTitle.VerticalAlignment=VerticalAlignment.Center;row.Children.Add(fullscreenTitle);stack.Children.Add(row);
-  overlay.PreviewMouseMove+=(_,_)=>WakeVideoToolbar();overlay.PreviewKeyDown+=RouteKey;overlay.PreviewMouseLeftButtonDown+=(_,e)=>{if(videoFocus&&e.ClickCount==2&&e.OriginalSource==overlay){ToggleVideoFullscreen();e.Handled=true;}};
+  overlay.PreviewMouseMove+=(_,_)=>WakeVideoToolbar();overlay.PreviewKeyDown+=RouteKey;overlay.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.OriginalSource!=overlay||e.StylusDevice!=null)return;VideoMouseClick(e.ClickCount);e.Handled=true;};
   videoSwipeOverlay=overlay;video.Content=overlay;
   overlay.PreviewMouseRightButtonUp+=(_,e)=>{
    if(currentMode!="video"||current is not Entry item)return;
    WakeVideoToolbar();var menu=ViewedVideoMenu(item);menu.PlacementTarget=overlay;menu.Placement=PlacementMode.MousePoint;overlay.ContextMenu=menu;menu.IsOpen=true;e.Handled=true;
   };
-  overlay.PreviewMouseWheel+=(_,e)=>{if(prefs.MediaGestures&&(System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)!=0){SetVideoZoom(videoZoom*Math.Pow(1.15,e.Delta/120.0));e.Handled=true;}};
+  overlay.PreviewMouseWheel+=(_,e)=>{if(!IsGestureControl(e.OriginalSource as DependencyObject)&&IsDiscreteWheel(e.Delta)){SetVideoZoom(videoZoom*Math.Pow(1.15,e.Delta/120.0));e.Handled=true;}};
   videoIdleTimer.Tick+=(_,_)=>{
    if(!videoFocus)return;
    var point=System.Windows.Input.Mouse.GetPosition(overlay);if(point!=fullscreenMouse){fullscreenMouse=point;WakeVideoToolbar();}
@@ -1591,8 +1592,8 @@ sealed class MainWindow:Window {
   var view=new VideoView();
   var win=new Window{Title=I18n.T("Picture in picture"),Width=420,Height=245,MinWidth=240,MinHeight=150,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.CanResizeWithGrip,Topmost=true,ShowInTaskbar=false,Background=Brushes.Black,WindowStartupLocation=WindowStartupLocation.Manual,Left=SystemParameters.WorkArea.Right-440,Top=SystemParameters.WorkArea.Bottom-265,ShowActivated=!automatic};
   var overlay=new Grid{Background=Brushes.Transparent};var tools=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top};tools.Children.Add(B("Ⅱ / ▶",Toggle));tools.Children.Add(B("⛶",ClosePiP));tools.Children.Add(B("×",ClosePiP));overlay.Children.Add(tools);tools.Opacity=0;overlay.MouseEnter+=(_,_)=>tools.Opacity=1;overlay.MouseLeave+=(_,_)=>tools.Opacity=0;
-  overlay.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.OriginalSource!=overlay)return;if(e.ClickCount==2){ClosePiP();e.Handled=true;return;}try{win.DragMove();}catch{}};
-  view.Content=overlay;win.Content=view;pipWindow=win;pipView=view;pipAutomatic=automatic;
+  overlay.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.OriginalSource!=overlay||e.StylusDevice!=null)return;if(e.ClickCount==2){ClosePiP();e.Handled=true;return;}try{win.DragMove();}catch{}};
+  ConfigurePiPGestures(win,overlay);view.Content=overlay;win.Content=view;pipWindow=win;pipView=view;pipAutomatic=automatic;
   win.Closed+=(_,_)=>{view.MediaPlayer=null;pipWindow=null;pipView=null;pipAutomatic=false;pipCooldown=DateTime.UtcNow.AddSeconds(2);if(!closing){video.MediaPlayer=player;Dispatcher.BeginInvoke(new Action(ApplyVideoSizing));}};
   try{video.MediaPlayer=null;view.MediaPlayer=player;win.Show();}catch{try{win.Close();}catch{}pipWindow=null;pipView=null;pipAutomatic=false;video.MediaPlayer=player;}
  }
@@ -1614,32 +1615,34 @@ sealed class MainWindow:Window {
  void ConfigureSwipeGestures(){
   swipePreviewPage.RenderTransform=swipePreviewMove;swipeVideoOutgoing.RenderTransform=swipeMove;
   swipeIdle.Tick+=(_,_)=>{swipeIdle.Stop();FinishSwipe();};
+  preciseWheelIdle.Tick+=(_,_)=>{preciseWheelIdle.Stop();var dy=preciseWheelY;preciseWheelY=0;if(Math.Abs(dy)>=90)CompleteVerticalGesture(-dy);};
   void Attach(UIElement element){
    double verticalX=0,verticalY=0;int axis=0;bool transformed=false;
    element.IsManipulationEnabled=true;
-   element.ManipulationStarting+=(_,e)=>{if(!prefs.MediaGestures||browserOpen||current==null||showingTrackList||flippingTrackList||pipWindow!=null){e.Cancel();return;}photoSnap.Reset();verticalX=verticalY=0;axis=0;transformed=false;e.ManipulationContainer=element;e.Mode=System.Windows.Input.ManipulationModes.Translate|System.Windows.Input.ManipulationModes.Scale|System.Windows.Input.ManipulationModes.Rotate;};
+   element.ManipulationStarting+=(_,e)=>{if(!prefs.MediaGestures||browserOpen||current==null||showingTrackList||flippingTrackList||pipWindow!=null||IsGestureControl(e.OriginalSource as DependencyObject)){e.Cancel();return;}photoSnap.Reset();verticalX=verticalY=0;axis=0;transformed=false;e.ManipulationContainer=element;e.Mode=System.Windows.Input.ManipulationModes.Translate|System.Windows.Input.ManipulationModes.Scale|System.Windows.Input.ManipulationModes.Rotate;};
    element.ManipulationDelta+=(_,e)=>{
     if(browserOpen||!prefs.MediaGestures||current==null)return;
     var d=e.DeltaManipulation;
-    if(currentMode=="photo"&&(Math.Abs(d.Scale.X-1)>.004||Math.Abs(d.Rotation)>.15||photoScale.ScaleX>1)){
-     transformed=true;CancelSwipe();SetPhotoZoom(photoScale.ScaleX*d.Scale.X);photoRotation.Angle=photoSnap.Step(photoRotation.Angle,d.Rotation);PanPhoto(d.Translation.X,d.Translation.Y);e.Handled=true;
-    }else if(currentMode=="video"&&(Math.Abs(d.Scale.X-1)>.004||videoZoom>1)){
-     transformed=true;CancelSwipe();SetVideoZoom(videoZoom*d.Scale.X);e.Handled=true;
+    double scale=(Math.Abs(d.Scale.X)+Math.Abs(d.Scale.Y))/2;
+    bool scaling=Math.Abs(scale-1)>.004, rotating=Math.Abs(d.Rotation)>.15;
+    if(currentMode=="photo"&&(scaling||rotating||photoScale.ScaleX>1)){
+     transformed=true;
+     if(scaling||rotating){CancelSwipe();ZoomPhotoAt(photoScale.ScaleX*scale,element.TranslatePoint(e.ManipulationOrigin,screen));photoRotation.Angle=photoSnap.Step(photoRotation.Angle,d.Rotation);PanPhoto(d.Translation.X,d.Translation.Y);}
+     else PanPhotoAtEdge(d.Translation.X,d.Translation.Y);
+     e.Handled=true;
+    }else if(currentMode=="video"&&(scaling||videoZoom>1)){
+     transformed=true;CancelSwipe();if(scaling)SetVideoZoom(videoZoom*scale);e.Handled=true;
     }else if(!transformed){
      verticalX+=d.Translation.X;verticalY+=d.Translation.Y;
      if(axis==0){if(Math.Abs(verticalY)>=12&&Math.Abs(verticalY)>Math.Abs(verticalX)*1.5)axis=1;else if(Math.Abs(verticalX)>=12&&Math.Abs(verticalX)>=Math.Abs(verticalY))axis=-1;}
      if(axis==1)e.Handled=true;
-     else if(axis==-1&&prefs.HorizontalSwipe){DragSwipe(d.Translation.X);e.Handled=true;}
+     else if(axis==-1&&prefs.HorizontalSwipe){DragSwipe(swipeSurface==null?verticalX:d.Translation.X);e.Handled=true;}
     }
    };
    element.ManipulationCompleted+=(_,_)=>{
     photoSnap.Reset();
-    if(!transformed&&axis==1&&Math.Abs(verticalY)>=64&&Math.Abs(verticalY)>Math.Abs(verticalX)*1.5&&!browserOpen&&current!=null&&prefs.MediaGestures){
-     CancelSwipe();bool full=fullscreen||photoFocus||videoFocus;
-     if(verticalY<0&&!full)FullScreen();
-     else if(verticalY>0&&full)FullScreen();
-     else if(verticalY>0){var item=current;ChangeSection(item.Kind);}
-    }else FinishSwipe();
+    if(!transformed&&axis==1&&Math.Abs(verticalY)>=64&&Math.Abs(verticalY)>Math.Abs(verticalX)*1.5)CompleteVerticalGesture(verticalY);
+    else FinishSwipe();
     axis=0;verticalX=verticalY=0;transformed=false;
    };
   }
@@ -1651,16 +1654,23 @@ sealed class MainWindow:Window {
   }
  }
  IntPtr MediaWindowMessage(IntPtr hwnd,int msg,IntPtr wp,IntPtr lp,ref bool handled){
-  if((msg!=0x020E&&msg!=0x020A)||!prefs.MediaGestures||browserOpen||current==null||(!screen.IsMouseOver&&videoSwipeOverlay?.IsMouseOver!=true)||showingTrackList||flippingTrackList||pipWindow!=null)return IntPtr.Zero;
-  double delta=(short)((wp.ToInt64()>>16)&0xffff);
-  if(msg==0x020A&&(System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)!=0){
-   if(currentMode=="photo"){SetPhotoZoom(photoScale.ScaleX*Math.Pow(1.15,delta/120.0));handled=true;return IntPtr.Zero;}
+  if((msg!=0x020E&&msg!=0x020A)||browserOpen||current==null||(!screen.IsMouseOver&&videoSwipeOverlay?.IsMouseOver!=true)||showingTrackList||flippingTrackList||pipWindow!=null||IsGestureControl(System.Windows.Input.Mouse.DirectlyOver as DependencyObject))return IntPtr.Zero;
+  int delta=(short)((wp.ToInt64()>>16)&0xffff);
+  if(msg==0x020A&&IsDiscreteWheel(delta)){
+   if(currentMode=="photo"){ZoomPhotoAt(photoScale.ScaleX*Math.Pow(1.15,delta/120.0),System.Windows.Input.Mouse.GetPosition(screen));handled=true;return IntPtr.Zero;}
    if(currentMode=="video"){SetVideoZoom(videoZoom*Math.Pow(1.15,delta/120.0));handled=true;return IntPtr.Zero;}
+   return IntPtr.Zero;
   }
-  if(currentMode=="photo"&&photoScale.ScaleX>1){PanPhoto(-delta/3,0);handled=true;return IntPtr.Zero;}
+  if(!prefs.MediaGestures)return IntPtr.Zero;
+  if(msg==0x020A){
+   if(currentMode=="photo"&&photoScale.ScaleX>1)PanPhoto(0,delta/3.0);
+   else if(currentMode!="video"||videoZoom<=1){preciseWheelY+=delta;preciseWheelIdle.Stop();preciseWheelIdle.Start();}
+   handled=true;return IntPtr.Zero;
+  }
+  if(currentMode=="photo"&&photoScale.ScaleX>1){PanPhotoAtEdge(-delta/3.0,0);swipeIdle.Stop();swipeIdle.Start();handled=true;return IntPtr.Zero;}
   if(currentMode=="video"&&(castName.Length>0||videoZoom>1))return IntPtr.Zero;
   if(!prefs.HorizontalSwipe)return IntPtr.Zero;
-  DragSwipe(-delta/3);swipeIdle.Stop();swipeIdle.Start();handled=true;return IntPtr.Zero;
+  DragSwipe(-delta/3.0);swipeIdle.Stop();swipeIdle.Start();handled=true;return IntPtr.Zero;
  }
  Entry? SwipeNeighbor(int direction){
   if(current==null)return null;
@@ -1883,8 +1893,8 @@ sealed class MainWindow:Window {
  ResizeMode photoPriorResize;
  void ConfigurePhotoGestures(){
   var transforms=new TransformGroup();transforms.Children.Add(photoScale);transforms.Children.Add(photoRotation);transforms.Children.Add(photoPan);image.RenderTransformOrigin=new Point(.5,.5);image.RenderTransform=transforms;
-  image.PreviewMouseWheel+=(_,e)=>{if(!prefs.MediaGestures)return;if((System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Control)==0)return;SetPhotoZoom(photoScale.ScaleX*Math.Pow(1.15,e.Delta/120.0));e.Handled=true;};
-  image.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.ClickCount==2){FullScreen();e.Handled=true;return;}if(photoScale.ScaleX<=1)return;photoDragStart=e.GetPosition(screen);photoDragging=image.CaptureMouse();e.Handled=photoDragging;};
+  image.PreviewMouseWheel+=(_,e)=>{if(IsDiscreteWheel(e.Delta)){ZoomPhotoAt(photoScale.ScaleX*Math.Pow(1.15,e.Delta/120.0),e.GetPosition(screen));e.Handled=true;}};
+  image.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.StylusDevice!=null)return;if(e.ClickCount==2){FullScreen();e.Handled=true;return;}if(photoScale.ScaleX<=1)return;photoDragStart=e.GetPosition(screen);photoDragging=image.CaptureMouse();e.Handled=photoDragging;};
   image.PreviewMouseMove+=(_,e)=>{if(!photoDragging||!image.IsMouseCaptured)return;var p=e.GetPosition(screen);PanPhoto(p.X-photoDragStart.X,p.Y-photoDragStart.Y);photoDragStart=p;};
   image.PreviewMouseLeftButtonUp+=(_,_)=>{photoDragging=false;image.ReleaseMouseCapture();};
   image.LostMouseCapture+=(_,_)=>photoDragging=false;
@@ -1892,7 +1902,16 @@ sealed class MainWindow:Window {
   slideshowTimer.Tick+=(_,_)=>{if(current?.Kind!="Photos"){StopSlideshow();return;}var list=NavigationList().Where(e=>e.Kind=="Photos").ToList();int index=list.FindIndex(x=>x.Location==current.Location);if(index<0||list.Count<2){StopSlideshow();return;}if(index+1>=list.Count&&!prefs.SlideshowLoop){StopSlideshow();return;}var next=prefs.SlideshowShuffle?list.Where(x=>x.Location!=current.Location).OrderBy(_=>Random.Shared.Next()).First():list[(index+1)%list.Count];Play(next);if(EffectsEnabled&&prefs.SlideshowEffect!="none"){image.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.4,1,TimeSpan.FromMilliseconds(240)));}};
  }
  void SetPhotoZoom(double zoom){photoScale.ScaleX=photoScale.ScaleY=Math.Clamp(zoom,1,10);if(photoScale.ScaleX==1)photoPan.X=photoPan.Y=0;else PanPhoto(0,0);}
- void PanPhoto(double x,double y){double maxX=Math.Max(0,image.ActualWidth*(photoScale.ScaleX-1)/2),maxY=Math.Max(0,image.ActualHeight*(photoScale.ScaleY-1)/2);photoPan.X=Math.Clamp(photoPan.X+x,-maxX,maxX);photoPan.Y=Math.Clamp(photoPan.Y+y,-maxY,maxY);}
+ void PanPhoto(double x,double y){
+  double width=image.ActualWidth,height=image.ActualHeight;
+  if(image.Source is BitmapSource bitmap&&bitmap.PixelWidth>0&&bitmap.PixelHeight>0&&width>0&&height>0){
+   double fit=Math.Min(width/bitmap.PixelWidth,height/bitmap.PixelHeight);
+   width=bitmap.PixelWidth*fit;height=bitmap.PixelHeight*fit;
+  }
+  double angle=photoRotation.Angle*Math.PI/180,c=Math.Abs(Math.Cos(angle)),sn=Math.Abs(Math.Sin(angle));
+  double maxX=Math.Max(0,((width*c+height*sn)*photoScale.ScaleX-screen.ActualWidth)/2),maxY=Math.Max(0,((width*sn+height*c)*photoScale.ScaleY-screen.ActualHeight)/2);
+  photoPan.X=Math.Clamp(photoPan.X+x,-maxX,maxX);photoPan.Y=Math.Clamp(photoPan.Y+y,-maxY,maxY);
+ }
  void RotatePhoto(double degrees){if(currentMode!="photo")return;photoSnap.Reset();photoRotation.Angle=(photoRotation.Angle+degrees)%360;photoPan.X=photoPan.Y=0;}
  void ResetPhotoView(){photoSnap.Reset();photoScale.ScaleX=photoScale.ScaleY=1;photoRotation.Angle=0;photoPan.X=photoPan.Y=0;}
  void StartSlideshow(){if(current?.Kind!="Photos")return;slideshowTimer.Interval=TimeSpan.FromSeconds(Math.Clamp(prefs.SlideshowSeconds,1,120));slideshowTimer.Start();if(backgroundMedia==null&&prefs.SlideshowMusic.Count>0)NextPhotoMusic();}
@@ -1900,8 +1919,8 @@ sealed class MainWindow:Window {
  void SlideshowOptions(){
   if(current?.Kind!="Photos")return;
   var pane=new StackPanel{Width=300};var seconds=new Slider{Minimum=1,Maximum=30,Value=Math.Clamp(prefs.SlideshowSeconds,1,30),TickFrequency=1,IsSnapToTickEnabled=true};var label=new TextBlock{Text=seconds.Value.ToString("0")+" s"};seconds.ValueChanged+=(_,_)=>label.Text=seconds.Value.ToString("0")+" s";pane.Children.Add(label);pane.Children.Add(seconds);
-  var loop=new CheckBox{Content=I18n.T("Loop slideshow"),IsChecked=prefs.SlideshowLoop,Foreground=ink};var auto=new CheckBox{Content=I18n.T("Start slideshow on launch"),IsChecked=prefs.SlideshowAutoStart,Foreground=ink};var full=new CheckBox{Content=I18n.T("Fullscreen"),IsChecked=true,Foreground=ink};pane.Children.Add(loop);pane.Children.Add(auto);pane.Children.Add(full);var random=new CheckBox{Content=I18n.T("Shuffle"),IsChecked=prefs.SlideshowShuffle,Foreground=ink};pane.Children.Add(random);var effect=new ComboBox{ItemsSource=new[]{new KeyValuePair<string,string>("none",I18n.T("None")),new KeyValuePair<string,string>("fade",I18n.T("Fade"))},DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=prefs.SlideshowEffect=="none"?"none":"fade"};pane.Children.Add(effect);
-  if(Dialog("Slideshow",pane)){prefs.SlideshowSeconds=seconds.Value;prefs.SlideshowLoop=loop.IsChecked==true;prefs.SlideshowAutoStart=auto.IsChecked==true;prefs.SlideshowShuffle=random.IsChecked==true;prefs.SlideshowEffect=effect.SelectedValue as string??"fade";prefs.Save();if(full.IsChecked==true&&!photoFocus)EnterPhotoFullscreen();StartSlideshow();}
+  var loop=new CheckBox{Content=I18n.T("Loop slideshow"),IsChecked=prefs.SlideshowLoop,Foreground=ink};var auto=new CheckBox{Content=I18n.T("Start slideshow on launch"),IsChecked=prefs.SlideshowAutoStart,Foreground=ink};var full=new CheckBox{Content=I18n.T("Fullscreen"),IsChecked=prefs.SlideshowFullscreen,Foreground=ink};pane.Children.Add(loop);pane.Children.Add(auto);pane.Children.Add(full);var random=new CheckBox{Content=I18n.T("Shuffle"),IsChecked=prefs.SlideshowShuffle,Foreground=ink};pane.Children.Add(random);var effect=new ComboBox{ItemsSource=new[]{new KeyValuePair<string,string>("none",I18n.T("None")),new KeyValuePair<string,string>("fade",I18n.T("Fade"))},DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=prefs.SlideshowEffect=="none"?"none":"fade"};pane.Children.Add(effect);
+  if(Dialog("Slideshow",pane)){prefs.SlideshowSeconds=seconds.Value;prefs.SlideshowLoop=loop.IsChecked==true;prefs.SlideshowAutoStart=auto.IsChecked==true;prefs.SlideshowFullscreen=full.IsChecked==true;prefs.SlideshowShuffle=random.IsChecked==true;prefs.SlideshowEffect=effect.SelectedValue as string??"fade";prefs.Save();if(full.IsChecked==true&&!photoFocus)EnterPhotoFullscreen();StartSlideshow();}
  }
  void EnterPhotoFullscreen(){if(windowRoot==null||photoFocus||currentMode!="photo")return;photoPriorSide=sideCol.Width;photoPriorStyle=WindowStyle;photoPriorState=WindowState;photoPriorResize=ResizeMode;photoFocus=true;expandedPlayer=true;ResizeBrowser(false);sideCol.Width=new GridLength(0);windowRoot.RowDefinitions[0].Height=new GridLength(0);windowRoot.RowDefinitions[2].Height=new GridLength(0);windowRoot.RowDefinitions[3].Height=new GridLength(0);WindowStyle=WindowStyle.None;ResizeMode=ResizeMode.NoResize;WindowState=WindowState.Maximized;}
  void ExitPhotoFullscreen(){if(!photoFocus||windowRoot==null)return;photoFocus=false;sideCol.Width=photoPriorSide;windowRoot.RowDefinitions[0].Height=new GridLength(56);windowRoot.RowDefinitions[2].Height=new GridLength(98);windowRoot.RowDefinitions[3].Height=new GridLength(22);ResizeMode=photoPriorResize;WindowStyle=photoPriorStyle;WindowState=photoPriorState;}
@@ -2504,7 +2523,7 @@ sealed class MainWindow:Window {
  }
  ThumbButtonInfo? quickPlay;bool? quickPlaying;
  static ImageSource QuickIcon(string path){var image=new DrawingImage(new GeometryDrawing(Brushes.White,null,Geometry.Parse(path)));image.Freeze();return image;}
- void ConfigureQuickControls(){TaskbarItemInfo.ThumbButtonInfos.Clear();quickPlay=null;quickPlaying=null;if(!prefs.QuickControls)return;void Add(string label,string path,Action action,bool play=false){var button=new ThumbButtonInfo{Description=I18n.T(label),ImageSource=QuickIcon(path),DismissWhenClicked=false};button.Click+=(_,_)=>action();TaskbarItemInfo.ThumbButtonInfos.Add(button);if(play)quickPlay=button;}Add("Previous","M 2,3 L 5,3 5,21 2,21 Z M 6,12 L 20,3 20,21 Z",Previous);Add("Play / Pause","M 5,3 L 21,12 5,21 Z",Toggle,true);Add("Next","M 19,3 L 22,3 22,21 19,21 Z M 18,12 L 4,3 4,21 Z",Next);UpdateQuickControls();}
+ void ConfigureQuickControls(){ResetCombinedQuick();TaskbarItemInfo.ThumbButtonInfos.Clear();quickPlay=null;quickPlaying=null;if(!prefs.QuickControls)return;void Add(string label,string path,Action action,bool play=false){var button=new ThumbButtonInfo{Description=I18n.T(label),ImageSource=QuickIcon(path),DismissWhenClicked=false};button.Click+=(_,_)=>action();TaskbarItemInfo.ThumbButtonInfos.Add(button);if(play)quickPlay=button;}if(prefs.CombinedQuickControls){Add("Play / Pause","M 5,3 L 21,12 5,21 Z",CombinedQuickClick,true);UpdateQuickControls();return;}Add("Previous","M 2,3 L 5,3 5,21 2,21 Z M 6,12 L 20,3 20,21 Z",Previous);Add("Play / Pause","M 5,3 L 21,12 5,21 Z",Toggle,true);Add("Next","M 19,3 L 22,3 22,21 19,21 Z M 18,12 L 4,3 4,21 Z",Next);UpdateQuickControls();}
  void UpdateQuickControls(){if(quickPlay==null)return;bool playing=player.IsPlaying;if(quickPlaying!=playing){quickPlaying=playing;quickPlay.ImageSource=QuickIcon(playing?"M 5,3 L 10,3 10,21 5,21 Z M 14,3 L 19,3 19,21 14,21 Z":"M 5,3 L 21,12 5,21 Z");}foreach(var button in TaskbarItemInfo.ThumbButtonInfos)button.IsEnabled=current!=null&&current.Kind!="Photos";}
  sealed record PreviewVersion(string Sha,string Name,string Digest,long RunId,DateTime Date){
   public string Label=>Sha[..8]+" · "+Date.ToLocalTime().ToString("yyyy-MM-dd HH:mm")+" · "+Name;
@@ -2656,52 +2675,6 @@ sealed class MainWindow:Window {
   }
   stack.IsVisibleChanged+=(_,_)=>{if(stack.Visibility==Visibility.Collapsed)foreach(var row in rows)row.Visibility=Visibility.Collapsed;};
   return root;
- }
- void Settings(){var p=new StackPanel{Width=460};var transportSliders=new List<Slider>();void SizeSlider(string key,bool full,bool height){double value=height?TransportHeightPreference(full):TransportButtonPreference(full);var label=new TextBlock{Text=I18n.T(key)+" · "+Math.Round(value*100)+"%",Margin=new Thickness(0,8,0,0)};var slider=new Slider{Minimum=height?.9:.7,Maximum=2,TickFrequency=.05,IsSnapToTickEnabled=true,Value=value};slider.ValueChanged+=(_,_)=>{if(height){if(full)prefs.FullscreenTransportHeightScale=slider.Value;else prefs.WindowTransportHeightScale=slider.Value;}else{if(full)prefs.FullscreenTransportButtonScale=slider.Value;else prefs.WindowTransportButtonScale=slider.Value;}label.Text=I18n.T(key)+" · "+Math.Round(slider.Value*100)+"%";QueueTransportScale();prefs.Save();};transportSliders.Add(slider);p.Children.Add(label);p.Children.Add(slider);}p.Children.Add(new TextBlock{Text=I18n.T("Playback control size"),FontWeight=FontWeights.SemiBold});SizeSlider("Windowed player buttons",false,false);SizeSlider("Windowed control bar height",false,true);SizeSlider("Fullscreen player buttons",true,false);SizeSlider("Fullscreen control bar height",true,true);p.Children.Add(B("Reset defaults",()=>{foreach(var slider in transportSliders)slider.Value=1;}));p.Children.Add(B("Debug",ShowDebug));p.Children.Add(B("Interface language",ChooseLanguage));var themeBox=new ComboBox{ItemsSource=new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}.Select(x=>new KeyValuePair<string,string>(x,I18n.T(x))),DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=prefs.Theme};p.Children.Add(new TextBlock{Text=I18n.T("Theme")});p.Children.Add(themeBox);var refreshBox=new CheckBox{Content=I18n.T("Auto-refresh library every minute"),IsChecked=prefs.AutoRefresh,Foreground=ink};p.Children.Add(refreshBox);var recommendations=new CheckBox{Content=I18n.T("Show recommendations button"),IsChecked=prefs.ShowRecommendations,Foreground=ink,Margin=new Thickness(0,6,0,0)};p.Children.Add(recommendations);p.Children.Add(new TextBlock{Text=I18n.T("Local Bayesian model. History and preferences stay on this device; no data is shared."),TextWrapping=TextWrapping.Wrap,Foreground=mutedInk,Margin=new Thickness(16,2,0,8)});var reopen=new CheckBox{Content=I18n.T("Show last media on startup"),IsChecked=prefs.ReopenLastFile,Foreground=ink};var resume=new CheckBox{Content=I18n.T("Resume last playback position"),IsChecked=prefs.RestoreLastPosition,Foreground=ink};var autoplay=new CheckBox{Content=I18n.T("Play automatically on reopening"),IsChecked=prefs.AutoplayRestoredFile,Foreground=ink};resume.IsEnabled=autoplay.IsEnabled=prefs.ReopenLastFile;reopen.Checked+=(_,_)=>resume.IsEnabled=autoplay.IsEnabled=true;reopen.Unchecked+=(_,_)=>resume.IsEnabled=autoplay.IsEnabled=false;p.Children.Add(reopen);p.Children.Add(resume);p.Children.Add(autoplay);var resumeVideos=new CheckBox{Content=I18n.T("Resume unfinished videos"),IsChecked=prefs.ResumeUnfinishedVideos,Foreground=ink};p.Children.Add(resumeVideos);p.Children.Add(new TextBlock{Text=I18n.T("When opening a video again, continue from its saved position instead of the beginning."),TextWrapping=TextWrapping.Wrap,Foreground=mutedInk,Margin=new Thickness(16,2,0,8)});var quick=new CheckBox{Content=I18n.T("Show quick playback controls"),IsChecked=prefs.QuickControls,Foreground=ink};p.Children.Add(quick);var topmost=new CheckBox{Content=I18n.T("Always on top"),IsChecked=prefs.AlwaysOnTop,Foreground=ink};var effects=new CheckBox{Content=I18n.T("Disable all effects"),IsChecked=prefs.DisableEffects,Foreground=ink};p.Children.Add(topmost);p.Children.Add(effects);var autoPip=new CheckBox{Content=I18n.T("Auto picture in picture"),IsChecked=prefs.AutoPiP,Foreground=ink};var gestures=new CheckBox{Content=I18n.T("Trackpad gestures"),IsChecked=prefs.MediaGestures,Foreground=ink};var swipe=new CheckBox{Content=I18n.T("Two-finger swipe to change media"),IsChecked=prefs.HorizontalSwipe,Foreground=ink,IsEnabled=prefs.MediaGestures};gestures.Checked+=(_,_)=>swipe.IsEnabled=true;gestures.Unchecked+=(_,_)=>swipe.IsEnabled=false;p.Children.Add(autoPip);p.Children.Add(gestures);p.Children.Add(swipe);p.Children.Add(B("Gesture guide",ShowGestureGuide));p.Children.Add(B("Slideshow",SlideshowOptions));p.Children.Add(B("Keyboard shortcuts",ShowKeyboardShortcuts));p.Children.Add(B("Updates",ShowVersionPicker));p.Children.Add(B("Remove startup video",()=>{prefs.StartupVideo=null;prefs.Save();}));p.Children.Add(B("Make default media player…",AskDefault));var online=new CheckBox{Content=I18n.T("Automatically look up metadata online (opt-in)"),IsChecked=prefs.Online,Foreground=ink};p.Children.Add(online);var embedMusic=new CheckBox{Content=I18n.T("Save music tags into files"),IsChecked=prefs.EmbedMusicMetadata,Foreground=ink};p.Children.Add(embedMusic);p.Children.Add(new TextBlock{Text=I18n.T("When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio."),TextWrapping=TextWrapping.Wrap,Foreground=mutedInk,Margin=new Thickness(16,2,0,8)});var tm=new PasswordBox{Password=tmdb};var sk=new PasswordBox{Password=subKey};var st=new PasswordBox{Password=subToken};foreach(var pair in new[]{("TMDB read access token",tm),("OpenSubtitles API key",sk),("OpenSubtitles access token",st)}){p.Children.Add(new TextBlock{Text=I18n.T(pair.Item1),Margin=new Thickness(0,8,0,4)});p.Children.Add(pair.Item2);}p.Children.Add(new TextBlock{Text=I18n.T("Only media metadata is sent to providers. Keys remain in memory. Uses TMDB API; not endorsed by TMDB."),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,0)});p.Children.Add(TrisanghyCredits());if(Dialog("Metadata settings",p)){prefs.Theme=themeBox.SelectedValue as string??"Graphite Purple";prefs.AutoRefresh=refreshBox.IsChecked==true;prefs.ShowRecommendations=recommendations.IsChecked==true;if(recommendationControl!=null)recommendationControl.Visibility=prefs.ShowRecommendations?Visibility.Visible:Visibility.Collapsed;prefs.ReopenLastFile=reopen.IsChecked==true;prefs.RestoreLastPosition=resume.IsChecked==true;prefs.ResumeUnfinishedVideos=resumeVideos.IsChecked==true;prefs.AutoplayRestoredFile=autoplay.IsChecked==true;prefs.QuickControls=quick.IsChecked==true;prefs.AlwaysOnTop=topmost.IsChecked==true;Topmost=prefs.AlwaysOnTop;prefs.DisableEffects=effects.IsChecked==true;prefs.AutoPiP=autoPip.IsChecked==true;prefs.MediaGestures=gestures.IsChecked==true;prefs.HorizontalSwipe=swipe.IsChecked==true;ConfigureQuickControls();ApplyTheme();Render();prefs.Online=online.IsChecked==true;prefs.EmbedMusicMetadata=embedMusic.IsChecked==true;prefs.Save();tmdb=tm.Password;subKey=sk.Password;subToken=st.Password;if(current!=null){enrichment?.Cancel();_=Enrich(current);}}}
- void ShowGestureGuide(){
-  var p=new StackPanel{Width=650};
-  p.Children.Add(new TextBlock{Text=I18n.T("Gesture guide"),FontSize=18,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,6)});
-  p.Children.Add(new TextBlock{Text=I18n.T("Use the same media gestures as Mac. Enable Trackpad gestures and Two-finger swipe to change media in Settings."),Foreground=mutedInk,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)});
-  var items=new[]{
-   (title:"Pinch / Ctrl + wheel",detail:"Zoom in or out on photos and videos. The zoom stays anchored to the pointer when supported."),
-   (title:"Drag while zoomed",detail:"Pan the photo or video viewport without leaving the current media."),
-   (title:"Rotate",detail:"Rotate photos with a two-finger rotation gesture, then use Reset view to restore the original orientation."),
-   (title:"Horizontal swipe",detail:"Swipe left or right to move to the previous or next media item. The preview follows the gesture."),
-   (title:"Vertical swipe",detail:"Swipe up to enter fullscreen and swipe down to leave fullscreen or return to the media section."),
-   (title:"Double-click",detail:"Double-click a photo or video to toggle fullscreen."),
-   (title:"Mouse wheel",detail:"Use Ctrl + wheel for zoom. Horizontal wheel input changes media when Two-finger swipe is enabled.")
-  };
-  foreach(var item in items){
-   var row=new Border{Background=softAccent,CornerRadius=new CornerRadius(10),Padding=new Thickness(12),Margin=new Thickness(0,0,0,7)};
-   row.Child=new StackPanel{Children={
-    new TextBlock{Text=I18n.T(item.title),FontWeight=FontWeights.SemiBold},
-    new TextBlock{Text=I18n.T(item.detail),Foreground=mutedInk,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)}
-   }};
-   p.Children.Add(row);
-  }
-  Dialog("Gesture guide",p);
- }
- void ShowKeyboardShortcuts(){
-  var p=new StackPanel{Width=520};
-  var items=new[]{
-   ("Space","Play / pause"),
-   ("Left / Right","Previous / next media"),
-   ("Up / Down","Volume"),
-   ("F","Fullscreen"),
-   ("Escape","Exit fullscreen or return to the current section"),
-   ("Ctrl + wheel","Zoom photo or video"),
-   ("Delete","Remove selected media"),
-   ("Ctrl + O","Open media")
-  };
-  foreach(var item in items){
-   var row=new Grid{Margin=new Thickness(0,3,0,3)};
-   row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(130)});
-   row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-   var key=new Border{Background=softAccent,CornerRadius=new CornerRadius(6),Padding=new Thickness(8,4,8,4),HorizontalAlignment=HorizontalAlignment.Left,Child=new TextBlock{Text=item.Item1,FontWeight=FontWeights.SemiBold}};
-   var detail=new TextBlock{Text=I18n.T(item.Item2),Foreground=mutedInk,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(10,0,0,0)};
-   Grid.SetColumn(key,0);Grid.SetColumn(detail,1);row.Children.Add(key);row.Children.Add(detail);p.Children.Add(row);
-  }
-  Dialog("Keyboard shortcuts",p);
  }
  string? originalSubtitle;
  void SubtitleStyle(){

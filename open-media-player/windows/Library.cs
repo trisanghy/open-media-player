@@ -356,6 +356,9 @@ sealed class Preferences {
  public string SubtitleColor{get;set;}="#FFFFFF";
  public bool SubtitleBackground{get;set;}
  public bool AutoPiP{get;set;}
+ public double LibraryCardDensity{get;set;}=158;
+ public bool CombinedQuickControls{get;set;}
+ public bool SlideshowFullscreen{get;set;}=true;
  public bool MediaGestures{get;set;}=true;
  public bool HorizontalSwipe{get;set;}=true;
  public string SlideshowEffect{get;set;}="slide";
