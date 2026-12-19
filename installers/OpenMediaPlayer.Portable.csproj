@@ -16,7 +16,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Program.cs" />
-    <Compile Include="PortableProgram.cs" />
     <EmbeddedResource Include="portable-payload.zip" LogicalName="OpenMediaPlayer.Portable.portable-payload.zip" />
   </ItemGroup>
 </Project>
