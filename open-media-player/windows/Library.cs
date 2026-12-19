@@ -32,7 +32,7 @@ sealed class SavedCollection {
  public List<Entry> Entries{get;set;}=new();
 }
 record Lyric(double Seconds,string Text);
-record Subtitle(int Id,string Name,string Language,string Release,int Downloads);
+record Subtitle(int Id,string Name,string Language,string Release,int Downloads,string? GuestDocumentId=null);
 enum RepeatMode{Off,All,One}
 static class Library {
   public static List<Entry> ExternalFiles(IEnumerable<string> paths){
@@ -324,6 +324,11 @@ record StreamSource(string Location,List<Entry> Entries,bool RemoteManifest=fals
  public string Name{get{var uri=new Uri(Location);return uri.IsFile?Path.GetFileName(uri.LocalPath):uri.Host+" / "+Path.GetFileName(uri.AbsolutePath);}}
 }
 sealed class Preferences {
+ public Dictionary<string,string> ShortcutOverrides{get;set;}=new();
+ public bool SlideshowPairPortraits{get;set;}=true;
+ public double SlideshowTransitionSeconds{get;set;}=.35;
+ public double SlideshowCornerRadius{get;set;}=14;
+ public string SlideshowBackground{get;set;}="#101014";
  public bool ShowRecommendations{get;set;}=true;
  public List<StreamSource> StreamSources{get;set;}=new();
  public List<SavedCollection> Collections{get;set;}=new();

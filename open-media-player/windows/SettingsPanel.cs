@@ -230,9 +230,13 @@ sealed partial class MainWindow
                     break;
                 case "shortcuts":
                     Group(L("Playback and navigation","Phát và điều hướng"));
-                    foreach (var item in new[]{
-                        ("Space",L("Play / pause or slideshow","Phát / tạm dừng hoặc trình chiếu")),("← / →",L("Seek ±5 seconds; previous/next photo","Tua ±5 giây; ảnh trước/sau")),("↑ / ↓",L("Volume in fullscreen video; navigate library","Âm lượng video toàn màn hình; điều hướng thư viện")),("F",I18n.T("Fullscreen")),("Esc",L("Exit fullscreen / return to library","Thoát toàn màn hình / về thư viện")),("0",L("Reset photo/video view","Đặt lại khung ảnh/video")),("Alt + ← / →",L("Previous / next section","Mục trước / sau")),("Ctrl + O",L("Open media","Mở nội dung")),("Enter",L("Open selection / toggle playback","Mở mục đã chọn / phát dừng")) })
-                        Row(item.Item2, new TextBlock { Text = item.Item1, Foreground = accent, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+                    foreach (var item in ShortcutPolicy.Actions)
+                    {
+                        var action=item;
+                        ActionRow(L(action.English,action.Vietnamese),ShortcutPolicy.Display(prefs.ShortcutOverrides,action),()=>{CaptureShortcut(win,action);Page("shortcuts");});
+                    }
+                    Note(L("Escape / Enter","Esc / Enter"),L("Reserved for navigation and dialogs","Dành cho điều hướng và hộp thoại"));
+                    ActionRow(L("Restore defaults","Khôi phục mặc định"),L("Reset","Đặt lại"),()=>{prefs.ShortcutOverrides.Clear();prefs.Save();Page("shortcuts");});
                     break;
                 case "slideshow":
                     Group(L("Playback","Phát trình chiếu"));
@@ -241,7 +245,12 @@ sealed partial class MainWindow
                     Switch(I18n.T("Loop slideshow"), prefs.SlideshowLoop, v => prefs.SlideshowLoop = v);
                     Switch(I18n.T("Shuffle"), prefs.SlideshowShuffle, v => prefs.SlideshowShuffle = v);
                     SliderRow(L("Slide duration","Thời gian mỗi ảnh"), prefs.SlideshowSeconds, 1, 30, 1, v => { prefs.SlideshowSeconds = v; slideshowTimer.Interval = TimeSpan.FromSeconds(v); }, v => v.ToString("0")+" s");
-                    SelectRow(L("Transition","Chuyển cảnh"), new[]{Opt("none",I18n.T("None")),Opt("fade",I18n.T("Fade"))}, prefs.SlideshowEffect == "none" ? "none" : "fade", v => prefs.SlideshowEffect = v);
+                    Switch(L("Pair portrait photos","Ghép hai ảnh dọc"),prefs.SlideshowPairPortraits,v=>prefs.SlideshowPairPortraits=v);
+                    Group(L("Appearance","Giao diện"));
+                    SelectRow(L("Transition","Chuyển cảnh"),new[]{Opt("none",I18n.T("None")),Opt("fade",I18n.T("Fade")),Opt("slide",L("Slide","Trượt")),Opt("zoom",L("Zoom","Thu phóng")),Opt("random",L("Random","Ngẫu nhiên"))},prefs.SlideshowEffect,v=>prefs.SlideshowEffect=v);
+                    SliderRow(L("Transition duration","Thời gian chuyển cảnh"),prefs.SlideshowTransitionSeconds,.2,1.5,.1,v=>prefs.SlideshowTransitionSeconds=v,v=>v.ToString("0.0")+" s");
+                    SliderRow(L("Corner radius","Bo góc ảnh"),prefs.SlideshowCornerRadius,0,32,1,v=>prefs.SlideshowCornerRadius=v,v=>v.ToString("0")+" px");
+                    ActionRow(L("Background color","Màu nền"),prefs.SlideshowBackground,()=>{EditSlideshowBackground(win);Page("slideshow");});
                     ActionRow(L("Start slideshow","Bắt đầu trình chiếu"), L("Start","Bắt đầu"), () => { if(currentMode=="photo"){win.Close(); if(prefs.SlideshowFullscreen&&!photoFocus)EnterPhotoFullscreen(); StartSlideshow();} }, L("Open a photo first.","Hãy mở một ảnh trước."));
                     break;
                 case "metadata":
@@ -250,12 +259,16 @@ sealed partial class MainWindow
                     Switch(I18n.T("Automatically look up metadata online (opt-in)"), prefs.Online, v => { prefs.Online = v; enrichment?.Cancel(); if(v&&current!=null)_=Enrich(current); });
                     Switch(I18n.T("Save music tags into files"), prefs.EmbedMusicMetadata, v => prefs.EmbedMusicMetadata = v, I18n.T("When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio."));
                     Switch(L("Click lyrics to seek","Nhấp lời nhạc để tua"), prefs.LyricSeek, v => prefs.LyricSeek = v);
+                    Group(L("Library backups","Sao lưu thư viện"));
+                    ActionRow(L("Export saved covers","Xuất ảnh bìa đã lưu"),L("Export ZIP","Xuất ZIP"),()=>ExportLibraryArchive(false));
+                    ActionRow(L("Restore saved covers","Khôi phục ảnh bìa đã lưu"),L("Import ZIP","Nhập ZIP"),ImportCoverArchive,L("Matches local tracks without changing media files.","Khớp bài nhạc cục bộ, không sửa tệp media."));
+                    ActionRow(L("Export all available lyrics","Xuất toàn bộ lời nhạc có sẵn"),L("Export ZIP","Xuất ZIP"),()=>ExportLibraryArchive(true));
                     Secret(I18n.T("TMDB read access token"), tmdb, s => tmdb = s);
                     Note(L("Provider privacy","Riêng tư nhà cung cấp"), I18n.T("Only media metadata is sent to providers. Keys remain in memory. Uses TMDB API; not endorsed by TMDB."));
                     break;
                 case "subtitles":
                     Group(L("Subtitles","Phụ đề"));
-                    Switch(L("Automatically find subtitles","Tự tìm phụ đề"), prefs.AutoFindSubtitles, v=>prefs.AutoFindSubtitles=v,L("Search by video filename when online lookup is enabled and a provider key is set.","Tìm theo tên video khi bật tra cứu trực tuyến và có khóa nhà cung cấp."));
+                    Switch(L("Automatically find subtitles","Tự tìm phụ đề"), prefs.AutoFindSubtitles, v=>prefs.AutoFindSubtitles=v,L("Search by video filename when online lookup is enabled; guest search works without a key.","Tìm theo tên video khi bật tra cứu trực tuyến; tìm khách không cần khóa."));
                     ActionRow(I18n.T("Subtitle style"), L("Customize","Tùy chỉnh"), SubtitleStyle);
                     SelectRow(L("Search language","Ngôn ngữ tìm kiếm"), new[]{"vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"}.Select(x=>Opt(x,I18n.Languages.TryGetValue(x,out var n)?n:x)), prefs.Language, v => prefs.Language=v);
                     Secret(I18n.T("OpenSubtitles API key"), subKey, s => subKey=s);
@@ -267,7 +280,7 @@ sealed partial class MainWindow
                     Note(I18n.T("Current version"), RunningVersion);
                     Note(L("Build","Bản dựng"), RunningBuild);
                     Note(L("Channel","Kênh"), "Lab · Windows x64");
-                    ActionRow(L("Lab builds","Bản dựng Lab"), L("Check releases","Xem bản phát hành"), () => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/trisanghy/open-media-player/releases?q=lab-v"){UseShellExecute=true}); } catch(Exception ex){status.Text=ex.Message;} });
+                    ActionRow(L("Lab releases","Bản phát hành Lab"),L("Check for updates","Kiểm tra cập nhật"),ShowLabReleasePicker,L("Install verified Lab releases without GitHub login.","Cài bản Lab đã xác minh, không cần đăng nhập GitHub."));
                     ActionRow(L("Verified CI previews","Bản CI đã xác minh"), L("Choose version","Chọn phiên bản"), ShowVersionPicker);
                     break;
                 case "debug":
