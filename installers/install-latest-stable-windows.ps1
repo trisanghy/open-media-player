@@ -26,6 +26,28 @@ $checksums = @($assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' -and $_.bro
 if ($checksums.Count -ne 1) { throw "Stable $version has no verified SHA256SUMS.txt asset." }
 if ($setup.Count -ne 1 -and $zip.Count -ne 1) { throw "Stable $version has neither the setup EXE nor the Windows ZIP asset." }
 
+function Stop-OpenMediaPlayer {
+    $running = @(Get-Process OpenMediaPlayer -ErrorAction SilentlyContinue)
+    foreach ($process in $running) {
+        if (-not $process.HasExited) {
+            try { [void]$process.CloseMainWindow() } catch { }
+        }
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        $remaining = @(Get-Process OpenMediaPlayer -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) { return }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    foreach ($process in $remaining) {
+        try { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    Start-Sleep -Milliseconds 500
+    if (@(Get-Process OpenMediaPlayer -ErrorAction SilentlyContinue).Count -gt 0) {
+        throw 'Open Media Player could not be closed for the update.'
+    }
+}
+
 $work = Join-Path ([IO.Path]::GetTempPath()) ('omp-stable-' + [Guid]::NewGuid())
 $dest = Join-Path $env:LOCALAPPDATA 'Programs\Open Media Player'
 $stage = "$dest.stage-$([Guid]::NewGuid())"
@@ -48,7 +70,14 @@ try {
         $installer = Join-Path $work $setupName
         Invoke-WebRequest -UseBasicParsing -Uri $setup[0].browser_download_url -Headers $headers -OutFile $installer
         Assert-Sha256 $installer $setupName $sum
+        Stop-OpenMediaPlayer
         Start-Process -FilePath $installer -Wait
+        $installedExe = Join-Path $dest 'OpenMediaPlayer.exe'
+        if (Test-Path -LiteralPath $installedExe -PathType Leaf) {
+            Start-Process -FilePath $installedExe -WorkingDirectory $dest
+        } else {
+            Write-Warning 'Setup completed, but OpenMediaPlayer.exe was not found for automatic relaunch.'
+        }
         Write-Host "Installed Stable Open Media Player $version using $setupName"
         return
     }
@@ -67,10 +96,7 @@ try {
             throw 'Unexpected existing destination.'
         }
     }
-    foreach ($process in @(Get-Process OpenMediaPlayer -ErrorAction SilentlyContinue)) {
-        [void]$process.CloseMainWindow()
-        if (-not $process.WaitForExit(10000)) { throw 'Close Open Media Player and retry.' }
-    }
+    Stop-OpenMediaPlayer
     if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination $backup }
     try {
         Move-Item -LiteralPath $stage -Destination $dest
