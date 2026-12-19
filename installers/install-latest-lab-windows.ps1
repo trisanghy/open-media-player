@@ -11,7 +11,7 @@ if (-not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITEW6432 -
 $api = 'https://api.github.com/repos/trisanghy/open-media-player/releases?per_page=30'
 $headers = @{ 'User-Agent' = 'OpenMediaPlayer-Lab-Installer'; Accept = 'application/vnd.github+json' }
 $releases = @(Invoke-RestMethod -UseBasicParsing -Uri $api -Headers $headers |
-    Where-Object { $_.prerelease -and -not $_.draft -and $_.tag_name -like 'nightly-lab-*' } |
+    Where-Object { $_.prerelease -and -not $_.draft -and ($_.tag_name -like 'nightly-lab-*' -or $_.tag_name -like 'lab-v*') } |
     Sort-Object { [DateTime]$_.published_at } -Descending)
 if ($releases.Count -eq 0) { throw 'No published Open Media Player Lab release was found.' }
 
