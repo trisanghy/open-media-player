@@ -35,7 +35,7 @@ static class Program {
   string log=Environment.GetEnvironmentVariable("OMP_CRASH_LOG")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenMediaPlayer","crash.log");
   void Report(object? error){try{Directory.CreateDirectory(Path.GetDirectoryName(log)!);File.AppendAllText(log,DateTime.UtcNow.ToString("O")+" "+error+Environment.NewLine);}catch{}}
   AppDomain.CurrentDomain.UnhandledException+=(_,e)=>Report(e.ExceptionObject);
-  try{Core.Initialize();var app=new Application();WindowChromeTheme.Install(app);app.DispatcherUnhandledException+=(_,e)=>Report(e.Exception);app.Run(new MainWindow(args));}catch(Exception ex){Report(ex);throw;}
+  try{Core.Initialize();var app=new Application();WindowChromeTheme.Install(app);PopupTheme.Install(app);app.DispatcherUnhandledException+=(_,e)=>Report(e.Exception);app.Run(new MainWindow(args));}catch(Exception ex){Report(ex);throw;}
  }
  static void Test(Action<string> trace){
   var root=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString());Directory.CreateDirectory(root);
@@ -170,7 +170,7 @@ sealed class MainWindow:Window {
    _=>(Color.FromRgb(22,20,26),Color.FromRgb(38,37,43),Color.FromRgb(161,168,204),Color.FromRgb(235,235,242))};
   surface.Color=bg;panel.Color=pane;accent.Color=a;ink.Color=fg;accentInk.Color=RelativeLuminance(a)>.179?Colors.Black:Colors.White;musicScrim.Color=prefs.Theme=="Light Minimal"?Color.FromArgb(130,255,255,255):Color.FromArgb(110,0,0,0);fullscreenSurface.Color=Color.FromArgb(238,pane.R,pane.G,pane.B);buttonFill.Color=Blend(pane,a,.10);softAccent.Color=Blend(bg,a,.10);selectionAccent.Color=Blend(pane,a,.19);outline.Color=Blend(pane,a,.19);sidebarFill.Color=Blend(bg,pane,.70);mutedInk.Color=Blend(pane,fg,.65);
   artworkGradient.StartPoint=new Point(0,0);artworkGradient.EndPoint=new Point(1,1);artworkGradient.GradientStops.Clear();artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.52),0));artworkGradient.GradientStops.Add(new GradientStop(Blend(pane,a,.14),1));
-  WindowChromeTheme.Apply(this);
+  WindowChromeTheme.Apply(this);PopupTheme.Apply(this);
  }
  FrameworkElement Glyph(string name,Brush? brush=null,double size=18,double strokeWidth=1.65){
   var data=name switch{
@@ -686,13 +686,13 @@ sealed class MainWindow:Window {
    manager.DataRequested+=shareRequested;
    Windows.ApplicationModel.DataTransfer.DataTransferManagerInterop.ShowShareUIForWindow(hwnd);
   }catch{
-   if(MessageBox.Show(this,I18n.T("System sharing unavailable. Open file location instead?"),I18n.T("Share file…"),MessageBoxButton.YesNo,MessageBoxImage.Information)==MessageBoxResult.Yes)RevealFile(item);
+   if(PopupTheme.Show(this,I18n.T("System sharing unavailable. Open file location instead?"),I18n.T("Share file…"),MessageBoxButton.YesNo,MessageBoxImage.Information)==MessageBoxResult.Yes)RevealFile(item);
   }
  }
  void RevealFile(Entry item){if(!item.Uri.IsFile||!File.Exists(item.Uri.LocalPath))return;try{var launch=new ProcessStartInfo("explorer.exe"){UseShellExecute=false};launch.Arguments="/select,\""+item.Uri.LocalPath+"\"";Process.Start(launch);}catch(Exception ex){status.Text=ex.Message;}}
  void TrashSong(Entry item){
   if(!item.Uri.IsFile)return;
-  if(MessageBox.Show(this,item.Uri.LocalPath+"\n\n"+I18n.T("Move this file to the Trash?"),I18n.T("Delete file from device"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+  if(PopupTheme.Show(this,item.Uri.LocalPath+"\n\n"+I18n.T("Move this file to the Trash?"),I18n.T("Delete file from device"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
   CancelTrackTransition();if(current?.Location==item.Location){Stop();media?.Dispose();media=null;}
   try{Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(item.Uri.LocalPath,Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin,Microsoft.VisualBasic.FileIO.UICancelOption.ThrowException);
    RemoveFromPlaybackList(item);library.RemoveAll(e=>e.Location==item.Location);history.RemoveAll(e=>e.Location==item.Location);prefs.History.RemoveAll(e=>e.Location==item.Location);foreach(var collection in prefs.Collections)collection.Entries.RemoveAll(e=>e.Location==item.Location);prefs.Favorites.Remove(item.Location);prefs.MetadataOverrides.Remove(item.Location);prefs.Resume.Remove(item.Location);prefs.Save();Render();_=Scan();
@@ -795,7 +795,7 @@ sealed class MainWindow:Window {
   actions.Children.Add(B("Reload metadata",()=>{if(!busy)_=Refresh();}));
   save=B("Save metadata",async ()=>{
    if(!ready||busy||changes.Count==0)return;
-   if(MessageBox.Show(win,I18n.T("Write changes to the original photo?"),I18n.T("Save metadata"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+   if(PopupTheme.Show(win,I18n.T("Write changes to the original photo?"),I18n.T("Save metadata"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
    var edits=changes.OrderBy(p=>p.Key).Select(p=>"-"+p.Key+"="+p.Value).ToArray();busy=true;Fill();
    var result=await RunPhotoExif(item,new[]{"-n","-sep"," | "}.Concat(edits));var report=result.output+"\n"+result.errors;
    if(result.code==0){MediaThumbnail.Invalidate(item.Location);if(current?.Location==item.Location){try{image.Source=await Task.Run(()=>Bitmap(File.ReadAllBytes(item.Uri.LocalPath)));}catch{}}Render();await Refresh();note.Text=report;}
@@ -832,7 +832,7 @@ sealed class MainWindow:Window {
  }
  async void ViewPhotoCaptureLocation(Entry item){
   var coordinates=await Task.Run(()=>ReadPhotoGPS(item));
-  if(coordinates is not { } point){MessageBox.Show(this,I18n.T("This photo does not contain readable GPS coordinates."),I18n.T("No capture location"));return;}
+  if(coordinates is not { } point){PopupTheme.Show(this,I18n.T("This photo does not contain readable GPS coordinates."),I18n.T("No capture location"));return;}
   var query=FormattableString.Invariant($"{point.lat:F7},{point.lon:F7}");try{Process.Start(new ProcessStartInfo("https://www.google.com/maps/search/?api=1&query="+Uri.EscapeDataString(query)){UseShellExecute=true});}catch(Exception ex){status.Text=ex.Message;}
  }
  ContextMenu ViewedPhotoMenu(Entry item){
@@ -872,7 +872,7 @@ sealed class MainWindow:Window {
   var dialog=new SaveFileDialog{Title=I18n.T("Export lyrics"),FileName=Path.GetFileNameWithoutExtension(current.Name)+"."+ext,DefaultExt="."+ext,AddExtension=true,Filter=ext.ToUpperInvariant()+"|*."+ext,OverwritePrompt=true};
   if(dialog.ShowDialog(owner??this)!=true)return;
   try{File.WriteAllText(dialog.FileName,Library.CreditedLyrics(Library.ExportLyrics(lyrics,plainLyrics,timed,lyricOffset),timed,player.Length/1000.0),new UTF8Encoding(false));}
-  catch(Exception ex){MessageBox.Show(owner??this,ex.Message,I18n.T("Export lyrics"),MessageBoxButton.OK,MessageBoxImage.Error);}
+  catch(Exception ex){PopupTheme.Show(owner??this,ex.Message,I18n.T("Export lyrics"),MessageBoxButton.OK,MessageBoxImage.Error);}
  }
  void BuildLyrics(){
   lyricCard.Margin=new Thickness(12,0,0,0);lyricCard.CornerRadius=new CornerRadius(16);lyricCard.Background=Brushes.Transparent;lyricCard.BorderBrush=Brushes.Transparent;lyricCard.BorderThickness=new Thickness(0);lyricCard.Padding=new Thickness(12);
@@ -957,8 +957,8 @@ sealed class MainWindow:Window {
   content.Children.Add(new TextBlock{Text=I18n.T(powerRequestActive?"Player is keeping display awake":"Player is not keeping display awake"),Foreground=mutedInk,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(4)});
   if(!Dialog("Sleep timer",content))return;
   prefs.KeepDisplayAwake=keep.IsChecked==true;prefs.KeepDisplayAwakeForMusic=music.IsChecked==true;prefs.Save();
-  if(!int.TryParse(duration.Text,out int minutesValue)||minutesValue<1||minutesValue>720){MessageBox.Show(this,I18n.T("Enter a number from 1 to 720"));return;}
-  if(shutdown.IsChecked==true&&MessageBox.Show(this,I18n.T("Shut down Windows when the timer ends? Save open documents first."),I18n.T("Schedule shutdown"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+  if(!int.TryParse(duration.Text,out int minutesValue)||minutesValue<1||minutesValue>720){PopupTheme.Show(this,I18n.T("Enter a number from 1 to 720"));return;}
+  if(shutdown.IsChecked==true&&PopupTheme.Show(this,I18n.T("Shut down Windows when the timer ends? Save open documents first."),I18n.T("Schedule shutdown"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
   sleepAction=shutdown.IsChecked==true?"shutdown":display.IsChecked==true?"display":"stop";
   sleepDeadline=DateTime.UtcNow.AddMinutes(minutesValue);UpdateSleepAndPower();
  }
@@ -1188,7 +1188,7 @@ sealed class MainWindow:Window {
   top.Children.Add(B("Rename",()=>{if(Selected() is not SavedCollection collection)return;var name=new TextBox{Width=280,Text=collection.Name};if(!Dialog("Rename",name)||string.IsNullOrWhiteSpace(name.Text))return;collection.Name=name.Text.Trim();prefs.Save();Fill(collection);}));
   top.Children.Add(B("Add files",()=>{if(Selected() is not SavedCollection collection)return;ChooseCollectionFiles(collection,win);FillFiles();}));
   top.Children.Add(B("Remove selected",()=>{if(Selected() is not SavedCollection collection)return;var ids=files.SelectedItems.OfType<Entry>().Select(e=>e.Location).ToHashSet();collection.Entries.RemoveAll(e=>ids.Contains(e.Location));prefs.Save();FillFiles();}));
-  top.Children.Add(B("Delete saved playlist",()=>{if(Selected() is not SavedCollection collection)return;if(MessageBox.Show(win,I18n.T("Delete saved playlist"),I18n.T("Playlists"),MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;prefs.Collections.Remove(collection);prefs.Save();Fill();}));
+  top.Children.Add(B("Delete saved playlist",()=>{if(Selected() is not SavedCollection collection)return;if(PopupTheme.Show(win,I18n.T("Delete saved playlist"),I18n.T("Playlists"),MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;prefs.Collections.Remove(collection);prefs.Save();Fill();}));
   void PlayCollection(Entry? start){if(Selected() is not SavedCollection collection)return;var available=collection.Entries.Where(e=>e.Uri.IsFile&&File.Exists(e.Uri.LocalPath)&&MediaVisible(e)).ToList();var first=start!=null?available.FirstOrDefault(e=>e.Location==start.Location):available.FirstOrDefault();if(first==null)return;win.Close();SetPlaybackList(available,first,true);Enqueue(available);Play(first);}
   top.Children.Add(B("Play",()=>PlayCollection(null)));files.MouseDoubleClick+=(_,_)=>{if(files.SelectedItem is Entry item)PlayCollection(item);};Fill();win.ShowDialog();
  }
@@ -1431,7 +1431,7 @@ sealed class MainWindow:Window {
   buttons.Children.Add(B("Import M3U file",async ()=>{var pick=new OpenFileDialog{Filter="M3U / HLS|*.m3u;*.m3u8",Multiselect=true};if(pick.ShowDialog(dialog)==true)foreach(var path in pick.FileNames)await Run(new Uri(Path.GetFullPath(path)));}));
   buttons.Children.Add(B("Enable / disable source",()=>{if(SelectedSource() is not StreamSource source)return;if(!prefs.DisabledStreamSources.Add(source.Location))prefs.DisabledStreamSources.Remove(source.Location);if(sourceScope==source.Location)sourceScope="";ApplyStreamVisibility();Fill();}));
   buttons.Children.Add(B("Refresh source",async ()=>{if(SelectedSource() is StreamSource source)await Run(new Uri(source.Location),source.RemoteManifest||source.Entries.Any(e=>e.Location!=source.Location));}));
-  buttons.Children.Add(B("Remove source",()=>{if(importingStream||SelectedSource() is not StreamSource source)return;if(MessageBox.Show(dialog,I18n.T("Remove the saved source and its exclusive channels. Original files are not deleted."),I18n.T("Remove source?"),MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;prefs.StreamSources.Remove(source);prefs.DisabledStreamSources.Remove(source.Location);prefs.DisabledStreamGroups.Remove(source.Location);prefs.DisabledStreamChannels.Remove(source.Location);if(sourceScope==source.Location)sourceScope="";RemoveOrphanedStreams(source.Entries.Select(e=>e.Location));prefs.Save();Render();Fill();}));
+  buttons.Children.Add(B("Remove source",()=>{if(importingStream||SelectedSource() is not StreamSource source)return;if(PopupTheme.Show(dialog,I18n.T("Remove the saved source and its exclusive channels. Original files are not deleted."),I18n.T("Remove source?"),MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;prefs.StreamSources.Remove(source);prefs.DisabledStreamSources.Remove(source.Location);prefs.DisabledStreamGroups.Remove(source.Location);prefs.DisabledStreamChannels.Remove(source.Location);if(sourceScope==source.Location)sourceScope="";RemoveOrphanedStreams(source.Entries.Select(e=>e.Location));prefs.Save();Render();Fill();}));
   Fill();dialog.ShowDialog();
  }
  List<Entry> externalFolderEntries=new();
@@ -2096,8 +2096,8 @@ sealed class MainWindow:Window {
   return path.StartsWith(Path.GetTempPath(),StringComparison.OrdinalIgnoreCase);
  }
  void AskDefault(){
-  if(MessageBox.Show(this,I18n.T("Use Open Media Player as the default for videos, music, photos and M3U playlists? Windows will let you confirm the file types."),I18n.T("Default media player"),MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
-  if(IsTemporaryPreview()){MessageBox.Show(this,I18n.T("Move the application to a permanent folder first."));return;}
+  if(PopupTheme.Show(this,I18n.T("Use Open Media Player as the default for videos, music, photos and M3U playlists? Windows will let you confirm the file types."),I18n.T("Default media player"),MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+  if(IsTemporaryPreview()){PopupTheme.Show(this,I18n.T("Move the application to a permanent folder first."));return;}
   try{
    var exe=Environment.ProcessPath??throw new InvalidOperationException("Missing executable");
    const string progId="OpenProjects.OpenMediaPlayer.Media";
@@ -2119,13 +2119,13 @@ sealed class MainWindow:Window {
    }
    using(var reg=Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))reg.SetValue("Open Media Player",capability);
    Process.Start(new ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=Open%20Media%20Player"){UseShellExecute=true});
-  }catch(Exception ex){MessageBox.Show(this,ex.Message,I18n.T("Default media player"));}
+  }catch(Exception ex){PopupTheme.Show(this,ex.Message,I18n.T("Default media player"));}
  }
  void ChooseLanguage(){
   var options=I18n.Enabled.Select(code=>new KeyValuePair<string,string>(code,I18n.Languages[code])).ToArray();
   var box=new ComboBox{MinWidth=220,ItemsSource=options,DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=I18n.Language};
   if(!Dialog("Interface language",box)||box.SelectedValue is not string code||code==I18n.Language)return;
-  prefs.UiLanguage=code;prefs.Save();if(MessageBox.Show(this,I18n.T("Restart to apply the language?"),I18n.T("Interface language"),MessageBoxButton.YesNo)==MessageBoxResult.Yes){try{Process.Start(new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=true});Close();}catch(Exception e){status.Text=e.Message;}}
+  prefs.UiLanguage=code;prefs.Save();if(PopupTheme.Show(this,I18n.T("Restart to apply the language?"),I18n.T("Interface language"),MessageBoxButton.YesNo)==MessageBoxResult.Yes){try{Process.Start(new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=true});Close();}catch(Exception e){status.Text=e.Message;}}
  }
  void EditSong(){if(current!=null)EditSong(current);}
  string CopyMusicFile(Entry item){
@@ -2286,9 +2286,9 @@ sealed class MainWindow:Window {
   body.Children.Add(new TextBlock{Text=attribution,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)});
   string shareText=title+" — "+artist+"\n"+url+"\n\n"+attribution;
   var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};body.Children.Add(buttons);
-  buttons.Children.Add(B(vi?"Mở liên kết":"Open link",()=>{try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(ex.Message);}}));
-  buttons.Children.Add(B(vi?"Sao chép bài chia sẻ":"Copy share message",()=>{try{Clipboard.SetText(shareText);}catch(Exception ex){MessageBox.Show(ex.Message);}}));
-  buttons.Children.Add(B(vi?"Sao chép liên kết":"Copy link",()=>{try{Clipboard.SetText(url);}catch(Exception ex){MessageBox.Show(ex.Message);}}));
+  buttons.Children.Add(B(vi?"Mở liên kết":"Open link",()=>{try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch(Exception ex){PopupTheme.Show(ex.Message);}}));
+  buttons.Children.Add(B(vi?"Sao chép bài chia sẻ":"Copy share message",()=>{try{Clipboard.SetText(shareText);}catch(Exception ex){PopupTheme.Show(ex.Message);}}));
+  buttons.Children.Add(B(vi?"Sao chép liên kết":"Copy link",()=>{try{Clipboard.SetText(url);}catch(Exception ex){PopupTheme.Show(ex.Message);}}));
   buttons.Children.Add(B(vi?"Đóng":"Close",receipt.Close));receipt.ShowDialog();
  }
  Button CommunityShareButton(Entry item,Func<string> title,Func<string> artist,Window owner,Func<string>? imported=null){
@@ -2306,7 +2306,7 @@ sealed class MainWindow:Window {
   Add(vi?"Chọn tệp LRC / TXT / SRT":"Choose LRC / TXT / SRT file",()=>{
    var picker=new OpenFileDialog{Filter="Lyrics|*.lrc;*.txt;*.srt"};
    if(picker.ShowDialog(owner)!=true)return;
-   try{if(new FileInfo(picker.FileName).Length>240*1024)throw new Exception(I18n.T("Lyrics file is too large"));ShareText(File.ReadAllText(picker.FileName));}catch(Exception ex){MessageBox.Show(owner,ex.Message);}
+   try{if(new FileInfo(picker.FileName).Length>240*1024)throw new Exception(I18n.T("Lyrics file is too large"));ShareText(File.ReadAllText(picker.FileName));}catch(Exception ex){PopupTheme.Show(owner,ex.Message);}
   });
   menu.Opened+=(_,_)=>{currentRow.IsEnabled=current?.Location==item.Location&&CanExportLyrics&&!sharingCommunityLyrics;};
   button.Click+=(_,_)=>{if(sharingCommunityLyrics)return;menu.PlacementTarget=button;menu.IsOpen=true;};return button;
@@ -2320,7 +2320,7 @@ sealed class MainWindow:Window {
   rows=rows.Where(l=>!Library.IsExportCredit(l.Text)).ToList();
   string synced=Library.ExportLyrics(rows,"",true,offset),plain=Library.WithoutExportCredit(Library.ExportLyrics(rows,rows.Count==0?plainText:"",false)).Trim();
   if(!double.IsFinite(duration)||duration<=0||duration>=86400||title.Length==0||artist.Length==0||string.IsNullOrWhiteSpace(plain)||rows.Any(l=>!double.IsFinite(l.Seconds)||l.Seconds-offset<0||l.Seconds-offset>duration+.5)||Encoding.UTF8.GetByteCount(synced)+Encoding.UTF8.GetByteCount(plain)>480*1024){
-   MessageBox.Show(owner,vi?"Cần phát đúng bài và có lời, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid lyrics, title and artist.",label);return;
+   PopupTheme.Show(owner,vi?"Cần phát đúng bài và có lời, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid lyrics, title and artist.",label);return;
   }
   string album=title;
   var confirm=new Window{Owner=owner,Title=label,Width=440,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=panel,Foreground=ink,ResizeMode=ResizeMode.NoResize};
@@ -2401,10 +2401,10 @@ sealed class MainWindow:Window {
     ShowCommunityReceipt(status.Text,link,owner,vi,title,artist);
    }else{
     status.Text=vi?"LRCLIB đã tiếp nhận — chưa xác minh":"LRCLIB accepted — not verified";
-    var pending=MessageBox.Show(owner,vi?"HTTP 201 nhưng chưa tìm thấy bản ghi công khai khớp. Chưa có liên kết chia sẻ hợp lệ. Không đăng lại chỉ vì tra cứu chưa thấy.\n\nTìm trên LRCLIB?":"HTTP 201, but no matching public record is visible yet. No verified share link. Do not republish merely because lookup is pending.\n\nSearch LRCLIB?",status.Text,MessageBoxButton.YesNo);
+    var pending=PopupTheme.Show(owner,vi?"HTTP 201 nhưng chưa tìm thấy bản ghi công khai khớp. Chưa có liên kết chia sẻ hợp lệ. Không đăng lại chỉ vì tra cứu chưa thấy.\n\nTìm trên LRCLIB?":"HTTP 201, but no matching public record is visible yet. No verified share link. Do not republish merely because lookup is pending.\n\nSearch LRCLIB?",status.Text,MessageBoxButton.YesNo);
     if(pending==MessageBoxResult.Yes)Process.Start(new ProcessStartInfo(search){UseShellExecute=true});
    }
-  }catch(Exception ex){status.Text=vi?"Chia sẻ thất bại":"Sharing failed";MessageBox.Show(status.Text+"\n"+ex.Message,label);}finally{sharingCommunityLyrics=false;}
+  }catch(Exception ex){status.Text=vi?"Chia sẻ thất bại":"Sharing failed";PopupTheme.Show(status.Text+"\n"+ex.Message,label);}finally{sharingCommunityLyrics=false;}
  }
  void ImportSongLyrics(Entry item,string title,string artist,Window? owner=null){
   var dialog=new Window{Title=I18n.T("Import lyrics"),Owner=owner??this,Width=600,Height=440,WindowStartupLocation=WindowStartupLocation.CenterOwner,Background=panel,Foreground=ink};
@@ -2556,7 +2556,7 @@ sealed class MainWindow:Window {
   buttons.Children.Add(B("Check for updates",async()=>await Check()));
   buttons.Children.Add(B("Download selected version",()=>{if(list.SelectedItem is PreviewVersion selected)try{Process.Start(new ProcessStartInfo("https://github.com/trisanghy/open-media-player/actions/runs/"+selected.RunId){UseShellExecute=true});}catch(Exception e){note.Text=e.Message;}}));
   buttons.Children.Add(B("Install selected version",async()=>{if(busy||list.SelectedItem is not PreviewVersion selected)return;var picker=new OpenFileDialog{Filter="GitHub Actions artifact|*.zip"};if(picker.ShowDialog(win)!=true)return;busy=true;buttons.IsEnabled=false;
-   try{note.Text=I18n.T("Verifying update…");var exe=await StageVersion(selected,picker.FileName);if(MessageBox.Show(win,I18n.T("Open selected version and close this app?"),I18n.T("Updates"),MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;SaveProgress();Process.Start(new ProcessStartInfo(exe){WorkingDirectory=Path.GetDirectoryName(exe)!,UseShellExecute=false});win.Close();Close();}
+   try{note.Text=I18n.T("Verifying update…");var exe=await StageVersion(selected,picker.FileName);if(PopupTheme.Show(win,I18n.T("Open selected version and close this app?"),I18n.T("Updates"),MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;SaveProgress();Process.Start(new ProcessStartInfo(exe){WorkingDirectory=Path.GetDirectoryName(exe)!,UseShellExecute=false});win.Close();Close();}
    catch(Exception e){note.Text=e.Message;}finally{busy=false;buttons.IsEnabled=true;}
   }));
   win.Loaded+=async(_,_)=>await Check();win.ShowDialog();
