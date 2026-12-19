@@ -71,7 +71,7 @@ M3U/M3U8, HTTP(S), HLS с подтверждением прав доступа. 
 **Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
 Автоматическая загрузка, проверка SHA-256, установка и запуск без сборки.
