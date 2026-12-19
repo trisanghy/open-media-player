@@ -412,6 +412,36 @@ jobs:
           $setup = Join-Path $env:RUNNER_TEMP 'omp-setup/OpenMediaPlayer.Setup.exe'
           if (!(Test-Path $setup -PathType Leaf)) { throw 'Missing direct setup executable' }
           Copy-Item $setup "$env:RUNNER_TEMP/omp-win/OpenMediaPlayer.Setup.exe"
+      - name: Build portable Windows x64 EXE
+        shell: pwsh
+        run: |
+          $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue
+          if (!$sevenZip) { throw '7-Zip is required to build the portable Windows EXE.' }
+          $sevenZipPath = $sevenZip.Source
+          $sfx = Join-Path (Split-Path $sevenZipPath) '7z.sfx'
+          if (!(Test-Path -LiteralPath $sfx -PathType Leaf)) { throw "Missing 7-Zip SFX module: $sfx" }
+          $stage = Join-Path $env:RUNNER_TEMP 'omp-portable-stage'
+          $archive = Join-Path $env:RUNNER_TEMP 'omp-portable.7z'
+          $config = Join-Path $env:RUNNER_TEMP 'omp-portable-config.txt'
+          $portable = Join-Path $env:RUNNER_TEMP 'omp-win/OpenMediaPlayer.Portable.exe'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/omp-win" -Force |
+            Where-Object { $_.Name -ne 'OpenMediaPlayer.Setup.exe' } |
+            Copy-Item -Destination $stage -Recurse -Force
+          & $sevenZipPath a -t7z -mx=9 -bd -y $archive "$stage/*"
+          if ($LASTEXITCODE -ne 0) { throw '7-Zip failed while creating the portable payload.' }
+          $configText = @'
+;!@Install@!UTF-8!
+Title="Open Media Player"
+RunProgram="OpenMediaPlayer.exe"
+GUIMode="2"
+;!@InstallEnd@!
+'@
+          [IO.File]::WriteAllText($config, $configText, [Text.UTF8Encoding]::new($false))
+          cmd /c "copy /b `$"$sfx`" + `$"$config`" + `$"$archive`" `$"$portable`" >nul"
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $portable -PathType Leaf)) { throw 'Failed to assemble the portable EXE.' }
+          if ((Get-Item -LiteralPath $portable).Length -lt 1MB) { throw 'Portable EXE is unexpectedly small.' }
+          Write-Host "Created $portable"
       - name: Preserve exact .NET runtime pack license notices
         shell: pwsh
         run: |
