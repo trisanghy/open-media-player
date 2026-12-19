@@ -133,7 +133,7 @@ Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã m�
 | Nền tảng | Gói Stable hiện có |
 |---|---|
 | macOS Apple Silicon | DMG ARM64 |
-| Windows x64 | ZIP portable chứa `OpenMediaPlayer.exe`; hiện chưa có Setup EXE riêng |
+| Windows x64 | Trình cài tự chọn Setup EXE nếu Release có; nếu chưa có thì cài từ ZIP portable chứa `OpenMediaPlayer.exe` |
 
 **macOS Apple Silicon · Terminal**
 
@@ -147,7 +147,7 @@ Danh sách trên mô tả nhận diện tệp, không bảo đảm giải mã m�
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
-Tự tải, kiểm tra SHA-256, cài và mở ứng dụng. Không build hoặc mở Finder. macOS ký ad-hoc, chưa notarize; không tắt Gatekeeper.
+Tự tải Stable mới nhất, kiểm tra SHA-256, tự đóng bản đang chạy, cài/cập nhật rồi mở bản mới. Không build hoặc mở Finder. macOS ký ad-hoc, chưa notarize; không tắt Gatekeeper.
 
 [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/latest) · [Lab / source build](open-media-player/LOCAL-BUILD.md)
 
