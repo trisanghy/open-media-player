@@ -16,6 +16,5 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="PortableProgram.cs" />
-    <Compile Include="Program.cs" />
   </ItemGroup>
 </Project>
