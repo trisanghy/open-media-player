@@ -71,7 +71,7 @@ M3U/M3U8、HTTP(S) 播放列表、HLS；导入前确认使用权限。管理来�
 **Windows x64 · CMD / PowerShell**
 
 ```bat
-powershell.exe -NoProfile -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/trisanghy/open-media-player/experiment/open-media-player-lab/installers/install-latest-stable-windows.ps1').Content))"
 ```
 
 自动下载、校验 SHA-256、安装并启动，无需编译源码。
