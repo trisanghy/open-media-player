@@ -437,9 +437,20 @@ extension PlayerState{
         if slideshowFrameSpan != 1{slideshowFrameSpan=1}
         if !slideshowFrameStarts.isEmpty{slideshowFrameStarts=[]}
         if !slideshowPortraitCache.isEmpty{slideshowPortraitCache=[:]}
+        slideshowTransitionBusy=false
+        slideshowPendingSteps=0
     }
     func stepSlideshow(_ delta:Int){
         guard slideshowRunning,!slideshowRows.isEmpty,current?.kind == .photos else{stopSlideshow();return}
+        let direction=delta < 0 ? -1:1
+        if slideshowTransitionBusy{
+            // Keep a bounded, direction-aware queue. A burst of trackpad or
+            // key events is coalesced instead of rebuilding the photo/TV tree
+            // for every event on the same run-loop turn.
+            slideshowPendingSteps=max(-8,min(8,slideshowPendingSteps+direction))
+            return
+        }
+        slideshowTransitionBusy=true
         let count=slideshowRows.count
         var i:Int
         if delta<0{
@@ -458,6 +469,14 @@ extension PlayerState{
         let next=slideshowRows[i]
         warmPhotoNeighbors(next)
         load(next);prepareSlideshowFrame();armSlideshow()
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.08){[weak self] in
+            guard let self,self.slideshowRunning else{return}
+            self.slideshowTransitionBusy=false
+            guard self.slideshowPendingSteps != 0 else{return}
+            if self.slideshowPendingSteps > 0{self.slideshowPendingSteps -= 1}
+            else{self.slideshowPendingSteps += 1}
+            self.stepSlideshow(self.slideshowPendingSteps >= 0 ? 1:-1)
+        }
     }
     var cover:NSImage?{
         get{coverState.image}
