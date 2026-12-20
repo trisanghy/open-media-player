@@ -457,7 +457,7 @@ extension PlayerState{
             if let previous=slideshowFrameStarts.popLast(){i=previous}
             else if slideshowIndex>0{i=slideshowIndex-1}
             else if slideshowLoop{i=count-1}
-            else{armSlideshow();return}
+            else{slideshowTransitionBusy=false;armSlideshow();return}
         }else{
             i=slideshowIndex+slideshowFrameSpan
             if i>=count{guard slideshowLoop else{stopSlideshow();return};i=0}
