@@ -42,6 +42,18 @@ sealed partial class MainWindow
         player.Scale=0f;videoCropActive=true;return true;
     }
 
+    bool videoPanSizingQueued;
+    void QueueVideoPanSizing()
+    {
+        if(videoPanSizingQueued||closing)return;
+        videoPanSizingQueued=true;
+        long generation=playbackGeneration;
+        Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>{
+            videoPanSizingQueued=false;
+            if(!closing&&generation==playbackGeneration&&currentMode=="video"&&videoZoom>1&&pipWindow==null&&castName.Length==0)ApplyVideoSizing();
+        }));
+    }
+
     void PanVideo(double dx,double dy,bool allowSwipe)
     {
         if(currentMode!="video"||videoZoom<=1||castName.Length>0)return;
@@ -49,7 +61,7 @@ sealed partial class MainWindow
         if(!videoCropActive)return;
         double spanX=Math.Max(1,video.ActualWidth*(videoZoom-1)/2),spanY=Math.Max(1,video.ActualHeight*(videoZoom-1)/2);
         double before=videoPanX;
-        videoPanX=Math.Clamp(videoPanX-dx/spanX,-1,1);videoPanY=Math.Clamp(videoPanY-dy/spanY,-1,1);ApplyVideoSizing();
+        videoPanX=Math.Clamp(videoPanX-dx/spanX,-1,1);videoPanY=Math.Clamp(videoPanY-dy/spanY,-1,1);QueueVideoPanSizing();
         double residual=dx-(before-videoPanX)*spanX;
         if(allowSwipe&&prefs.HorizontalSwipe&&Math.Abs(dx)>Math.Abs(dy)*1.3&&Math.Abs(residual)>.5)DragSwipe(residual);
     }
