@@ -237,6 +237,10 @@ final class PlayerState: ObservableObject {
     var slideshowFrameStarts:[Int]=[]
     var slideshowFrameSpan=1
     var slideshowTimer:Timer?
+    // Serialize rapid slideshow navigation so repeated Next/Previous input
+    // cannot overlap photo publication and SwiftUI TV layout work.
+    var slideshowTransitionBusy=false
+    var slideshowPendingSteps=0
     var slideshowRows:[MediaEntry]=[]
     var slideshowInterval=5.0
     var slideshowLoop=true
