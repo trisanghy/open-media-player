@@ -207,35 +207,57 @@ extension PlayerState{
     func cancelPhotoHistory(){
         photoHistoryTimer?.invalidate();photoHistoryTimer=nil;lastRecordedPhotoID=nil
     }
+    func cachedPhotoImage(_ item:MediaEntry)->NSImage?{
+        let key=item.id as NSString
+        return photoNativeCache.object(forKey:key) ?? photoDecodeCache.object(forKey:key)
+    }
     func photoImage(_ item:MediaEntry)->NSImage?{
-        NSImage(contentsOf:item.url)
+        if let cached=cachedPhotoImage(item){return cached}
+        // Slideshow transitions must never decode a cold image on the main
+        // thread. Return the thumbnail immediately and let the visible-photo
+        // request below publish the decoded preview when it is ready.
+        if slideshowRunning{
+            requestPhotoDecode(item)
+            return OMPMediaThumbnail.cached(item.id)
+        }
+        return NSImage(contentsOf:item.url)
     }
     func photoPreviewCost(_ image:NSImage)->Int{
         image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)*4}.max() ?? 4*1024*1024
     }
+    private func requestPhotoDecode(_ item:MediaEntry,maxPixel:Int=1600){
+        guard item.kind == .photos,item.url.isFileURL else{return}
+        let key=item.id
+        guard cachedPhotoImage(item)==nil,photoDecodePending.count<6,photoDecodePending.insert(key).inserted else{return}
+        let url=item.url
+        photoDecodeQueue.async{[weak self] in
+            let decoded=Self.decodedPhoto(url,maxPixel:maxPixel)
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return}
+                self.photoDecodePending.remove(key)
+                guard let image=decoded else{return}
+                self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))
+                // If the requested image is now the visible slideshow page,
+                // replace only the placeholder; never disturb a newer page.
+                if self.slideshowRunning,self.current?.id==key,self.photo==nil{
+                    self.photo=image
+                    self.status="Photo"
+                    self.notePhotoInteraction()
+                    self.prepareSlideshowFrame()
+                }
+            }
+        }
+    }
     func warmPhotoNeighbors(_ item:MediaEntry,direction:Int=1){
-        guard item.kind == .photos,!slideshowRunning,!photoFullBusy,!photoKeyboardBusy else{return}
-        let rows=navigationList(item).filter{$0.kind == .photos}
+        guard item.kind == .photos,!photoFullBusy,!photoKeyboardBusy else{return}
+        let rows=(slideshowRunning && !slideshowRows.isEmpty) ? slideshowRows : navigationList(item).filter{$0.kind == .photos}
         guard let index=rows.firstIndex(where:{$0.id==item.id}) else{return}
         for offset in [direction,-direction,direction*2]{
             var i=index+offset
             if !rows.indices.contains(i){guard repeatMode == .all,!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
-            let target=rows[i],key=target.id
-            guard target.url.isFileURL,key != item.id,photoDecodeCache.object(forKey:key as NSString)==nil,
-                  photoDecodePending.count<4,photoDecodePending.insert(key).inserted else{continue}
-            if Self.isHEICPhoto(target.url),let preview=OMPMediaThumbnail.cached(key){
-                photoDecodePending.remove(key)
-                photoDecodeCache.setObject(preview,forKey:key as NSString,cost:photoPreviewCost(preview))
-                continue
-            }
-            let url=target.url
-            photoDecodeQueue.async{[weak self] in
-                let decoded=Self.decodedPhoto(url,maxPixel:1600)
-                DispatchQueue.main.async{[weak self] in
-                    guard let self else{return};self.photoDecodePending.remove(key)
-                    if let image=decoded{self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))}
-                }
-            }
+            let target=rows[i]
+            guard target.id != item.id else{continue}
+            requestPhotoDecode(target)
         }
     }
     func preserveMusicForPhotos(){
@@ -349,7 +371,12 @@ extension PlayerState{
         slideshowIndex=rows.firstIndex(where:{$0.id==current.id}) ?? 0
         slideshowCount=rows.count;slideshowInterval=max(1,min(60,interval));slideshowLoop=loop
         slideshowPairPortraits=pairPortraits;slideshowFrameStarts=[]
-        slideshowRunning=true;prepareSlideshowFrame();armSlideshow()
+        slideshowRunning=true
+        // Start decoding the next frame while the current frame is still on
+        // screen. Swipe and timer transitions then consume the cache instead
+        // of blocking the main/UI and external-TV presentation threads.
+        warmPhotoNeighbors(current)
+        prepareSlideshowFrame();armSlideshow()
     }
     func isPortrait(_ entry:MediaEntry)->Bool{
         if let cached=slideshowPortraitCache[entry.id]{return cached}
@@ -379,8 +406,14 @@ extension PlayerState{
         // Pull the next available portrait into this frame. Keep every intervening
         // landscape in the queue; never consume the companion a second time.
         let next=slideshowIndex+1
-        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{isPortrait(slideshowRows[$0])}),
-              let companion=NSImage(contentsOf:slideshowRows[match].url) else{return}
+        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{isPortrait(slideshowRows[$0])}) else{return}
+        let companionEntry=slideshowRows[match]
+        guard let companion=cachedPhotoImage(companionEntry) else{
+            // The background prewarm will call this method again after the
+            // companion is cached. Do not synchronously decode during a swipe.
+            warmPhotoNeighbors(a)
+            return
+        }
         if match != next{
             let entry=slideshowRows.remove(at:match)
             slideshowRows.insert(entry,at:next)
@@ -422,7 +455,9 @@ extension PlayerState{
         }
         slideshowIndex=i;slideshowCompanion=nil
         slideshowCurrentEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
-        load(slideshowRows[i]);prepareSlideshowFrame();armSlideshow()
+        let next=slideshowRows[i]
+        warmPhotoNeighbors(next)
+        load(next);prepareSlideshowFrame();armSlideshow()
     }
     var cover:NSImage?{
         get{coverState.image}
