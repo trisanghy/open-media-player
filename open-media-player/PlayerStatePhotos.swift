@@ -473,9 +473,10 @@ extension PlayerState{
             guard let self,self.slideshowRunning else{return}
             self.slideshowTransitionBusy=false
             guard self.slideshowPendingSteps != 0 else{return}
-            if self.slideshowPendingSteps > 0{self.slideshowPendingSteps -= 1}
+            let direction=self.slideshowPendingSteps > 0 ? 1:-1
+            if direction > 0{self.slideshowPendingSteps -= 1}
             else{self.slideshowPendingSteps += 1}
-            self.stepSlideshow(self.slideshowPendingSteps >= 0 ? 1:-1)
+            self.stepSlideshow(direction)
         }
     }
     var cover:NSImage?{
