@@ -2042,6 +2042,37 @@ private struct OMPPhotoTransitionModifier:AnimatableModifier{
         content.rotation3DEffect(.degrees(angle),axis:(x:vertical ? 1:0,y:vertical ? 0:1,z:0),perspective:0.7).blur(radius:blur)
     }
 }
+private struct OMPKenBurnsModifier:ViewModifier{
+    let active:Bool
+    let slideID:String
+    let seed:Int
+    let duration:Double
+    @State private var progressed=false
+    @ViewBuilder func body(content:Content)->some View{
+        if active{
+            let pts=LibraryTools.kenBurnsEndpoints(seed:seed)
+            let scale=progressed ? pts.endScale:pts.startScale
+            let xFrac=progressed ? pts.endX:pts.startX
+            let yFrac=progressed ? pts.endY:pts.startY
+            content
+                .scaleEffect(CGFloat(scale),anchor:.center)
+                .offset(x:CGFloat(xFrac)*280,y:CGFloat(yFrac)*180)
+                .clipped()
+                .onAppear{trigger()}
+                .onChange(of:slideID){_ in trigger()}
+                .onChange(of:active){_ in trigger()}
+        }else{
+            content
+        }
+    }
+    private func trigger(){
+        progressed=false
+        guard active else{return}
+        DispatchQueue.main.async{
+            withAnimation(.linear(duration:max(1.0,duration))){progressed=true}
+        }
+    }
+}
 private struct OMPMusicFlip:AnimatableModifier{
     var angle:Double
     var enabled:Bool
@@ -4278,7 +4309,7 @@ final class PlayerState: ObservableObject {
             }
         }
     }
-    func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String)->Bool{
+    func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String,includeVideos:Bool=true,videoAudioMode:String="duck")->Bool{
         guard !startupRestored,!OMPLaunchFlags.ci,current==nil else{return false}
         let candidates:[MediaEntry]
         if source=="last"{
@@ -4289,13 +4320,13 @@ final class PlayerState: ObservableObject {
             guard let id=UUID(uuidString:source),let collection=savedPlaylists.first(where:{$0.id==id}) else{return false}
             candidates=collection.entries
         }
-        let photos=OMPPlaylistTools.unique(candidates.filter{
-            $0.kind == .photos && $0.url.isFileURL && isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)
+        let items=OMPPlaylistTools.unique(candidates.filter{
+            ($0.kind == .photos || (includeVideos && $0.kind == .video)) && $0.url.isFileURL && isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)
         })
-        guard photos.count>1,let first=photos.first(where:{NSImage(contentsOf:$0.url) != nil}) else{return false}
+        guard items.count>1,let first=items.first(where:{$0.kind == .video || NSImage(contentsOf:$0.url) != nil}) else{return false}
         startupRestored=true
-        select(first,context:photos)
-        startSlideshow(interval:interval,random:random,loop:loop,pairPortraits:pairPortraits,effect:effect)
+        select(first,context:items)
+        startSlideshow(interval:interval,random:random,loop:loop,pairPortraits:pairPortraits,effect:effect,includeVideos:includeVideos,videoAudioMode:videoAudioMode)
         return slideshowRunning
     }
     func restoreSession(){
@@ -4720,6 +4751,13 @@ final class PlayerState: ObservableObject {
     @Published private(set) var slideshowCurrentEffect="fade"
     private var slideshowEffectPreference="fade"
     private var slideshowPairPortraits=false
+    private var slideshowIncludeVideos=true
+    private var slideshowVideoAudioMode="duck"
+    private var slideshowStepping=false
+    private var slideshowTransitionBusy=false
+    private var slideshowPendingSteps=0
+    private var slideshowVideoMusicPlayer:VLCMediaPlayer?
+    private var slideshowSavedMusic:(entry:MediaEntry,position:Double,wasPlaying:Bool)?
     private var slideshowPortraitCache:[String:Bool]=[:]
     private var slideshowFrameStarts:[Int]=[]
     private var slideshowFrameSpan=1
@@ -4727,27 +4765,41 @@ final class PlayerState: ObservableObject {
     private var slideshowRows:[MediaEntry]=[]
     private var slideshowInterval=5.0
     private var slideshowLoop=true
-    var availableSlideshowPhotos:Int{
-        guard let current,current.kind == .photos else{return 0}
-        return LibraryTools.slideshowPhotos(navigationList(current),current:current).count
+    func availableSlideshowItems(includeVideos:Bool)->Int{
+        guard let current,(current.kind == .photos || (includeVideos && current.kind == .video)) else{return 0}
+        return LibraryTools.slideshowItems(navigationList(current),current:current,includeVideos:includeVideos).count
     }
-    func startSlideshow(interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String){
-        guard let current,current.kind == .photos else{return}
+    var availableSlideshowPhotos:Int{
+        availableSlideshowItems(includeVideos:slideshowIncludeVideos)
+    }
+    func startSlideshow(interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String,includeVideos:Bool=true,videoAudioMode:String="duck"){
+        guard let current,(current.kind == .photos || (includeVideos && current.kind == .video)) else{return}
         stopSlideshow()
-        var rows=LibraryTools.slideshowPhotos(navigationList(current),current:current)
+        let audioMode=LibraryTools.slideshowVideoAudioMode(videoAudioMode)
+        var rows=LibraryTools.slideshowItems(navigationList(current),current:current,includeVideos:includeVideos)
         rows=rows.filter{$0.url.isFileURL && FileManager.default.fileExists(atPath:$0.url.path)}
         guard rows.count>1 else{return}
         if let data=try? JSONEncoder().encode(rows){UserDefaults.standard.set(data,forKey:"media.slideshow.lastPhotos.v1")}
         slideshowEffectPreference=effect
         slideshowCurrentEffect=LibraryTools.slideshowEffect(effect)
+        slideshowIncludeVideos=includeVideos
+        slideshowVideoAudioMode=audioMode
         if random{rows=[current]+rows.filter{$0.id != current.id}.shuffled()}
         slideshowRows=rows
         slideshowIndex=rows.firstIndex(where:{$0.id==current.id}) ?? 0
         slideshowCount=rows.count;slideshowInterval=max(1,min(60,interval));slideshowLoop=loop
         slideshowPairPortraits=pairPortraits;slideshowFrameStarts=[]
-        slideshowRunning=true;prepareSlideshowFrame();armSlideshow()
+        slideshowTransitionBusy=false;slideshowPendingSteps=0
+        slideshowRunning=true
+        if current.kind == .video{
+            applySlideshowAudioForVideo()
+            applyVolume()
+        }else{
+            prepareSlideshowFrame();armSlideshow()
+        }
     }
     private func isPortrait(_ entry:MediaEntry)->Bool{
+        guard entry.kind == .photos else{return false}
         if let cached=slideshowPortraitCache[entry.id]{return cached}
         var portrait=false
         if let source=CGImageSourceCreateWithURL(entry.url as CFURL,nil),
@@ -4766,16 +4818,55 @@ final class PlayerState: ObservableObject {
         slideshowPairPortraits=enabled
         if slideshowRunning{prepareSlideshowFrame()}
     }
+    private func stopSlideshowVideoMusic(){
+        if let bg=slideshowVideoMusicPlayer{bg.stop();bg.media=nil}
+        slideshowVideoMusicPlayer=nil
+    }
+    private func applySlideshowAudioForVideo(){
+        guard let bgEntry=photoMusic else{return}
+        let pos=max(0,photoMusicElapsed)
+        let wasPlaying=photoMusicPlaying || player.isPlaying
+        slideshowSavedMusic=(entry:bgEntry,position:pos,wasPlaying:wasPlaying)
+        // Stop photoMusic on the shared main player so the video can use it cleanly.
+        photoMusicPlaying=false
+        guard wasPlaying else{return}
+        if slideshowVideoAudioMode == "pause-music"{return}
+        let bg=slideshowVideoMusicPlayer ?? VLCMediaPlayer()
+        slideshowVideoMusicPlayer=bg
+        bg.stop()
+        bg.media=VLCMedia(url:bgEntry.url)
+        let baseGain=systemVolumeActive ? 1.0 : max(0,min(1,volume))
+        let musicFactor=slideshowVideoAudioMode == "duck" ? 0.22 : 1.0
+        bg.audio?.volume=Int32(max(0,min(100,(baseGain*musicFactor*100).rounded())))
+        bg.play()
+        if pos>0.2,photoMusicDuration>0{bg.position=Float(max(0,min(1,pos/photoMusicDuration)))}
+    }
+    private func restorePhotoMusicAfterVideo(){
+        var resumePos=slideshowSavedMusic?.position ?? photoMusicElapsed
+        if let bg=slideshowVideoMusicPlayer{
+            let bgTime=Double(bg.time.intValue)/1000.0
+            if bgTime.isFinite && bgTime>0{resumePos=bgTime}
+            bg.stop();bg.media=nil
+            slideshowVideoMusicPlayer=nil
+        }
+        guard let saved=slideshowSavedMusic else{return}
+        slideshowSavedMusic=nil
+        photoMusic=saved.entry
+        photoMusicElapsed=resumePos
+        if saved.wasPlaying{
+            playPhotoMusic(saved.entry)
+            if resumePos>0.2,photoMusicDuration>0{player.position=Float(max(0,min(1,resumePos/photoMusicDuration)))}
+        }
+    }
     private func prepareSlideshowFrame(){
         defer{if castPhotoMode{sendCastPhoto()}}
         slideshowCompanion=nil;slideshowFrameSpan=1
-        guard slideshowPairPortraits,slideshowRows.indices.contains(slideshowIndex),let photo else{return}
+        guard current?.kind == .photos,slideshowPairPortraits,slideshowRows.indices.contains(slideshowIndex),let photo else{return}
         let a=slideshowRows[slideshowIndex]
-        guard isPortrait(a) || photo.size.height>photo.size.width else{return}
-        // Pull the next available portrait into this frame. Keep every intervening
-        // landscape in the queue; never consume the companion a second time.
+        guard a.kind == .photos,(isPortrait(a) || photo.size.height>photo.size.width) else{return}
+        // Pull the next available portrait photo into this frame; never pair with videos.
         let next=slideshowIndex+1
-        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{isPortrait(slideshowRows[$0])}),
+        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}),
               let companion=NSImage(contentsOf:slideshowRows[match].url) else{return}
         if match != next{
             let entry=slideshowRows.remove(at:match)
@@ -4784,12 +4875,17 @@ final class PlayerState: ObservableObject {
         slideshowCompanion=companion;slideshowFrameSpan=2
     }
     private func armSlideshow(){
-        slideshowTimer?.invalidate()
+        slideshowTimer?.invalidate();slideshowTimer=nil
+        guard slideshowRunning,current?.kind == .photos else{return}
         let timer=Timer(timeInterval:slideshowInterval,repeats:false){[weak self] _ in self?.stepSlideshow(1)}
         slideshowTimer=timer;RunLoop.main.add(timer,forMode:.common)
     }
     func stopSlideshow(){
         slideshowTimer?.invalidate();slideshowTimer=nil
+        stopSlideshowVideoMusic()
+        slideshowSavedMusic=nil
+        slideshowTransitionBusy=false;slideshowPendingSteps=0
+        let wasRunning=slideshowRunning
         // Media selection can call this more than once even when no
         // slideshow is active. Avoid publishing unchanged presentation values.
         if slideshowRunning{slideshowRunning=false}
@@ -4800,25 +4896,59 @@ final class PlayerState: ObservableObject {
         if slideshowFrameSpan != 1{slideshowFrameSpan=1}
         if !slideshowFrameStarts.isEmpty{slideshowFrameStarts=[]}
         if !slideshowPortraitCache.isEmpty{slideshowPortraitCache=[:]}
+        if wasRunning{applyVolume()}
     }
     private func stepSlideshow(_ delta:Int){
-        guard slideshowRunning,!slideshowRows.isEmpty,current?.kind == .photos else{stopSlideshow();return}
+        guard slideshowRunning,!slideshowRows.isEmpty,
+              let activeKind=current?.kind,(activeKind == .photos || (slideshowIncludeVideos && activeKind == .video)) else{stopSlideshow();return}
+        let direction=delta < 0 ? -1:1
+        if slideshowTransitionBusy{
+            slideshowPendingSteps=max(-8,min(8,slideshowPendingSteps+direction))
+            return
+        }
+        slideshowTransitionBusy=true
         let count=slideshowRows.count
         var i:Int
-        if delta<0{
+        if direction<0{
             if let previous=slideshowFrameStarts.popLast(){i=previous}
             else if slideshowIndex>0{i=slideshowIndex-1}
             else if slideshowLoop{i=count-1}
-            else{armSlideshow();return}
+            else{slideshowTransitionBusy=false;slideshowPendingSteps=0;armSlideshow();return}
         }else{
             i=slideshowIndex+slideshowFrameSpan
             if i>=count{guard slideshowLoop else{stopSlideshow();return};i=0}
             slideshowFrameStarts.append(slideshowIndex)
             if slideshowFrameStarts.count>count{slideshowFrameStarts.removeFirst()}
         }
-        slideshowIndex=i;slideshowCompanion=nil
+        slideshowIndex=i;slideshowCompanion=nil;slideshowFrameSpan=1
         slideshowCurrentEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
-        load(slideshowRows[i]);prepareSlideshowFrame();armSlideshow()
+        let target=slideshowRows[i]
+        slideshowTimer?.invalidate();slideshowTimer=nil
+        if target.kind == .video{
+            if current?.kind == .photos{applySlideshowAudioForVideo()}
+            slideshowStepping=true
+            loadNow(target,restartFromBeginning:true)
+            slideshowStepping=false
+            applyVolume()
+        }else{
+            let returningFromVideo=current?.kind == .video
+            if returningFromVideo{
+                player.stop();player.media=nil;playing=false
+            }
+            slideshowStepping=true
+            load(target)
+            slideshowStepping=false
+            if returningFromVideo{restorePhotoMusicAfterVideo()}
+            prepareSlideshowFrame();armSlideshow()
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.08){[weak self] in
+            guard let self,self.slideshowRunning else{return}
+            self.slideshowTransitionBusy=false
+            guard self.slideshowPendingSteps != 0 else{return}
+            let nextDir=self.slideshowPendingSteps > 0 ? 1:-1
+            self.slideshowPendingSteps -= nextDir
+            self.stepSlideshow(nextDir)
+        }
     }
     fileprivate let coverState=OMPCoverState()
     var cover:NSImage?{
@@ -4879,7 +5009,12 @@ final class PlayerState: ObservableObject {
     private var lastAppliedAudioVolume:Int32?
     private func applyVolume(){
         let baseGain=systemVolumeActive ? 1.0 : max(0,min(1,volume))
-        let target:Int32=startupPausePending ? 0:Int32((baseGain*seekGain*trackGain*100).rounded())
+        if let bg=slideshowVideoMusicPlayer{
+            let musicFactor=slideshowVideoAudioMode == "duck" ? 0.22 : 1.0
+            bg.audio?.volume=Int32(max(0,min(100,(baseGain*musicFactor*100).rounded())))
+        }
+        let mutedForSlideshow=slideshowRunning && current?.kind == .video && slideshowVideoAudioMode == "mute-video"
+        let target:Int32=(startupPausePending || mutedForSlideshow) ? 0:Int32((baseGain*seekGain*trackGain*100).rounded())
         guard let audio=player.audio else{return}
         if lastAppliedAudio === audio && lastAppliedAudioVolume == target{return}
         audio.volume=target
@@ -6066,7 +6201,7 @@ final class PlayerState: ObservableObject {
             link.start{[weak self] actual in self?.systemVolumeChanged(actual)}
         }
     }
-    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();slideshowVideoMusicPlayer?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     private var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
@@ -6431,6 +6566,7 @@ final class PlayerState: ObservableObject {
         cancelTrackTransition();cancelSeekFade()
         if resumePositions.removeValue(forKey:item.id) != nil{persistResumePositions()}
         pendingResume=nil
+        if slideshowRunning && item.kind == .video{stepSlideshow(1);return}
         if repeatMode == .one{restartFromBeginning(item);return}
         next(automatic:true)
     }
@@ -7223,7 +7359,7 @@ final class PlayerState: ObservableObject {
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
             }
-        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic();photoNativeCache.removeAllObjects();if current?.kind == .photos || item.kind == .video{photoDecodeCache.removeAllObjects()}}
+        }else{cancelPhotoHistory();if !slideshowStepping{stopSlideshow();clearPhotoMusic()};photoNativeCache.removeAllObjects();if current?.kind == .photos || item.kind == .video{photoDecodeCache.removeAllObjects()}}
         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
         OMPVideoSwipePhases.mark("loadValidateAndCleanup",&phase)
@@ -16777,10 +16913,13 @@ struct PlayerView: View {
     @AppStorage("media.slideshow.effectDuration") private var slideshowEffectDuration=0.5
     @AppStorage("media.slideshow.autostart") private var slideshowAutoStart=false
     @AppStorage("media.slideshow.startupSource") private var slideshowStartupSource="last"
+    @AppStorage("media.slideshow.includeVideos") private var slideshowIncludeVideos=true
+    @AppStorage("media.slideshow.videoAudioMode") private var slideshowVideoAudioMode="duck"
     private var preferredSlideshowEffect:String{slideshowEffect.isEmpty ? (slideshowFade ? "fade":"none"):slideshowEffect}
     private var slideshowEffectBinding:Binding<String>{Binding(get:{preferredSlideshowEffect},set:{slideshowEffect=$0})}
     private var slideshowEffectLabels:[String:String]{[
-        "none":"No transition","fade":"Crossfade","slide-left":"Slide left","slide-right":"Slide right",
+        "none":"No transition","fade":"Crossfade","ken-burns":"Ken Burns","reflections":"Reflections",
+        "slide-left":"Slide left","slide-right":"Slide right",
         "slide-up":"Slide up","slide-down":"Slide down","zoom-in":"Zoom in","zoom-out":"Zoom out",
         "flip-horizontal":"Horizontal flip","flip-vertical":"Vertical flip","blur":"Blur transition","random":"Random transitions"
     ]}
@@ -16788,6 +16927,8 @@ struct PlayerView: View {
         guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil else{return .identity}
         switch state.slideshowCurrentEffect{
         case "none":return .identity
+        case "ken-burns":return .opacity
+        case "reflections":return .asymmetric(insertion:.scale(scale:0.94).combined(with:.move(edge:.bottom)).combined(with:.opacity),removal:.scale(scale:0.96).combined(with:.opacity))
         case "slide-left":return .asymmetric(insertion:.move(edge:.trailing).combined(with:.opacity),removal:.move(edge:.leading).combined(with:.opacity))
         case "slide-right":return .asymmetric(insertion:.move(edge:.leading).combined(with:.opacity),removal:.move(edge:.trailing).combined(with:.opacity))
         case "slide-up":return .asymmetric(insertion:.move(edge:.bottom).combined(with:.opacity),removal:.move(edge:.top).combined(with:.opacity))
@@ -16803,6 +16944,29 @@ struct PlayerView: View {
     private var photoAnimation:Animation?{
         guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil,state.slideshowCurrentEffect != "none" else{return nil}
         return .easeInOut(duration:LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds))
+    }
+    private var slideshowMixedOptions:some View{
+        let vi = uiLanguage == "vi"
+        return VStack(alignment:.leading,spacing:9){
+            Toggle(isOn:$slideshowIncludeVideos){
+                VStack(alignment:.leading,spacing:2){
+                    Text(vi ? "Chiếu cả video trong cùng thư mục" : "Include videos in slideshow")
+                    Text(vi ? "Tự phát hết video rồi chuyển sang ảnh tiếp theo." : "Play videos in sequence alongside photos and advance when each clip ends.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }.toggleStyle(.switch)
+            if slideshowIncludeVideos{
+                HStack(spacing:12){
+                    Text(vi ? "Âm thanh video & nhạc nền" : "Video audio & background music")
+                    Spacer(minLength:8)
+                    Picker("",selection:$slideshowVideoAudioMode){
+                        Text(vi ? "Giảm nhỏ nhạc nền (Auto-duck)" : "Duck background music").tag("duck")
+                        Text(vi ? "Tạm dừng nhạc nền" : "Pause background music").tag("pause-music")
+                        Text(vi ? "Tắt tiếng video, giữ nhạc nền" : "Mute video, keep music").tag("mute-video")
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+            }
+        }
     }
     private var slideshowStartupOptions:some View{
         VStack(alignment:.leading,spacing:9){
@@ -16854,9 +17018,29 @@ struct PlayerView: View {
             }
         }
     }
-    private func slideshowImage(_ image:NSImage)->some View{
-        Image(nsImage:image).resizable().scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,style:.continuous))
+    @ViewBuilder private func slideshowImage(_ image:NSImage)->some View{
+        let radius:CGFloat = state.slideshowRunning ? CGFloat(slideshowCornerRadius):0
+        let kenBurnsActive = state.slideshowRunning && state.slideshowCurrentEffect == "ken-burns" && !reduceMotion
+        let slideID = state.current?.id ?? ""
+        let seed = slideID.utf8.reduce(0){($0 &* 31) &+ Int($1)}
+        let base = Image(nsImage:image).resizable().scaledToFit()
+            .modifier(OMPKenBurnsModifier(active:kenBurnsActive,slideID:slideID,seed:seed,duration:slideshowSeconds))
+            .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+        if state.slideshowRunning && state.slideshowCurrentEffect == "reflections"{
+            VStack(spacing:2){
+                base
+                Image(nsImage:image).resizable().scaledToFill()
+                    .frame(maxHeight:52)
+                    .scaleEffect(x:1,y:-1,anchor:.center)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+                    .opacity(0.24)
+                    .mask(LinearGradient(colors:[.white,.clear],startPoint:.top,endPoint:.bottom))
+                    .allowsHitTesting(false)
+            }
+        }else{
+            base
+        }
     }
     @OMPState private var ownsSlideshowFullscreen=false
     @OMPState private var photoFullscreen=false
@@ -17286,7 +17470,7 @@ struct PlayerView: View {
         slideshowHostWindow=nil
         guard startSlideshowAfterDismiss else{return}
         startSlideshowAfterDismiss=false
-        state.startSlideshow(interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect)
+        state.startSlideshow(interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect,includeVideos:slideshowIncludeVideos,videoAudioMode:slideshowVideoAudioMode)
         guard state.slideshowRunning else{return}
         if slideshowFullscreen && !photoFullscreen{ownsSlideshowFullscreen=true;enterPhotoFullscreen(host)}
     }
@@ -17333,7 +17517,8 @@ struct PlayerView: View {
     }
     private func togglePhotoFullscreen(){if photoFullscreen{leavePhotoFullscreen()}else{enterPhotoFullscreen()}}
     private var slideshowSheet:some View{
-        VStack(alignment:.leading,spacing:14){
+        let slideCount = state.availableSlideshowItems(includeVideos:slideshowIncludeVideos)
+        return VStack(alignment:.leading,spacing:14){
             HStack(spacing:10){
                 Image(systemName:"photo.on.rectangle.angled")
                     .font(.system(size:19,weight:.medium)).foregroundStyle(accent)
@@ -17341,7 +17526,9 @@ struct PlayerView: View {
                     .background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:10))
                 VStack(alignment:.leading,spacing:4){
                     Text(I18n.text("Slideshow")).font(.system(size:18,weight:.semibold))
-                    Text(I18n.text("{0} photos in the current collection",String(state.availableSlideshowPhotos)))
+                    Text(slideshowIncludeVideos
+                         ? (uiLanguage == "vi" ? "\(slideCount) ảnh & video trong bộ sưu tập hiện tại" : "\(slideCount) photos & videos in the current collection")
+                         : I18n.text("{0} photos in the current collection",String(slideCount)))
                         .font(.system(size:12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength:0)
@@ -17357,6 +17544,8 @@ struct PlayerView: View {
                     settingsToggle("Shuffle photos",value:$slideshowRandom)
                     settingsToggle("Loop slideshow",value:$slideshowRepeat)
                     settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
+                    Divider().opacity(0.55)
+                    slideshowMixedOptions
                     Divider().opacity(0.55)
                     slideshowEffectOptions
                     Divider().opacity(0.55)
@@ -17382,9 +17571,9 @@ struct PlayerView: View {
                         .padding(.horizontal,16).frame(height:34)
                         .foregroundStyle(theme == "Light Minimal" ? Color.white:Color.black)
                         .background(accent,in:RoundedRectangle(cornerRadius:8))
-                        .opacity(state.availableSlideshowPhotos<2 ? 0.4:1)
+                        .opacity(slideCount<2 ? 0.4:1)
                 }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
-                    .disabled(state.availableSlideshowPhotos<2)
+                    .disabled(slideCount<2)
             }
         }.padding(20).frame(width:520)
             .background(dark)
@@ -20211,6 +20400,8 @@ struct PlayerView: View {
                 ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(strings.text("{0} seconds",String(Int(s)))).tag(s)}
             }
             Divider()
+            slideshowMixedOptions
+            Divider()
             slideshowEffectOptions
             Divider()
             slideshowAppearanceOptions
@@ -20750,7 +20941,7 @@ struct PlayerView: View {
             if state.externalOpenRevision != 0{revealExternalMedia();return}
             guard !state.startupRestoreReserved,state.current==nil else{return}
             if state.restorePinnedStartupVideo(){expandedPlayer=true;section="queue";return}
-            if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect){
+            if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect,includeVideos:slideshowIncludeVideos,videoAudioMode:slideshowVideoAudioMode){
                 expandedPlayer=true;section="queue"
                 if slideshowFullscreen{
                     // Wait for the main window, not an optional settings sheet.

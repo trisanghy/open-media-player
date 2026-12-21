@@ -458,7 +458,20 @@ enum LibraryTools {
               position>=length-min(0.35,length*0.20) else{return false}
         return stalledFor>=0.45
     }
-    static let slideshowEffects=["none","fade","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out","flip-horizontal","flip-vertical","blur","random"]
+    static let slideshowEffects=["none","fade","ken-burns","reflections","slide-left","slide-right","slide-up","slide-down","zoom-in","zoom-out","flip-horizontal","flip-vertical","blur","random"]
+    static let slideshowVideoAudioModes=["duck","pause-music","mute-video"]
+    static func slideshowVideoAudioMode(_ raw:String)->String{
+        slideshowVideoAudioModes.contains(raw) ? raw:"duck"
+    }
+    static func kenBurnsEndpoints(seed:Int)->(startScale:Double,endScale:Double,startX:Double,endX:Double,startY:Double,endY:Double){
+        let pattern=abs(seed)%4
+        switch pattern{
+        case 0:return (1.0,1.10,-0.02,0.02,-0.015,0.015)
+        case 1:return (1.10,1.0,0.02,-0.02,0.01,-0.015)
+        case 2:return (1.02,1.12,0.02,-0.02,-0.015,0.015)
+        default:return (1.11,1.01,-0.02,0.02,0.015,-0.01)
+        }
+    }
     static func slideshowEffect(_ preference:String,previous:String?=nil)->String{
         if preference=="random"{
             return slideshowEffects.filter{$0 != "none" && $0 != "random" && $0 != previous}.randomElement() ?? "fade"
@@ -558,6 +571,12 @@ enum LibraryTools {
         guard current.kind == .photos else{return []}
         let photos=OMPPlaylistTools.unique(entries.filter{$0.kind == .photos})
         return photos.contains(where:{$0.id==current.id}) ? photos:[current]+photos
+    }
+    static func slideshowItems(_ entries:[MediaEntry],current:MediaEntry,includeVideos:Bool)->[MediaEntry]{
+        if !includeVideos{return slideshowPhotos(entries,current:current)}
+        guard current.kind == .photos || current.kind == .video else{return []}
+        let items=OMPPlaylistTools.unique(entries.filter{$0.kind == .photos || $0.kind == .video})
+        return items.contains(where:{$0.id==current.id}) ? items:[current]+items
     }
     static func nearEnd(_ time:Double,_ length:Double)->Bool{
         time.isFinite && length.isFinite && length>0 && time>0 && time>=length-min(0.65,length*0.15)
