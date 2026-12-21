@@ -36,7 +36,7 @@ Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát
 
 | Trải nghiệm | Tính năng |
 |---|---|
-| Thiết bị & ổ đĩa ngoài (Mac) | Duyệt trực tiếp USB, ổ cứng ngoài, chia sẻ LAN (SMB/AFP/NFS) và Thiết bị Android (MTP native); stream video trực tiếp không cần tải về, tự nhận cắm/rút và dùng đầy đủ cử chỉ/slideshow như thư mục nội bộ. |
+| Thiết bị & ổ đĩa ngoài (Mac & Windows) | Duyệt trực tiếp USB, ổ cứng ngoài, chia sẻ LAN (SMB/AFP/NFS/UNC) và Thiết bị Android (MTP native qua IOKit trên Mac & WPD MTP trên Windows); stream video trực tiếp, tự nhận cắm/rút và dùng đầy đủ cử chỉ/slideshow như thư mục nội bộ. |
 | Nghe nhạc như một không gian riêng | Lời đồng bộ, bấm lời để tua, nền blur theo cover, đĩa than và nhiều kiểu spectrum. |
 | Lướt media như trên điện thoại | Pinch, zoom bám con trỏ, pan, xoay, vuốt chuyển ảnh/video ở mép và giữ đúng lớp toàn màn hình macOS. |
 | Slideshow có nhạc riêng | Tải trước ảnh kế tiếp, chọn nhạc nền độc lập, ghép hai ảnh dọc ổn định không nháy và tùy chỉnh hiệu ứng. |

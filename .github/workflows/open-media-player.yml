@@ -583,7 +583,7 @@ jobs:
           test "$LOCALE_RESULT" = success
   archive-release-evidence:
     name: Verify release source provenance (no screenshots)
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && (contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[lab prerelease]')) && success() }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/main') && (contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[lab prerelease]')) && success() }}
     needs: [parity-gate]
     runs-on: ubuntu-latest
     outputs:
@@ -597,14 +597,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin experiment/open-media-player-lab
-          evidence_sha="$(git rev-parse origin/experiment/open-media-player-lab)"
+          git fetch origin "$GITHUB_REF_NAME"
+          evidence_sha="$(git rev-parse FETCH_HEAD)"
           git merge-base --is-ancestor "$GITHUB_SHA" "$evidence_sha"
           git diff --quiet "$GITHUB_SHA" "$evidence_sha" -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
           echo "evidence_sha=$evidence_sha" >> "$GITHUB_OUTPUT"
   publish-stable:
     name: Publish explicitly approved stable release
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/experiment/open-media-player-lab' && contains(github.event.head_commit.message, '[publish stable]') && success() }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/main') && contains(github.event.head_commit.message, '[publish stable]') && success() }}
     needs: [parity-gate, archive-release-evidence]
     runs-on: ubuntu-latest
     permissions:
@@ -658,8 +658,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch origin experiment/open-media-player-lab
-          git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          git fetch origin "$GITHUB_REF_NAME"
+          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
           echo "OMP_VERSION=$(bash open-media-player/version.sh "$GITHUB_SHA")" >> "$GITHUB_ENV"
           echo "OMP_SHORT_SHA=${GITHUB_SHA:0:8}" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -696,8 +696,8 @@ jobs:
           EVIDENCE_SHA: ${{ needs.archive-release-evidence.outputs.evidence_sha }}
         run: |
           set -euo pipefail
-          git fetch origin experiment/open-media-player-lab
-          git diff --quiet "$GITHUB_SHA" origin/experiment/open-media-player-lab -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
+          git fetch origin "$GITHUB_REF_NAME"
+          git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- open-media-player .github/workflows/open-media-player.yml global.json ':(exclude)open-media-player/previews/**' ':(exclude)open-media-player/previews-local/**' ':(exclude)open-media-player/dist/**'
           tag="v$OMP_VERSION"
           test -n "$EVIDENCE_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" "$EVIDENCE_SHA"
@@ -713,7 +713,9 @@ jobs:
           else
             gh release create "$tag" release/assets/* --target "$GITHUB_SHA" --draft --title "Open Media Player $OMP_VERSION" --notes "Stable release (technical verification). macOS Apple Silicon DMG and self-contained Windows x64 ZIP. Native builds, playback/UI regression, package provenance and notice checks passed. Verify downloads using SHA256SUMS.txt. macOS app is ad-hoc signed, not notarized. Project source and third-party terms retain their original licenses. See attached THIRD_PARTY.md for upstream source and library replacement information, dependency-evidence ZIP for exact-build inventory, and REDISTRIBUTION-STATUS.md for unresolved compliance review items. This is not a legal certification."
           fi
-          git push origin "$EVIDENCE_SHA:refs/heads/main"
+          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+            git push origin "$EVIDENCE_SHA:refs/heads/main"
+          fi
           gh release edit "$tag" --draft=false --prerelease=false --latest
           bash open-media-player/publish-update-manifest.sh stable "$tag"
   publish-lab-prerelease:

@@ -36,7 +36,7 @@ Only a published release that passes the release gates is Stable. Most detailed 
 
 | Experience | Standout capabilities |
 |---|---|
-| External drives, LAN & Android (Mac) | Browse USB drives, local disks, LAN shares (SMB/AFP/NFS), and Android devices (native IOKit MTP); stream videos directly without downloading, with auto hotplug and full gesture/slideshow parity. |
+| External drives, LAN & Android (Mac & Windows) | Browse USB drives, local disks, LAN shares (SMB/AFP/NFS/UNC), and Android devices (native IOKit MTP on Mac & WPD MTP on Windows); stream videos directly with auto hotplug and full gesture/slideshow parity. |
 | Immersive music | Synced and seekable lyrics, blurred artwork, vinyl presentation and multiple audio visualizers. |
 | Phone-like browsing | Pointer-focused zoom, pinch, rotation, pan, edge paging while zoomed, and layered native macOS fullscreen gestures. |
 | Photo slideshows | Next-slide prefetching, independent background music, flicker-free paired portraits and adjustable transitions. |

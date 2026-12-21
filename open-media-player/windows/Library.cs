@@ -32,7 +32,7 @@ sealed class SavedCollection {
  public List<Entry> Entries{get;set;}=new();
 }
 record Lyric(double Seconds,string Text);
-record Subtitle(int Id,string Name,string Language,string Release,int Downloads);
+record Subtitle(int Id,string Name,string Language,string Release,int Downloads,string? GuestDocumentId=null,string? DirectUrl=null);
 enum RepeatMode{Off,All,One}
 static class Library {
   public static List<Entry> ExternalFiles(IEnumerable<string> paths){
@@ -323,7 +323,33 @@ record SelectedLyric(ManualLyric Result,bool Timed);
 record StreamSource(string Location,List<Entry> Entries,bool RemoteManifest=false){
  public string Name{get{var uri=new Uri(Location);return uri.IsFile?Path.GetFileName(uri.LocalPath):uri.Host+" / "+Path.GetFileName(uri.AbsolutePath);}}
 }
+record MtpFolderSource(string DeviceId,string DeviceName,string ObjectId,string DisplayPath){
+ public string Key=>DeviceId+"|"+ObjectId;
+ public string Label=>string.IsNullOrWhiteSpace(DisplayPath)?DeviceName:$"{DeviceName} · {DisplayPath}";
+}
 sealed class Preferences {
+ public List<MtpFolderSource> MtpFolders{get;set;}=new();
+ public HashSet<string> DisabledMtpFolders{get;set;}=new();
+ public Dictionary<string,string> ShortcutOverrides{get;set;}=new();
+ public bool SlideshowPairPortraits{get;set;}=true;
+ public double SlideshowTransitionSeconds{get;set;}=.35;
+ public double SlideshowCornerRadius{get;set;}=14;
+ public string SlideshowBackground{get;set;}="#101014";
+ public bool HideWindowAtLogin{get;set;}
+ public string CoverPromptMode{get;set;}="algorithm";
+ public bool TvReceiverEnabled{get;set;}
+ public string TvReceiverPin{get;set;}="";
+ public string TvReceiverToken{get;set;}="";
+ public double TvLyricOffset{get;set;}
+ public double? WindowLeft{get;set;}
+ public double? WindowTop{get;set;}
+ public double? WindowWidth{get;set;}
+ public double? WindowHeight{get;set;}
+ public bool WindowMaximized{get;set;}
+ public bool DefaultGroupVideo{get;set;}=true;
+ public bool DefaultGroupAudio{get;set;}=true;
+ public bool DefaultGroupImages{get;set;}=true;
+ public bool DefaultGroupPlaylists{get;set;}=true;
  public bool ShowRecommendations{get;set;}=true;
  public List<StreamSource> StreamSources{get;set;}=new();
  public List<SavedCollection> Collections{get;set;}=new();
@@ -356,6 +382,10 @@ sealed class Preferences {
  public string SubtitleColor{get;set;}="#FFFFFF";
  public bool SubtitleBackground{get;set;}
  public bool AutoPiP{get;set;}
+ public double LibraryCardDensity{get;set;}=158;
+ public bool CombinedQuickControls{get;set;}
+ public bool SlideshowFullscreen{get;set;}=true;
+ public bool AutoFindSubtitles{get;set;}=true;
  public bool MediaGestures{get;set;}=true;
  public bool HorizontalSwipe{get;set;}=true;
  public string SlideshowEffect{get;set;}="slide";

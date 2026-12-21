@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>OpenMediaPlayer.Portable</AssemblyName>
+    <RootNamespace>OpenMediaPlayer.Portable</RootNamespace>
+    <Version>1.0.0</Version>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+    <BuildChannel Condition="'$(GITHUB_REF_NAME)' == 'experiment/open-media-player-lab'">Lab</BuildChannel>
+    <BuildChannel Condition="'$(GITHUB_REF_NAME)' == 'experiment/open-media-player-self-optimize'">Self Optimize</BuildChannel>
+    <BuildChannel Condition="'$(BuildChannel)' == ''">Stable</BuildChannel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Program.cs" />
+    <EmbeddedResource Include="portable-payload.zip" LogicalName="OpenMediaPlayer.Portable.portable-payload.zip" />
+    <AssemblyMetadata Include="BuildChannel" Value="$(BuildChannel)" />
+  </ItemGroup>
+</Project>
