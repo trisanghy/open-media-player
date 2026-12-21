@@ -1176,9 +1176,11 @@ struct OMPLibraryFilterLabel:View,Equatable{
     let selected:Bool
     let accent:Color
     var body:some View{
-        Label(title,systemImage:symbol).font(.system(size:12,weight:.medium))
+        Label(title,systemImage:symbol).font(.system(size:12,weight:.medium)).lineLimit(1)
+            .foregroundStyle(Color.primary)
             .padding(.horizontal,9).frame(height:34)
             .background(selected ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
+            .fixedSize(horizontal:true,vertical:false)
             .contentShape(Rectangle())
     }
 }

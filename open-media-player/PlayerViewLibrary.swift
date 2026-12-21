@@ -131,7 +131,9 @@ extension PlayerView{
                 OMPScrollView(.horizontal,showsIndicators:false){
                     HStack(spacing:6){
                         if section=="streams"{
-                            Button{showStreamSources=true;playerHostWindow?.ompRaiseUtility("stream-sources")}label:{Label(I18n.text("Manage IPTV sources"),systemImage:"list.bullet.rectangle")}.controlSize(.large)
+                            Button{showStreamSources=true;playerHostWindow?.ompRaiseUtility("stream-sources")}label:{
+                                OMPLibraryFilterLabel(title:I18n.text("Manage IPTV sources"),symbol:"list.bullet.rectangle",selected:showStreamSources,accent:accent).equatable()
+                            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                         }else{
                             filterButton("all","All media","square.stack")
                             filterButton("video","Videos","film")
@@ -143,8 +145,16 @@ extension PlayerView{
                                 ForEach(state.folderPaths.filter{state.folderVisible($0)},id:\.self){path in
                                     Button(URL(fileURLWithPath:path).lastPathComponent){folderFilter=path;clearMediaSelection()}
                                 }
-                            }label:{Label(I18n.text("Folders"),systemImage:"folder").ompSidebarMenuLabel(accent:accent)}.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                            Button{showFolders=true;playerHostWindow?.ompRaiseUtility("folders")}label:{Label(I18n.text("Manage folders"),systemImage:"folder").padding(.horizontal,5)}.controlSize(.large)
+                            }label:{
+                                Label(I18n.text("Folders"),systemImage:"folder").font(.system(size:12,weight:.medium)).lineLimit(1)
+                                    .foregroundStyle(Color.primary)
+                            }.menuStyle(.borderlessButton).menuIndicator(.hidden).tint(Color.primary).fixedSize()
+                                .padding(.horizontal,9).frame(height:34)
+                                .background(!folderFilter.isEmpty ? accent.opacity(0.65):accent.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
+                                .contentShape(RoundedRectangle(cornerRadius:9))
+                            Button{showFolders=true;playerHostWindow?.ompRaiseUtility("folders")}label:{
+                                OMPLibraryFilterLabel(title:I18n.text("Manage folders"),symbol:"folder.badge.gearshape",selected:showFolders,accent:accent).equatable()
+                            }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
                         }
                     }
                 }.frame(maxWidth:.infinity)

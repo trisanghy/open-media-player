@@ -119,29 +119,45 @@ extension PlayerView{
                 }
                 if let item=state.current{transportIcon(state.favorites.contains(item.id) ? "heart.fill":"heart","Favorites"){state.toggleFavorite(item)}}
             }.frame(minWidth:120*s,idealWidth:180*s,maxWidth:210*s,alignment:.leading)
-            VStack(spacing:betweenGap){
-                HStack(spacing:5*s){
-                    transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
-                    transportIcon("backward.end.fill","Previous",action:state.previous)
-                    Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20*s,weight:.semibold)).foregroundStyle(.white).frame(width:48*s,height:48*s).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Circle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Play / Pause"))
-                    transportIcon("forward.end.fill","Next",action:state.next)
-                    transportModeIcon(state.repeatMode.symbol,state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
-                }.frame(height:topRowHeight).padding(.top,topShift)
-                Group{
-                    if state.current?.kind == .photos{
+            let photoOnly=state.current?.kind == .photos && state.photoMusic == nil
+            let mediaTransportButtons=HStack(spacing:5*s){
+                transportModeIcon("shuffle",state.shuffle ? "Shuffle on":"Shuffle off",active:state.shuffle){state.shuffle.toggle()}
+                transportIcon("backward.end.fill","Previous",action:state.previous)
+                Button(action:{if state.current?.kind == .photos{slideshowAction()}else{state.toggle()}}){Image(systemName:state.slideshowRunning ? "stop.fill":state.playing ? "pause.fill":"play.fill").font(.system(size:20*s,weight:.semibold)).foregroundStyle(.white).frame(width:48*s,height:48*s).background(LinearGradient(colors:[accent,accent.opacity(0.55)],startPoint:.top,endPoint:.bottom),in:Circle()).contentShape(Circle())}.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).help(I18n.text("Play / Pause"))
+                transportIcon("forward.end.fill","Next",action:state.next)
+                transportModeIcon(state.repeatMode.symbol,state.repeatMode.label,active:state.repeatMode != .off,action:state.cycleRepeat)
+            }
+            if photoOnly{
+                ZStack{
+                    mediaTransportButtons.frame(height:topRowHeight)
+                    VStack(spacing:0){
+                        Spacer(minLength:0)
                         HStack(spacing:5*s){
-                            if let song=state.photoMusic{
-                                photoMusicMiniTransport(scale:s)
-                                Text(state.songDisplay(song)).lineLimit(1)
-                                Slider(value:Binding(get:{min(state.photoMusicElapsed,max(1,state.photoMusicDuration))},set:{state.seekPhotoMusic($0)}),in:0...max(1,state.photoMusicDuration)).tint(accent).disabled(state.photoMusicDuration<=0)
-                            }else{Spacer(minLength:0)}
-                            Text(photoPositionLabel).monospacedDigit()
-                        }.frame(height:20*s)
-                    }else{
-                        OMPWindowedTransportTimeline(state:state,duration:state.duration,canSeek:state.canSeek,accent:accent,music:state.current?.kind == .music).equatable()
-                    }
-                }.font(.system(size:10*s)).foregroundStyle(.secondary).frame(height:bottomRowHeight).ompLayoutProbe("timeline")
-            }.frame(maxWidth:.infinity)
+                            Spacer(minLength:0)
+                            if !photoPositionLabel.isEmpty{Text(photoPositionLabel).monospacedDigit()}
+                            Spacer(minLength:0)
+                        }.font(.system(size:10*s)).foregroundStyle(.secondary).frame(height:14*s).ompLayoutProbe("timeline")
+                    }.allowsHitTesting(false)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else{
+                VStack(spacing:betweenGap){
+                    mediaTransportButtons.frame(height:topRowHeight).padding(.top,topShift)
+                    Group{
+                        if state.current?.kind == .photos{
+                            HStack(spacing:5*s){
+                                if let song=state.photoMusic{
+                                    photoMusicMiniTransport(scale:s)
+                                    Text(state.songDisplay(song)).lineLimit(1)
+                                    Slider(value:Binding(get:{min(state.photoMusicElapsed,max(1,state.photoMusicDuration))},set:{state.seekPhotoMusic($0)}),in:0...max(1,state.photoMusicDuration)).tint(accent).disabled(state.photoMusicDuration<=0)
+                                }else{Spacer(minLength:0)}
+                                Text(photoPositionLabel).monospacedDigit()
+                            }.frame(height:20*s)
+                        }else{
+                            OMPWindowedTransportTimeline(state:state,duration:state.duration,canSeek:state.canSeek,accent:accent,music:state.current?.kind == .music).equatable()
+                        }
+                    }.font(.system(size:10*s)).foregroundStyle(.secondary).frame(height:bottomRowHeight).ompLayoutProbe("timeline")
+                }.frame(maxWidth:.infinity)
+            }
             VStack(spacing:betweenGap){
                 HStack(spacing:2*s){
                     if state.current?.kind == .photos{
