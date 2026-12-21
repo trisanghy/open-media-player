@@ -652,8 +652,20 @@ struct OMPMediaThumbnail:View,Equatable {
     // The lazy cell is only a subscriber. Once a decode starts, its bounded
     // shared task owns the result, so scrolling away never discards completed work.
     @MainActor static func prepare(_ item:MediaEntry,knownFacts:OMPCachedFile?=nil,background:Bool=false) async -> (NSImage?,Double?) {
-        guard item.url.isFileURL else{return(nil,nil)}
         let id=item.id
+        if item.url.ompIsAndroidStream{
+            if let existing=cached(id){return(existing,nil)}
+            if let img=OMPAndroidThumbnailCache.shared.cachedImage(forObjectURL:item.url){
+                cache.setObject(img,forKey:id as NSString)
+                return(img,nil)
+            }
+            if let img=await OMPAndroidThumbnailCache.shared.loadAsync(forObjectURL:item.url,kind:item.kind){
+                cache.setObject(img,forKey:id as NSString)
+                return(img,nil)
+            }
+            return(nil,nil)
+        }
+        guard item.url.isFileURL else{return(nil,nil)}
         while !Task.isCancelled{
             if let result=completedResult(id){return(result.0,result.1)}
             if let task=pending[id]{return (await task.value).value}

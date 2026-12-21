@@ -3,10 +3,34 @@ import AppKit
 import Network
 import Combine
 import ImageIO
+import AVFoundation
+import IOKit
+import IOKit.usb
 
 extension URL {
     var ompIsAndroidStream: Bool {
         scheme == "http" && host == "127.0.0.1" && path.hasPrefix("/mtp/")
+    }
+
+    var ompAndroidObjectID: UInt32? {
+        guard ompIsAndroidStream else { return nil }
+        let comps = pathComponents
+        guard let idx = comps.firstIndex(of: "object"), idx + 1 < comps.count else { return nil }
+        return UInt32(comps[idx + 1])
+    }
+
+    func ompAndroidThumbURL(isPhoto: Bool) -> URL? {
+        guard ompIsAndroidStream, var comps = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return nil }
+        let parts = pathComponents
+        guard let idx = parts.firstIndex(of: "object") else { return nil }
+        var newParts = parts
+        newParts[idx] = "thumb"
+        comps.path = "/" + newParts.dropFirst().joined(separator: "/")
+        var items = comps.queryItems ?? []
+        items.removeAll { $0.name == "kind" }
+        items.append(URLQueryItem(name: "kind", value: isPhoto ? "photo" : "video"))
+        comps.queryItems = items
+        return comps.url
     }
 }
 
@@ -272,57 +296,113 @@ enum OMPDeviceStorageTools {
     }
 }
 
-// On-demand, unbounded-scroll thumbnail cache for Android devices (memory + disk).
+// Tracks live initial buffer progress for Android streamed videos.
+final class OMPAndroidStreamProgress {
+    static let shared = OMPAndroidStreamProgress()
+    private let lock = NSLock()
+    private var bytesByObject: [UInt32: (sent: UInt64, total: UInt64, updated: TimeInterval)] = [:]
+
+    func record(objectID: UInt32, sent: UInt64, total: UInt64) {
+        lock.lock()
+        let prev = bytesByObject[objectID]?.sent ?? 0
+        bytesByObject[objectID] = (max(prev, sent), total, ProcessInfo.processInfo.systemUptime)
+        lock.unlock()
+    }
+
+    func reset(objectID: UInt32) {
+        lock.lock()
+        bytesByObject.removeValue(forKey: objectID)
+        lock.unlock()
+    }
+
+    func startupBufferPercent(for url: URL) -> Int? {
+        guard let oid = url.ompAndroidObjectID else { return nil }
+        lock.lock()
+        let entry = bytesByObject[oid]
+        lock.unlock()
+        guard let entry else { return nil }
+        // VLC needs roughly 2.5 MB (or full small file) to parse container & decode the first frame.
+        let target = min(max(entry.total, 1), 3 * 1024 * 1024)
+        let pct = Int(min(99, max(1, (Double(entry.sent) / Double(target)) * 99.0)))
+        return pct
+    }
+}
+
+// Persistent per-device thumbnail cache for Android devices.
+// Thumbnails stay retained while the device is connected and are ONLY released
+// when the device disconnects (unplug) or the user explicitly clears cache.
 final class OMPAndroidThumbnailCache {
     static let shared = OMPAndroidThumbnailCache()
 
-    private let memory = NSCache<NSString, NSImage>()
-    private let byObjectId = NSCache<NSString, NSImage>()
     private let queue = OperationQueue()
     private let lock = NSLock()
+    private var byDevice: [String: [UInt32: NSImage]] = [:]
+    private var byObjectId: [UInt32: NSImage] = [:]
     private var inFlight: [String: [(NSImage?) -> Void]] = [:]
     private var failedKeys = Set<String>()
 
     private init() {
-        memory.countLimit = 400
-        memory.totalCostLimit = 96 * 1024 * 1024
-        byObjectId.countLimit = 400
         queue.maxConcurrentOperationCount = 2
         queue.qualityOfService = .utility
     }
 
-    func cacheKey(deviceID: String, objectID: UInt32) -> String {
-        OMPDeviceStorageTools.sanitizeFilename(deviceID.replacingOccurrences(of: ":", with: "_")) + "_\(objectID)"
+    private func deviceDirName(_ deviceID: String) -> String {
+        OMPDeviceStorageTools.sanitizeFilename(deviceID.replacingOccurrences(of: ":", with: "_"))
+    }
+
+    private func compositeKey(deviceID: String, objectID: UInt32) -> String {
+        deviceDirName(deviceID) + "_\(objectID)"
     }
 
     func cachedImage(deviceID: String, objectID: UInt32) -> NSImage? {
-        let key = cacheKey(deviceID: deviceID, objectID: objectID) as NSString
-        return memory.object(forKey: key)
+        lock.lock()
+        let img = byDevice[deviceID]?[objectID] ?? byObjectId[objectID]
+        lock.unlock()
+        return img
     }
 
     func cachedImage(forObjectURL url: URL) -> NSImage? {
-        let comps = url.pathComponents
-        if let idx = comps.firstIndex(of: "object"), idx + 1 < comps.count {
-            return byObjectId.object(forKey: comps[idx + 1] as NSString)
+        guard let oid = url.ompAndroidObjectID else { return nil }
+        lock.lock()
+        let img = byObjectId[oid]
+        lock.unlock()
+        return img
+    }
+
+    func clearDevice(_ deviceID: String) {
+        lock.lock()
+        if let removed = byDevice.removeValue(forKey: deviceID) {
+            for oid in removed.keys { byObjectId.removeValue(forKey: oid) }
         }
-        return nil
+        let prefix = deviceDirName(deviceID) + "_"
+        failedKeys = failedKeys.filter { !$0.hasPrefix(prefix) }
+        lock.unlock()
+        let dir = OMPDeviceStorageTools.mtpThumbCacheDirectory().appendingPathComponent(deviceDirName(deviceID), isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
     }
 
     func clear() {
-        memory.removeAllObjects()
-        byObjectId.removeAllObjects()
         lock.lock()
+        byDevice.removeAll()
+        byObjectId.removeAll()
         failedKeys.removeAll()
         lock.unlock()
         try? FileManager.default.removeItem(at: OMPDeviceStorageTools.mtpThumbCacheDirectory())
     }
 
-    func load(deviceID: String, objectID: UInt32, thumbURL: URL, completion: @escaping (NSImage?) -> Void) {
-        let key = cacheKey(deviceID: deviceID, objectID: objectID)
-        if let hit = memory.object(forKey: key as NSString) {
+    func load(
+        deviceID: String,
+        objectID: UInt32,
+        thumbURL: URL?,
+        streamURL: URL?,
+        isVideo: Bool,
+        completion: @escaping (NSImage?) -> Void
+    ) {
+        if let hit = cachedImage(deviceID: deviceID, objectID: objectID) {
             completion(hit)
             return
         }
+        let key = compositeKey(deviceID: deviceID, objectID: objectID)
         lock.lock()
         if failedKeys.contains(key) {
             lock.unlock()
@@ -340,14 +420,15 @@ final class OMPAndroidThumbnailCache {
 
         queue.addOperation { [weak self] in
             guard let self else { return }
-            let diskDir = OMPDeviceStorageTools.mtpThumbCacheDirectory()
-            let diskURL = diskDir.appendingPathComponent(key + ".jpg")
+            let diskDir = OMPDeviceStorageTools.mtpThumbCacheDirectory().appendingPathComponent(self.deviceDirName(deviceID), isDirectory: true)
+            let diskURL = diskDir.appendingPathComponent("\(objectID).jpg")
             var image: NSImage?
             if let data = try? Data(contentsOf: diskURL), !data.isEmpty {
                 image = OMPDeviceStorageTools.decodeThumbnail(from: data)
             }
-            if image == nil {
-                var req = URLRequest(url: thumbURL, timeoutInterval: 12)
+
+            if image == nil, let thumbURL {
+                var req = URLRequest(url: thumbURL, timeoutInterval: 10)
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 let sem = DispatchSemaphore(value: 0)
                 var fetched: Data?
@@ -357,21 +438,44 @@ final class OMPAndroidThumbnailCache {
                     }
                     sem.signal()
                 }.resume()
-                _ = sem.wait(timeout: .now() + 13)
+                _ = sem.wait(timeout: .now() + 11)
                 if let fetched, let decoded = OMPDeviceStorageTools.decodeThumbnail(from: fetched) {
                     image = decoded
-                    try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
-                    if let tiff = decoded.tiffRepresentation,
-                       let rep = NSBitmapImageRep(data: tiff),
-                       let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.78]) {
-                        try? jpg.write(to: diskURL, options: .atomic)
+                }
+            }
+
+            // Video thumbnail fallback via AVAssetImageGenerator over local HTTP Range streaming (~200-400 KB read, zero full download).
+            if image == nil, isVideo, let streamURL {
+                let asset = AVURLAsset(url: streamURL)
+                let gen = AVAssetImageGenerator(asset: asset)
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 360, height: 360)
+                gen.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
+                gen.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+                let times = [CMTime(seconds: 1.0, preferredTimescale: 600), CMTime.zero]
+                for t in times {
+                    if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
+                        image = NSImage(cgImage: cg, size: .zero)
+                        break
                     }
                 }
             }
 
             if let image {
-                self.memory.setObject(image, forKey: key as NSString)
-                self.byObjectId.setObject(image, forKey: String(objectID) as NSString)
+                if !FileManager.default.fileExists(atPath: diskURL.path) {
+                    try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+                    if let tiff = image.tiffRepresentation,
+                       let rep = NSBitmapImageRep(data: tiff),
+                       let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.78]) {
+                        try? jpg.write(to: diskURL, options: .atomic)
+                    }
+                }
+                self.lock.lock()
+                var bucket = self.byDevice[deviceID] ?? [:]
+                bucket[objectID] = image
+                self.byDevice[deviceID] = bucket
+                self.byObjectId[objectID] = image
+                self.lock.unlock()
             } else {
                 self.lock.lock()
                 self.failedKeys.insert(key)
@@ -385,6 +489,97 @@ final class OMPAndroidThumbnailCache {
                 for cb in callbacks { cb(image) }
             }
         }
+    }
+
+    func loadAsync(forObjectURL url: URL, kind: MediaKind) async -> NSImage? {
+        guard let oid = url.ompAndroidObjectID else { return nil }
+        if let hit = cachedImage(forObjectURL: url) { return hit }
+        let filter = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "filter" })?.value ?? "android"
+        let thumbURL = url.ompAndroidThumbURL(isPhoto: kind == .photos)
+        return await withCheckedContinuation { cont in
+            load(
+                deviceID: filter,
+                objectID: oid,
+                thumbURL: thumbURL,
+                streamURL: kind == .video ? url : nil,
+                isVideo: kind == .video
+            ) { img in
+                cont.resume(returning: img)
+            }
+        }
+    }
+}
+
+// Kernel event-driven macOS IOKit USB plug-in / unplug monitor (0% CPU when idle).
+private final class OMPUSBHotplugMonitor {
+    private var notifyPort: IONotificationPortRef?
+    private var addedIter: io_iterator_t = 0
+    private var removedIter: io_iterator_t = 0
+    private let queue = DispatchQueue(label: "org.openprojects.mediaplayer.usb.hotplug", qos: .utility)
+    private let onPlugged: () -> Void
+    private let onUnplugged: () -> Void
+    private var started = false
+
+    init(onPlugged: @escaping () -> Void, onUnplugged: @escaping () -> Void) {
+        self.onPlugged = onPlugged
+        self.onUnplugged = onUnplugged
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        let port = IONotificationPortCreate(kIOMainPortDefault)
+        guard let port else { return }
+        notifyPort = port
+        IONotificationPortSetDispatchQueue(port, queue)
+
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let addedCallback: IOServiceMatchingCallback = { refcon, iterator in
+            guard let refcon else { return }
+            let monitor = Unmanaged<OMPUSBHotplugMonitor>.fromOpaque(refcon).takeUnretainedValue()
+            var sawAny = false
+            while case let svc = IOIteratorNext(iterator), svc != 0 {
+                sawAny = true
+                IOObjectRelease(svc)
+            }
+            if sawAny { monitor.onPlugged() }
+        }
+        let removedCallback: IOServiceMatchingCallback = { refcon, iterator in
+            guard let refcon else { return }
+            let monitor = Unmanaged<OMPUSBHotplugMonitor>.fromOpaque(refcon).takeUnretainedValue()
+            var sawAny = false
+            while case let svc = IOIteratorNext(iterator), svc != 0 {
+                sawAny = true
+                IOObjectRelease(svc)
+            }
+            if sawAny { monitor.onUnplugged() }
+        }
+
+        if let matchAdd = IOServiceMatching("IOUSBDevice") {
+            let kr = IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, matchAdd, addedCallback, selfPtr, &addedIter)
+            if kr == KERN_SUCCESS {
+                // Drain initial iterator without firing a spurious hotplug callback.
+                while case let svc = IOIteratorNext(addedIter), svc != 0 { IOObjectRelease(svc) }
+            }
+        }
+        if let matchRem = IOServiceMatching("IOUSBDevice") {
+            let kr = IOServiceAddMatchingNotification(port, kIOTerminatedNotification, matchRem, removedCallback, selfPtr, &removedIter)
+            if kr == KERN_SUCCESS {
+                while case let svc = IOIteratorNext(removedIter), svc != 0 { IOObjectRelease(svc) }
+            }
+        }
+    }
+
+    func stop() {
+        guard started else { return }
+        started = false
+        if addedIter != 0 { IOObjectRelease(addedIter); addedIter = 0 }
+        if removedIter != 0 { IOObjectRelease(removedIter); removedIter = 0 }
+        if let port = notifyPort { IONotificationPortDestroy(port); notifyPort = nil }
     }
 }
 
@@ -473,6 +668,11 @@ private final class OMPMTPServeWorker {
                         let cb = self.progressHandler
                         self.lock.unlock()
                         cb?(cur, tot)
+                    }
+                } else if rawLine.hasPrefix("STREAM ") {
+                    let parts = rawLine.split(separator: " ")
+                    if parts.count >= 4, let oid = UInt32(parts[1]), let sent = UInt64(parts[2]), let tot = UInt64(parts[3]) {
+                        OMPAndroidStreamProgress.shared.record(objectID: oid, sent: sent, total: tot)
                     }
                 } else {
                     self.lock.lock()
@@ -587,6 +787,9 @@ final class OMPDeviceStorageManager: ObservableObject {
     private var browseGeneration = UUID()
     private var mtpTransferToken = UUID()
     private var lastAutoReleaseAt: Date = .distantPast
+    private var hotplugMonitor: OMPUSBHotplugMonitor?
+    private var hotplugPlugTask: Task<Void, Never>?
+    private var hotplugUnplugTask: Task<Void, Never>?
     private let mtpWorker: OMPMTPServeWorker?
 
     init() {
@@ -600,6 +803,9 @@ final class OMPDeviceStorageManager: ObservableObject {
     }
 
     deinit {
+        hotplugMonitor?.stop()
+        hotplugPlugTask?.cancel()
+        hotplugUnplugTask?.cancel()
         for token in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(token)
         }
@@ -624,6 +830,7 @@ final class OMPDeviceStorageManager: ObservableObject {
         guard !activeMonitoring else { return }
         activeMonitoring = true
         installWorkspaceObservers()
+        startUSBHotplugMonitor()
         refreshVolumes()
         startLANDiscovery()
         if mtpDevices.isEmpty {
@@ -640,7 +847,53 @@ final class OMPDeviceStorageManager: ObservableObject {
         workspaceObservers.removeAll()
         stopLANDiscovery()
         if !keepAndroidAlive && !mtpTransferring {
+            hotplugMonitor?.stop()
+            hotplugMonitor = nil
             mtpWorker?.stop()
+        }
+    }
+
+    private func startUSBHotplugMonitor() {
+        guard hotplugMonitor == nil else { return }
+        let monitor = OMPUSBHotplugMonitor(
+            onPlugged: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.handleUSBPluggedIn()
+                }
+            },
+            onUnplugged: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.handleUSBUnplugged()
+                }
+            }
+        )
+        monitor.start()
+        hotplugMonitor = monitor
+    }
+
+    private func handleUSBPluggedIn() {
+        hotplugPlugTask?.cancel()
+        hotplugPlugTask = Task { @MainActor [weak self] in
+            // Give Android USB interface time to enumerate (and re-enumerate when user taps File Transfer).
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.refreshMTP(autoReleaseIfBusy: true)
+            // Secondary retry 1.8s later in case Xiaomi/Android switched USB configuration from Charging -> MTP.
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            if self.mtpDevices.isEmpty || self.mtpDevices.allSatisfy({ $0.storages.isEmpty }) {
+                self.refreshMTP(autoReleaseIfBusy: true)
+            }
+        }
+    }
+
+    private func handleUSBUnplugged() {
+        hotplugUnplugTask?.cancel()
+        hotplugUnplugTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard !self.mtpDevices.isEmpty || self.mtpBusyDetected else { return }
+            self.refreshMTP(autoReleaseIfBusy: false)
         }
     }
 
@@ -900,7 +1153,7 @@ final class OMPDeviceStorageManager: ObservableObject {
         }
     }
 
-    // MARK: - Android Device Engine (Persistent USB + Localhost HTTP Streaming)
+    // MARK: - Android Device Engine (Persistent USB + Hotplug + Localhost HTTP Streaming)
 
     func androidStreamURL(device: OMPMTPDevice, item: OMPMTPItem) -> URL? {
         guard androidHttpPort > 0, !androidHttpToken.isEmpty else { return nil }
@@ -946,12 +1199,24 @@ final class OMPDeviceStorageManager: ObservableObject {
                     let devices = parsed.devices ?? []
                     if let port = parsed.httpPort, port > 0 { self.androidHttpPort = port }
                     if let tok = parsed.httpToken, !tok.isEmpty { self.androidHttpToken = tok }
+
+                    // Release thumbnail cache ONLY for devices that actually disconnected.
+                    let previousIDs = Set(self.mtpDevices.map(\.id))
+                    let currentIDs = Set(devices.map(\.id))
+                    let removedIDs = previousIDs.subtracting(currentIDs)
+                    for gone in removedIDs {
+                        OMPAndroidThumbnailCache.shared.clearDevice(gone)
+                    }
+                    if case .mtp(let browsingDev, _, _, _) = self.browseTarget, !currentIDs.contains(browsingDev.id) {
+                        self.browseTarget = .overview
+                        self.browseError = ""
+                        self.mtpItems = []
+                    }
+
                     self.mtpDevices = devices
                     let busy = parsed.busyDetected ?? false
                     self.mtpBusyDetected = busy
-                    // Prioritize Android access automatically when in the app:
-                    // if macOS ptpcamerad is holding the USB device, release it once and rescan!
-                    if autoReleaseIfBusy && devices.isEmpty && Date().timeIntervalSince(self.lastAutoReleaseAt) > 10 {
+                    if autoReleaseIfBusy && devices.isEmpty && Date().timeIntervalSince(self.lastAutoReleaseAt) > 8 {
                         if busy || Self.isCameraDaemonRunning() {
                             self.lastAutoReleaseAt = Date()
                             self.releaseCameraDaemonAndRescan(autoRetry: false)
@@ -964,9 +1229,16 @@ final class OMPDeviceStorageManager: ObservableObject {
                         self.mtpStatusMessage = "Android device busy"
                     }
                 } else {
+                    for gone in self.mtpDevices {
+                        OMPAndroidThumbnailCache.shared.clearDevice(gone.id)
+                    }
                     self.mtpDevices = []
                     self.mtpBusyDetected = false
-                    let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if case .mtp = self.browseTarget {
+                        self.browseTarget = .overview
+                        self.mtpItems = []
+                    }
+                    let raw = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     self.mtpStatusMessage = !stderrLine.isEmpty ? stderrLine : raw
                 }
             }
@@ -990,9 +1262,13 @@ final class OMPDeviceStorageManager: ObservableObject {
 
     func disconnectMTP() {
         cancelMTPTransfer()
+        for dev in mtpDevices {
+            OMPAndroidThumbnailCache.shared.clearDevice(dev.id)
+        }
         mtpWorker?.stop()
         androidHttpPort = 0
         androidHttpToken = ""
+        mtpDevices = []
         if case .mtp = browseTarget {
             browseTarget = .overview
             browseError = ""

@@ -32,6 +32,8 @@ private struct OMPAndroidThumbnailView: View {
     let deviceID: String
     let objectID: UInt32
     let thumbURL: URL?
+    let streamURL: URL?
+    let isVideo: Bool
     let fallbackIcon: String
     let accent: Color
 
@@ -62,8 +64,14 @@ private struct OMPAndroidThumbnailView: View {
             image = cached
             return
         }
-        guard let thumbURL else { return }
-        OMPAndroidThumbnailCache.shared.load(deviceID: deviceID, objectID: objectID, thumbURL: thumbURL) { loaded in
+        guard thumbURL != nil || (isVideo && streamURL != nil) else { return }
+        OMPAndroidThumbnailCache.shared.load(
+            deviceID: deviceID,
+            objectID: objectID,
+            thumbURL: thumbURL,
+            streamURL: streamURL,
+            isVideo: isVideo
+        ) { loaded in
             if let loaded { image = loaded }
         }
     }
@@ -1010,6 +1018,8 @@ extension PlayerView {
                                                         deviceID: device.id,
                                                         objectID: item.id,
                                                         thumbURL: (item.mediaKind == .photos || item.mediaKind == .video) ? deviceStorage.androidThumbURL(device: device, item: item) : nil,
+                                                        streamURL: item.mediaKind == .video ? deviceStorage.androidStreamURL(device: device, item: item) : nil,
+                                                        isVideo: item.mediaKind == .video,
                                                         fallbackIcon: item.mediaKind?.icon ?? "doc",
                                                         accent: accent
                                                     )
@@ -1062,6 +1072,8 @@ extension PlayerView {
                                                         deviceID: device.id,
                                                         objectID: item.id,
                                                         thumbURL: (item.mediaKind == .photos || item.mediaKind == .video) ? deviceStorage.androidThumbURL(device: device, item: item) : nil,
+                                                        streamURL: item.mediaKind == .video ? deviceStorage.androidStreamURL(device: device, item: item) : nil,
+                                                        isVideo: item.mediaKind == .video,
                                                         fallbackIcon: item.mediaKind?.icon ?? "doc",
                                                         accent: accent
                                                     )

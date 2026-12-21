@@ -384,6 +384,12 @@ extension PlayerState{
         current = item
         if item.kind == .streams && playing{playing=false}
         elapsed = 0; if duration != 0{duration=0}; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
+        if let oid=item.url.ompAndroidObjectID{OMPAndroidStreamProgress.shared.reset(objectID:oid)}
+        videoLoadingStartedAt=ProcessInfo.processInfo.systemUptime
+        if videoLoadingPercent != 0{videoLoadingPercent=0}
+        if videoLoadingVisible != (item.kind == .video && item.url.ompIsAndroidStream){
+            videoLoadingVisible = (item.kind == .video && item.url.ompIsAndroidStream)
+        }
         if item.kind == .photos {
             playing=false;player.media=nil
             if !openHEICPhotoProgressively(item){

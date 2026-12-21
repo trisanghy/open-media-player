@@ -249,7 +249,8 @@ extension PlayerState{
     private func requestPhotoDecode(_ item:MediaEntry,maxPixel:Int=1600){
         guard item.kind == .photos,item.url.isFileURL || item.url.ompIsAndroidStream else{return}
         let key=item.id
-        guard cachedPhotoImage(item)==nil,photoDecodePending.count<6,photoDecodePending.insert(key).inserted else{return}
+        let maxPending=slideshowRunning ? 8:6
+        guard cachedPhotoImage(item)==nil,photoDecodePending.count<maxPending,photoDecodePending.insert(key).inserted else{return}
         let url=item.url
         photoDecodeQueue.async{[weak self] in
             let decoded=Self.decodedPhoto(url,maxPixel:maxPixel)
@@ -263,11 +264,14 @@ extension PlayerState{
                     return
                 }
                 self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))
+                self.slideshowPortraitCache[key]=image.size.height>image.size.width
                 if self.current?.id==key && (url.ompIsAndroidStream || (self.slideshowRunning && self.photo==nil)){
                     self.photo=image
                     self.status="Photo"
                     self.notePhotoInteraction()
                     if self.slideshowRunning{self.prepareSlideshowFrame()}
+                }else if self.slideshowRunning && self.slideshowPairPortraits && self.slideshowCompanion==nil && self.photo != nil{
+                    self.prepareSlideshowFrame()
                 }
             }
         }
@@ -276,9 +280,10 @@ extension PlayerState{
         guard item.kind == .photos,!photoFullBusy,!photoKeyboardBusy else{return}
         let rows=(slideshowRunning && !slideshowRows.isEmpty) ? slideshowRows : navigationList(item).filter{$0.kind == .photos}
         guard let index=rows.firstIndex(where:{$0.id==item.id}) else{return}
-        for offset in [direction,-direction,direction*2]{
+        let offsets=slideshowRunning ? [direction,direction*2,direction*3,direction*4,direction*5,-direction] : [direction,-direction,direction*2]
+        for offset in offsets{
             var i=index+offset
-            if !rows.indices.contains(i){guard repeatMode == .all,!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
+            if !rows.indices.contains(i){guard (slideshowRunning ? slideshowLoop : repeatMode == .all),!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
             let target=rows[i]
             guard target.id != item.id else{continue}
             requestPhotoDecode(target)
@@ -409,6 +414,8 @@ extension PlayerState{
             if let img=cachedPhotoImage(entry) ?? OMPAndroidThumbnailCache.shared.cachedImage(forObjectURL:entry.url){
                 portrait=img.size.height>img.size.width
                 slideshowPortraitCache[entry.id]=portrait
+            }else{
+                requestPhotoDecode(entry)
             }
             return portrait
         }
@@ -426,22 +433,41 @@ extension PlayerState{
     }
     func setSlideshowPairing(_ enabled:Bool){
         slideshowPairPortraits=enabled
+        slideshowPairedStartIndex=nil
         if slideshowRunning{prepareSlideshowFrame()}
     }
     func prepareSlideshowFrame(){
         defer{if castPhotoMode{sendCastPhoto()}}
-        slideshowCompanion=nil;slideshowFrameSpan=1
-        guard slideshowPairPortraits,slideshowRows.indices.contains(slideshowIndex),let photo else{return}
+        guard slideshowPairPortraits,slideshowRows.indices.contains(slideshowIndex),let photo else{
+            if slideshowCompanion != nil{slideshowCompanion=nil}
+            if slideshowFrameSpan != 1{slideshowFrameSpan=1}
+            slideshowPairedStartIndex=nil
+            return
+        }
+        // Already paired cleanly for this exact slide index — do not clear & re-set (prevents flicker).
+        if slideshowPairedStartIndex == slideshowIndex && slideshowCompanion != nil && slideshowFrameSpan == 2{
+            return
+        }
         let a=slideshowRows[slideshowIndex]
-        guard isPortrait(a) || photo.size.height>photo.size.width else{return}
-        // Pull the next available portrait into this frame. Keep every intervening
-        // landscape in the queue; never consume the companion a second time.
+        guard isPortrait(a) || photo.size.height>photo.size.width else{
+            if slideshowCompanion != nil{slideshowCompanion=nil}
+            if slideshowFrameSpan != 1{slideshowFrameSpan=1}
+            slideshowPairedStartIndex=nil
+            return
+        }
         let next=slideshowIndex+1
-        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{isPortrait(slideshowRows[$0])}) else{return}
+        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{isPortrait(slideshowRows[$0])}) else{
+            if slideshowCompanion != nil{slideshowCompanion=nil}
+            if slideshowFrameSpan != 1{slideshowFrameSpan=1}
+            slideshowPairedStartIndex=nil
+            return
+        }
         let companionEntry=slideshowRows[match]
         guard let companion=cachedPhotoImage(companionEntry) else{
-            // The background prewarm will call this method again after the
-            // companion is cached. Do not synchronously decode during a swipe.
+            if slideshowCompanion != nil{slideshowCompanion=nil}
+            if slideshowFrameSpan != 1{slideshowFrameSpan=1}
+            slideshowPairedStartIndex=nil
+            requestPhotoDecode(companionEntry)
             warmPhotoNeighbors(a)
             return
         }
@@ -449,7 +475,9 @@ extension PlayerState{
             let entry=slideshowRows.remove(at:match)
             slideshowRows.insert(entry,at:next)
         }
-        slideshowCompanion=companion;slideshowFrameSpan=2
+        slideshowPairedStartIndex=slideshowIndex
+        if slideshowCompanion !== companion{slideshowCompanion=companion}
+        if slideshowFrameSpan != 2{slideshowFrameSpan=2}
     }
     func armSlideshow(){
         slideshowTimer?.invalidate()
@@ -466,6 +494,7 @@ extension PlayerState{
         if slideshowIndex != 0{slideshowIndex=0}
         if slideshowCompanion != nil{slideshowCompanion=nil}
         if slideshowFrameSpan != 1{slideshowFrameSpan=1}
+        slideshowPairedStartIndex=nil
         if !slideshowFrameStarts.isEmpty{slideshowFrameStarts=[]}
         if !slideshowPortraitCache.isEmpty{slideshowPortraitCache=[:]}
         slideshowTransitionBusy=false
@@ -495,7 +524,7 @@ extension PlayerState{
             slideshowFrameStarts.append(slideshowIndex)
             if slideshowFrameStarts.count>count{slideshowFrameStarts.removeFirst()}
         }
-        slideshowIndex=i;slideshowCompanion=nil
+        slideshowIndex=i;slideshowPairedStartIndex=nil;slideshowCompanion=nil;slideshowFrameSpan=1
         slideshowCurrentEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
         let next=slideshowRows[i]
         warmPhotoNeighbors(next)

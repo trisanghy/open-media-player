@@ -53,6 +53,16 @@ extension PlayerView{
                                 Text(I18n.text("Playing in picture in picture"))
                                 Button(I18n.text("Return to player")){pipController.close(returnToMain:true)}.buttonStyle(OMPSidebarActionStyle(prominent:true))
                             }.foregroundStyle(.white)
+                        }else if state.videoLoadingVisible && state.current?.kind == .video && !state.videoOutputReady{
+                            HStack(spacing:10){
+                                ProgressView().controlSize(.small).tint(.white)
+                                Text(I18n.text("Loading video… {0}%",String(state.videoLoadingPercent)))
+                                    .font(.system(size:13,weight:.medium)).monospacedDigit()
+                            }
+                            .padding(.horizontal,16).padding(.vertical,10)
+                            .background(.black.opacity(0.68),in:Capsule())
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.16),lineWidth:1))
+                            .foregroundStyle(.white)
                         }
                     }
             }

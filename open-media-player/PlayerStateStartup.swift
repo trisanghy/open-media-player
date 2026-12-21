@@ -435,6 +435,25 @@ extension PlayerState{
         case .stopped: if status != "Stopped"{status="Stopped"}
         default: break
         }
+        if let item=current,item.kind == .video,!casting,!videoStartupFailed{
+            let ready = videoOutputReady || (player.hasVideoOut && actual > 0.05) || state == .paused || state == .ended || state == .error
+            if ready{
+                if videoLoadingVisible{videoLoadingVisible=false}
+                if videoLoadingPercent != 100{videoLoadingPercent=100}
+            }else{
+                let waited=max(0,ProcessInfo.processInfo.systemUptime-videoLoadingStartedAt)
+                if item.url.ompIsAndroidStream || waited >= 0.25{
+                    if !videoLoadingVisible{videoLoadingVisible=true}
+                    let streamPct=OMPAndroidStreamProgress.shared.startupBufferPercent(for:item.url)
+                    let stageFloor = state == .buffering ? 45 : (state == .opening ? 12 : 5)
+                    let timeEstimate=min(95,stageFloor+Int(waited*14))
+                    let nextPct=max(videoLoadingPercent,min(99,streamPct ?? timeEstimate))
+                    if videoLoadingPercent != nextPct{videoLoadingPercent=nextPct}
+                }
+            }
+        }else if videoLoadingVisible{
+            videoLoadingVisible=false
+        }
         if current?.kind == .streams,!casting{
             if streamStartupTimedOut{
                 playing=false;status="libVLC could not play this media"

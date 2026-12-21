@@ -236,7 +236,11 @@ final class PlayerState: ObservableObject {
     var slideshowPortraitCache:[String:Bool]=[:]
     var slideshowFrameStarts:[Int]=[]
     var slideshowFrameSpan=1
+    var slideshowPairedStartIndex:Int?=nil
     var slideshowTimer:Timer?
+    @Published var videoLoadingPercent:Int=0
+    @Published var videoLoadingVisible:Bool=false
+    var videoLoadingStartedAt:TimeInterval=0
     // Serialize rapid slideshow navigation so repeated Next/Previous input
     // cannot overlap photo publication and SwiftUI TV layout work.
     var slideshowTransitionBusy=false

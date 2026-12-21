@@ -506,33 +506,38 @@ struct PersistentSession {
             return true;
         }
         disconnectLocked();
-        auto ctx = std::make_shared<mtp::usb::Context>();
         int wantVid = -1, wantPid = -1;
         bool hasFilter = (!filter.empty() && std::sscanf(filter.c_str(), "%x:%x", &wantVid, &wantPid) == 2);
 
-        for (const auto &desc : ctx->GetDevices()) {
-            mtp::u16 vid = 0, pid = 0;
-            try {
-                vid = desc->GetVendorId();
-                pid = desc->GetProductId();
-            } catch (...) {
-                continue;
+        for (int pass = 0; pass < 3; ++pass) {
+            auto ctx = std::make_shared<mtp::usb::Context>();
+            for (const auto &desc : ctx->GetDevices()) {
+                mtp::u16 vid = 0, pid = 0;
+                try {
+                    vid = desc->GetVendorId();
+                    pid = desc->GetProductId();
+                } catch (...) {
+                    continue;
+                }
+                if (vid == 0x05ac) continue;
+                if (hasFilter && (vid != wantVid || pid != wantPid)) continue;
+                try {
+                    auto dev = mtp::Device::Open(ctx, desc, /*claimInterface=*/true, /*resetDevice=*/false);
+                    if (!dev) continue;
+                    auto sess = openSessionWithRetry(dev);
+                    device = dev;
+                    session = sess;
+                    vidHex = hex4(vid);
+                    pidHex = hex4(pid);
+                    activeFilter = vidHex + ":" + pidHex;
+                    return true;
+                } catch (const std::exception &ex) {
+                    errOut = ex.what();
+                    mtp::error("Connect pass ", pass + 1, " failed for ", hex4(vid), ":", hex4(pid), ": ", errOut);
+                }
             }
-            if (vid == 0x05ac) continue;
-            if (hasFilter && (vid != wantVid || pid != wantPid)) continue;
-            try {
-                auto dev = mtp::Device::Open(ctx, desc, /*claimInterface=*/true, /*resetDevice=*/false);
-                if (!dev) continue;
-                auto sess = openSessionWithRetry(dev);
-                device = dev;
-                session = sess;
-                vidHex = hex4(vid);
-                pidHex = hex4(pid);
-                activeFilter = vidHex + ":" + pidHex;
-                return true;
-            } catch (const std::exception &ex) {
-                errOut = ex.what();
-                mtp::error("Connect failed for ", hex4(vid), ":", hex4(pid), ": ", errOut);
+            if (pass < 2) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
             }
         }
         if (errOut.empty()) {
@@ -544,6 +549,9 @@ struct PersistentSession {
     std::string scanDevicesJSONLocked() {
         if (session) {
             try {
+                // Actively probe USB so unplugging the cable is detected immediately.
+                auto ids = session->GetStorageIDs();
+                (void)ids;
                 std::string rec = serializeDeviceRecord(activeFilter, vidHex, pidHex, session);
                 std::ostringstream out;
                 out << "{\"devices\":[" << rec << "],\"busyDetected\":false,\"busyDevices\":[]"
@@ -842,10 +850,11 @@ void handleHttpClient(int fd, PersistentSession *holder) {
                 ::close(fd);
                 return;
             }
-            // Stream directly in 1 MB chunks using GetPartialObject(64) so VLCKit seeks & plays immediately!
-            constexpr uint32_t ChunkSize = 1024 * 1024;
+            constexpr uint32_t ChunkSize = 512 * 1024;
             uint64_t offset = rangeStart;
             uint64_t remaining = len;
+            uint64_t sentTotal = 0;
+            auto lastReport = std::chrono::steady_clock::now();
             while (remaining > 0) {
                 uint32_t want = static_cast<uint32_t>(std::min<uint64_t>(remaining, ChunkSize));
                 mtp::ByteArray chunk;
@@ -864,6 +873,12 @@ void handleHttpClient(int fd, PersistentSession *holder) {
                 if (!sendAll(fd, chunk.data(), chunk.size())) break;
                 offset += chunk.size();
                 remaining -= chunk.size();
+                sentTotal += chunk.size();
+                auto now = std::chrono::steady_clock::now();
+                if (now - lastReport >= std::chrono::milliseconds(100)) {
+                    lastReport = now;
+                    std::cerr << "STREAM " << oidRaw << " " << sentTotal << " " << totalSize << std::endl;
+                }
             }
             ::close(fd);
             return;
@@ -882,8 +897,9 @@ void handleHttpClient(int fd, PersistentSession *holder) {
             return;
         }
         if (supportsPartial) {
-            constexpr uint32_t ChunkSize = 1024 * 1024;
+            constexpr uint32_t ChunkSize = 512 * 1024;
             uint64_t offset = 0;
+            auto lastReport = std::chrono::steady_clock::now();
             while (offset < totalSize) {
                 uint32_t want = static_cast<uint32_t>(std::min<uint64_t>(totalSize - offset, ChunkSize));
                 mtp::ByteArray chunk;
@@ -900,6 +916,11 @@ void handleHttpClient(int fd, PersistentSession *holder) {
                 if (chunk.empty()) break;
                 if (!sendAll(fd, chunk.data(), chunk.size())) break;
                 offset += chunk.size();
+                auto now = std::chrono::steady_clock::now();
+                if (now - lastReport >= std::chrono::milliseconds(100)) {
+                    lastReport = now;
+                    std::cerr << "STREAM " << oidRaw << " " << offset << " " << totalSize << std::endl;
+                }
             }
         } else {
             std::lock_guard<std::mutex> lock(holder->mu);

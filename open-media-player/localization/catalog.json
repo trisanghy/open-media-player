@@ -791,7 +791,8 @@
       "No Android devices connected": "No Android devices connected",
       "Connect your Android phone via USB, unlock the screen, choose File Transfer, then click Rescan Android.": "Connect your Android phone via USB, unlock the screen, choose File Transfer, then click Rescan Android.",
       "Unlock phone and allow File Transfer": "Unlock phone and allow File Transfer",
-      "Copying from Android device: {0}": "Copying from Android device: {0}"
+      "Copying from Android device: {0}": "Copying from Android device: {0}",
+      "Loading video… {0}%": "Loading video… {0}%"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1559,7 +1560,8 @@
       "No Android devices connected": "Chưa có thiết bị Android nào kết nối",
       "Connect your Android phone via USB, unlock the screen, choose File Transfer, then click Rescan Android.": "Cắm điện thoại Android qua USB, mở khóa màn hình, chọn Truyền tệp, sau đó nhấn Quét lại Android.",
       "Unlock phone and allow File Transfer": "Mở khóa điện thoại và chọn Truyền tệp",
-      "Copying from Android device: {0}": "Đang sao chép từ thiết bị Android: {0}"
+      "Copying from Android device: {0}": "Đang sao chép từ thiết bị Android: {0}",
+      "Loading video… {0}%": "Đang tải video… {0}%"
     },
     "es": {
       "Ready": "Listo",
