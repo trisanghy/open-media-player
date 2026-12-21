@@ -13,9 +13,13 @@
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <PublishTrimmed>false</PublishTrimmed>
+    <BuildChannel Condition="'$(GITHUB_REF_NAME)' == 'experiment/open-media-player-lab'">Lab</BuildChannel>
+    <BuildChannel Condition="'$(GITHUB_REF_NAME)' == 'experiment/open-media-player-self-optimize'">Self Optimize</BuildChannel>
+    <BuildChannel Condition="'$(BuildChannel)' == ''">Stable</BuildChannel>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Program.cs" />
     <EmbeddedResource Include="portable-payload.zip" LogicalName="OpenMediaPlayer.Portable.portable-payload.zip" />
+    <AssemblyMetadata Include="BuildChannel" Value="$(BuildChannel)" />
   </ItemGroup>
 </Project>

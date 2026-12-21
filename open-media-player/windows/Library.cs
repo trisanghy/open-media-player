@@ -329,6 +329,21 @@ sealed class Preferences {
  public double SlideshowTransitionSeconds{get;set;}=.35;
  public double SlideshowCornerRadius{get;set;}=14;
  public string SlideshowBackground{get;set;}="#101014";
+ public bool HideWindowAtLogin{get;set;}
+ public string CoverPromptMode{get;set;}="algorithm";
+ public bool TvReceiverEnabled{get;set;}
+ public string TvReceiverPin{get;set;}="";
+ public string TvReceiverToken{get;set;}="";
+ public double TvLyricOffset{get;set;}
+ public double? WindowLeft{get;set;}
+ public double? WindowTop{get;set;}
+ public double? WindowWidth{get;set;}
+ public double? WindowHeight{get;set;}
+ public bool WindowMaximized{get;set;}
+ public bool DefaultGroupVideo{get;set;}=true;
+ public bool DefaultGroupAudio{get;set;}=true;
+ public bool DefaultGroupImages{get;set;}=true;
+ public bool DefaultGroupPlaylists{get;set;}=true;
  public bool ShowRecommendations{get;set;}=true;
  public List<StreamSource> StreamSources{get;set;}=new();
  public List<SavedCollection> Collections{get;set;}=new();

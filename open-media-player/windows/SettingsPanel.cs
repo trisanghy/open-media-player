@@ -152,18 +152,19 @@ sealed partial class MainWindow
                 case "general":
                     Group(L("Interface", "Giao diện"));
                     SelectRow(I18n.T("Interface language"), I18n.Enabled.Select(x=>Opt(x,I18n.Languages[x])), prefs.UiLanguage, v => { prefs.UiLanguage=v; prefs.Save(); if(v!=I18n.Language && PopupTheme.Show(win,I18n.T("Restart to apply the language?"),I18n.T("Interface language"),MessageBoxButton.YesNo)==MessageBoxResult.Yes){ try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=true}); win.Close(); Close();}catch(Exception ex){status.Text=ex.Message;} } });
-                    Switch(L("Open at login","Mở khi đăng nhập"), LaunchAtLoginEnabled(), SetLaunchAtLogin, L("Launch Open Media Player when signing in to Windows. Installed builds only.","Mở Open Media Player khi đăng nhập Windows. Chỉ dùng cho bản đã cài."), !IsTemporaryPreview());
+                    Switch(L("Open at login","Mở khi đăng nhập"), LaunchAtLoginEnabled(), v => { SetLaunchAtLogin(v); Page(id); }, L("Launch Open Media Player when signing in to Windows. Installed builds only.","Mở Open Media Player khi đăng nhập Windows. Chỉ dùng cho bản đã cài."), !IsTemporaryPreview());
+                    Switch(L("Hide window at login","Ẩn cửa sổ khi đăng nhập"), prefs.HideWindowAtLogin, v => { prefs.HideWindowAtLogin = v; if (LaunchAtLoginEnabled()) SetLaunchAtLogin(true); }, L("Start minimized when opened automatically at login.","Khởi động thu nhỏ khi tự mở lúc đăng nhập."), !IsTemporaryPreview() && LaunchAtLoginEnabled());
                     Switch(I18n.T("Always on top"), prefs.AlwaysOnTop, v => { prefs.AlwaysOnTop = v; Topmost = v; });
                     Group(L("Library", "Thư viện"));
                     Switch(I18n.T("Auto-refresh library every minute"), prefs.AutoRefresh, v => prefs.AutoRefresh = v);
                     Switch(I18n.T("Show recommendations button"), prefs.ShowRecommendations, v => { prefs.ShowRecommendations = v; if (recommendationControl != null) recommendationControl.Visibility = v ? Visibility.Visible : Visibility.Collapsed; }, I18n.T("Local Bayesian model. History and preferences stay on this device; no data is shared."));
                     Group(L("System", "Hệ thống"));
-                    ActionRow(I18n.T("Make default media player…"), L("Set default","Đặt mặc định"), AskDefault);
-                    ActionRow(I18n.T("Remove startup video"), L("Remove","Bỏ"), () => { prefs.StartupVideo = null; prefs.Save(); });
+                    ActionRow(I18n.T("Make default media player…"), L("Set default","Đặt mặc định"), () => ShowDefaultGroupDialog(win));
+                    ActionRow(I18n.T("Remove startup video"), L("Remove","Bỏ"), () => { prefs.StartupVideo = null; prefs.Save(); Page(id); });
                     break;
                 case "appearance":
                     Group(L("Theme and effects","Chủ đề và hiệu ứng"));
-                    SelectRow(I18n.T("Theme"), new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}.Select(x => Opt(x,I18n.T(x))), prefs.Theme, v => { prefs.Theme = v; ApplyTheme(); Render(); PopupTheme.Apply(win); WindowChromeTheme.Apply(win); });
+                    SelectRow(I18n.T("Theme"), new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}.Select(x => Opt(x,I18n.T(x))), prefs.Theme, v => { prefs.Theme = v; ApplyTheme(); Render(); win.Background = surface; win.Foreground = ink; PopupTheme.Apply(win); WindowChromeTheme.Apply(win); Page(id); });
                     Switch(L("Enable all effects","Bật toàn bộ hiệu ứng"), !prefs.DisableEffects, v => prefs.DisableEffects = !v, L("Disable animations and audio fades for immediate controls.","Tắt chuyển cảnh và fade âm thanh để điều khiển ngay lập tức."));
                     Group(I18n.T("Playback control size"));
                     void Size(string key, bool full, bool height) => SliderRow(I18n.T(key), height ? TransportHeightPreference(full) : TransportButtonPreference(full), height ? .9 : .7, 2, .05, v => { if(height){if(full)prefs.FullscreenTransportHeightScale=v;else prefs.WindowTransportHeightScale=v;}else{if(full)prefs.FullscreenTransportButtonScale=v;else prefs.WindowTransportButtonScale=v;} QueueTransportScale(); }, v => Math.Round(v*100)+"%");
@@ -184,6 +185,11 @@ sealed partial class MainWindow
                     Switch(I18n.T("Auto picture in picture"), prefs.AutoPiP, v => prefs.AutoPiP = v);
                     Switch(L("Keep display awake for video","Giữ màn hình sáng khi xem video"), prefs.KeepDisplayAwake, v => prefs.KeepDisplayAwake = v);
                     Switch(L("Keep display awake for music","Giữ màn hình sáng khi nghe nhạc"), prefs.KeepDisplayAwakeForMusic, v => prefs.KeepDisplayAwakeForMusic = v);
+                    if (prefs.StartupVideo is Entry pinned)
+                    {
+                        Group(I18n.T("Play this video at startup"));
+                        ActionRow(pinned.Name, I18n.T("Remove startup video"), () => { prefs.StartupVideo = null; prefs.Save(); Page(id); });
+                    }
                     break;
                 case "gestures":
                     Group(L("Gesture controls","Điều khiển cử chỉ"));
@@ -221,13 +227,13 @@ sealed partial class MainWindow
                         Note("▦  "+L("Grid density menu","Menu mật độ lưới"),L("Right-click the grid layout button to choose small, medium or large thumbnails.","Nhấp chuột phải vào nút bố cục lưới để chọn ảnh nhỏ, vừa hoặc lớn."));
                         Note("↕  "+L("Scroll","Cuộn"),L("Normal library scrolling.","Cuộn thư viện bình thường."));
                         Note("▤  "+L("Context menu","Menu ngữ cảnh"),L("Right-click media to manage it.","Nhấp chuột phải vào nội dung để quản lý."));
-                        Note("⇥  "+L("Drag files into OMP","Kéo tệp vào OMP"),L("Drop files from Explorer to open them. Internal drag reordering is not yet available.","Thả tệp từ Explorer để mở. Chưa hỗ trợ kéo sắp xếp trong ứng dụng."));
+                        Note("⇥  "+L("Drag files & reorder","Kéo tệp & sắp xếp"),L("Drop files from Explorer to open them, or drag rows in saved collections and the music queue to reorder.","Thả tệp từ Explorer để mở, hoặc kéo thả hàng trong bộ sưu tập đã lưu và hàng đợi nhạc để sắp xếp."));
                     }
                     if(Scope("video","iptv")){
                         Group(L("Picture in picture","Cửa sổ nổi"));
                         Note("▣  "+L("Picture in picture gestures","Cử chỉ cửa sổ nổi"),L("Pinch or Ctrl + wheel to resize, drag to move, double-click to close.","Chụm ngón hoặc Ctrl + cuộn để đổi kích thước, kéo để di chuyển, nhấp đúp để đóng."));
                     }
-                    Note(L("Windows input limitations","Giới hạn thao tác trên Windows"),L("Some touchpads reserve multi-finger gestures for Windows; video rotation and internal drag reordering are not supported yet. Physical-device verification is required.","Một số touchpad giữ riêng cử chỉ nhiều ngón cho Windows; chưa hỗ trợ xoay video và kéo sắp xếp nội bộ. Cần kiểm tra trên thiết bị thực."));
+                    Note(L("Windows input notes","Ghi chú thao tác Windows"),L("Some Precision Touchpad drivers reserve multi-finger gestures for Windows; quarter-turn video rotation is experimental (software decode, disabled in PiP/Cast).","Một số driver Precision Touchpad giữ cử chỉ nhiều ngón cho Windows; xoay video 90° ở chế độ thử nghiệm (giải mã phần mềm, không hỗ trợ trong PiP/Cast)."));
                     break;
                 case "shortcuts":
                     Group(L("Playback and navigation","Phát và điều hướng"));
@@ -245,14 +251,21 @@ sealed partial class MainWindow
                     Switch(I18n.T("Fullscreen"), prefs.SlideshowFullscreen, v => prefs.SlideshowFullscreen = v);
                     Switch(I18n.T("Loop slideshow"), prefs.SlideshowLoop, v => prefs.SlideshowLoop = v);
                     Switch(I18n.T("Shuffle"), prefs.SlideshowShuffle, v => prefs.SlideshowShuffle = v);
-                    SliderRow(L("Slide duration","Thời gian mỗi ảnh"), prefs.SlideshowSeconds, 1, 30, 1, v => { prefs.SlideshowSeconds = v; slideshowTimer.Interval = TimeSpan.FromSeconds(v); }, v => v.ToString("0")+" s");
+                    SelectRow(I18n.T("Time per photo"), new[]{2,3,5,8,10,15,30,60}.Select(s=>Opt(s.ToString(),I18n.T("{0} seconds",s.ToString()))), new[]{2,3,5,8,10,15,30,60}.OrderBy(s=>Math.Abs(s-prefs.SlideshowSeconds)).First().ToString(), v=>{if(double.TryParse(v,out var s)){prefs.SlideshowSeconds=s;slideshowTimer.Interval=TimeSpan.FromSeconds(s);}});
                     Switch(L("Pair portrait photos","Ghép hai ảnh dọc"),prefs.SlideshowPairPortraits,v=>prefs.SlideshowPairPortraits=v);
                     Group(L("Appearance","Giao diện"));
                     SelectRow(L("Transition","Chuyển cảnh"),new[]{Opt("none",I18n.T("None")),Opt("fade",I18n.T("Fade")),Opt("slide",L("Slide","Trượt")),Opt("zoom",L("Zoom","Thu phóng")),Opt("random",L("Random","Ngẫu nhiên"))},prefs.SlideshowEffect,v=>prefs.SlideshowEffect=v);
                     SliderRow(L("Transition duration","Thời gian chuyển cảnh"),prefs.SlideshowTransitionSeconds,.2,1.5,.1,v=>prefs.SlideshowTransitionSeconds=v,v=>v.ToString("0.0")+" s");
                     SliderRow(L("Corner radius","Bo góc ảnh"),prefs.SlideshowCornerRadius,0,32,1,v=>prefs.SlideshowCornerRadius=v,v=>v.ToString("0")+" px");
-                    ActionRow(L("Background color","Màu nền"),prefs.SlideshowBackground,()=>{EditSlideshowBackground(win);Page("slideshow");});
-                    ActionRow(L("Start slideshow","Bắt đầu trình chiếu"), L("Start","Bắt đầu"), () => { if(currentMode=="photo"){win.Close(); if(prefs.SlideshowFullscreen&&!photoFocus)EnterPhotoFullscreen(); StartSlideshow();} }, L("Open a photo first.","Hãy mở một ảnh trước."));
+                    var bgRow=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+                    bgRow.Children.Add(new Border{Width=20,Height=20,CornerRadius=new CornerRadius(10),BorderBrush=outline,BorderThickness=new Thickness(1),Background=new SolidColorBrush(ParseSlideColor(prefs.SlideshowBackground)),Margin=new Thickness(0,0,8,0)});
+                    bgRow.Children.Add(B(prefs.SlideshowBackground,()=>{EditSlideshowBackground(win);Page("slideshow");}));
+                    Row(L("Background color","Màu nền"),bgRow);
+                    var musicButtons=new WrapPanel();
+                    musicButtons.Children.Add(B(L("Choose music…","Chọn nhạc…"),()=>{ChoosePhotoMusic();Page("slideshow");}));
+                    if(prefs.SlideshowMusic.Count>0)musicButtons.Children.Add(B(L("Clear","Xóa"),()=>{prefs.SlideshowMusic.Clear();prefs.Save();Page("slideshow");}));
+                    Row(L("Background music","Nhạc nền"),musicButtons,prefs.SlideshowMusic.Count>0?L("{0} tracks selected","Đã chọn {0} bài").Replace("{0}",prefs.SlideshowMusic.Count.ToString()):L("No background music selected.","Chưa chọn nhạc nền."));
+                    ActionRow(L("Start slideshow","Bắt đầu trình chiếu"), L("Start","Bắt đầu"), () => { if(currentMode=="photo"){win.Close(); ShowSlideshowSheet();} }, L("Open a photo first.","Hãy mở một ảnh trước."));
                     break;
                 case "metadata":
                     Group(L("Artwork & lyrics","Ảnh bìa và lời nhạc"));
@@ -260,10 +273,18 @@ sealed partial class MainWindow
                     Switch(I18n.T("Automatically look up metadata online (opt-in)"), prefs.Online, v => { prefs.Online = v; enrichment?.Cancel(); if(v&&current!=null)_=Enrich(current); });
                     Switch(I18n.T("Save music tags into files"), prefs.EmbedMusicMetadata, v => prefs.EmbedMusicMetadata = v, I18n.T("When idle, add missing artwork, song information and lyrics to supported local music files without re-encoding audio."));
                     Switch(L("Click lyrics to seek","Nhấp lời nhạc để tua"), prefs.LyricSeek, v => prefs.LyricSeek = v);
-                    Group(L("Library backups","Sao lưu thư viện"));
+                    Group(L("Cover restoration (OMP-cover-exchange-v1)","Phục hồi ảnh bìa (OMP-cover-exchange-v1)"));
+                    SelectRow(L("Prompt mode","Chế độ prompt"), new[]{Opt("algorithm",L("HD algorithm","Thuật toán HD")),Opt("ai",L("AI algorithm · 100%","Thuật toán AI · 100%"))}, prefs.CoverPromptMode, v => prefs.CoverPromptMode = v);
+                    ActionRow(L("Copy AI cover package","Sao chép gói ảnh bìa AI"),L("Copy AI package","Sao chép gói AI"),()=>CopyAiCoverPackage(win),L("Exports OMP-Covers.zip + prompt TXT to clipboard.","Xuất OMP-Covers.zip + tệp prompt vào bộ nhớ tạm."));
                     ActionRow(L("Export saved covers","Xuất ảnh bìa đã lưu"),L("Export ZIP","Xuất ZIP"),()=>ExportLibraryArchive(false));
-                    ActionRow(L("Copy AI cover restoration prompt","Sao chép prompt AI phục hồi ảnh bìa"),L("Copy","Sao chép"),()=>{Clipboard.SetText(L("Restore each original cover in OMP-cover-exchange-v1 using generative image editing. Preserve composition, identity, text, color and the exact 64-character ID. Return covers/ with the original filenames and manifest.json in a valid ZIP. Report unprocessed or failed items; never substitute unrelated artwork.","Phục hồi từng ảnh gốc trong gói OMP-cover-exchange-v1 bằng AI chỉnh sửa ảnh tạo sinh. Giữ bố cục, nhân dạng, chữ, màu và đúng mã ID 64 ký tự. Trả ZIP hợp lệ chứa covers/ với tên tệp gốc và manifest.json. Báo rõ ảnh chưa xử lý hoặc thất bại, không thay ảnh khác."));status.Text=L("Prompt copied","Đã sao chép prompt");});
                     ActionRow(L("Restore saved covers","Khôi phục ảnh bìa đã lưu"),L("Import ZIP","Nhập ZIP"),ImportCoverArchive,L("Matches local tracks without changing media files.","Khớp bài nhạc cục bộ, không sửa tệp media."));
+                    var promptTools=new WrapPanel();
+                    promptTools.Children.Add(B(L("Copy Prompt TXT","Chép Prompt TXT"),CopyCoverPromptText));
+                    promptTools.Children.Add(B(L("Short command","Lệnh ngắn"),CopyCoverShortCommand));
+                    if(lastExportedCoverZip!=null||lastExportedPromptTxt!=null)promptTools.Children.Add(B(L("Show files","Mở thư mục"),ShowLastCoverExportInExplorer));
+                    Row(L("Prompt tools","Công cụ prompt"),promptTools);
+                    ActionRow(L("Compare two cover ZIPs","Đối chiếu hai ZIP ảnh bìa"),L("Compare ZIPs","So sánh ZIP"),()=>ShowCoverZipComparison(win),L("Preview original vs restored covers side by side.","Xem đối chiếu bản gốc và bản phục hồi cạnh nhau."));
+                    Group(L("Lyrics & providers","Lời nhạc & nhà cung cấp"));
                     ActionRow(L("Export all available lyrics","Xuất toàn bộ lời nhạc có sẵn"),L("Export ZIP","Xuất ZIP"),()=>ExportLibraryArchive(true));
                     Secret(I18n.T("TMDB read access token"), tmdb, s => tmdb = s);
                     Note(L("Provider privacy","Riêng tư nhà cung cấp"), I18n.T("Only media metadata is sent to providers. Keys remain in memory. Uses TMDB API; not endorsed by TMDB."));
@@ -273,10 +294,23 @@ sealed partial class MainWindow
                     Switch(L("Automatically find subtitles","Tự tìm phụ đề"), prefs.AutoFindSubtitles, v=>prefs.AutoFindSubtitles=v,L("Search by video filename when online lookup is enabled; guest search works without a key.","Tìm theo tên video khi bật tra cứu trực tuyến; tìm khách không cần khóa."));
                     ActionRow(I18n.T("Subtitle style"), L("Customize","Tùy chỉnh"), SubtitleStyle);
                     SelectRow(L("Search language","Ngôn ngữ tìm kiếm"), new[]{"vi","en","zh-cn","ja","ko","th","fr","de","es","ru","id","ms"}.Select(x=>Opt(x,I18n.Languages.TryGetValue(x,out var n)?n:x)), prefs.Language, v => prefs.Language=v);
-                    Secret(I18n.T("OpenSubtitles API key"), subKey, s => subKey=s);
-                    Secret(I18n.T("OpenSubtitles access token"), subToken, s => subToken=s);
-                    Secret(L("SubDL API key","Khóa API SubDL"),subdlKey,v=>subdlKey=v);
-                    Note(L("Online search","Tìm trực tuyến"), L("Enable online metadata in Artwork & lyrics to search providers. Keys remain in memory.","Bật tra cứu trực tuyến ở Ảnh bìa và lời nhạc để tìm từ nhà cung cấp. Khóa chỉ lưu trong bộ nhớ."));
+                    var advStack = new StackPanel { Margin = new Thickness(0, 8, 0, 4) };
+                    void AdvSecret(string lbl, string val, Action<string> set)
+                    {
+                        var g = new Grid { Margin = new Thickness(0, 6, 0, 6) };
+                        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        g.Children.Add(new TextBlock { Text = lbl, Foreground = ink, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap });
+                        var box = new PasswordBox { Password = val, Width = 170, MinHeight = 30, Padding = new Thickness(6), Background = surface, Foreground = ink, BorderBrush = outline };
+                        box.PasswordChanged += (_, _) => set(box.Password);
+                        Grid.SetColumn(box, 1); g.Children.Add(box); advStack.Children.Add(g);
+                    }
+                    AdvSecret(I18n.T("OpenSubtitles API key"), subKey, s => subKey = s);
+                    AdvSecret(I18n.T("OpenSubtitles access token"), subToken, s => subToken = s);
+                    AdvSecret(L("SubDL API key","Khóa API SubDL"), subdlKey, v => subdlKey = v);
+                    advStack.Children.Add(new TextBlock { Text = L("Optional. Keys remain in memory for this session.", "Tùy chọn. Khóa chỉ lưu trong bộ nhớ phiên này."), Foreground = mutedInk, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+                    var expander = new Expander { Header = L("Advanced providers", "Nhà cung cấp nâng cao"), Foreground = ink, IsExpanded = subKey.Length > 0 || subToken.Length > 0 || subdlKey.Length > 0, Content = advStack, Margin = new Thickness(0, 8, 0, 8) };
+                    Add(expander);
                     break;
                 case "updates":
                     Group(L("Installed application","Ứng dụng đã cài"));
@@ -288,8 +322,16 @@ sealed partial class MainWindow
                     break;
                 case "debug":
                     Group(L("Diagnostics","Chẩn đoán"));
-                    Switch(L("Enable debug logging","Bật ghi nhật ký gỡ lỗi"), prefs.DebugEnabled, v => prefs.DebugEnabled=v);
-                    ActionRow(L("Debug log","Nhật ký gỡ lỗi"), L("Open log","Mở nhật ký"), ShowDebug, RunningBuild);
+                    Switch(L("Enable debug logging","Bật ghi nhật ký gỡ lỗi"), prefs.DebugEnabled, v => { prefs.DebugEnabled = v; if (!v) debugEvents.Clear(); Page(id); });
+                    var inlineLog = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 210, FontFamily = new FontFamily("Consolas"), FontSize = 11, Margin = new Thickness(0, 6, 0, 8), Text = prefs.DebugEnabled ? BuildDebugReport() : "" };
+                    var debugBar = new WrapPanel { Margin = new Thickness(0, 6, 0, 4), IsEnabled = prefs.DebugEnabled };
+                    var copiedHint = new TextBlock { Foreground = mutedInk, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+                    debugBar.Children.Add(B(L("Refresh log","Làm mới"), () => inlineLog.Text = BuildDebugReport()));
+                    debugBar.Children.Add(B(L("Copy debug log","Sao chép nhật ký"), () => { inlineLog.Text = BuildDebugReport(); try { Clipboard.SetText(inlineLog.Text); copiedHint.Text = L("Copied","Đã sao chép"); } catch (Exception ex) { copiedHint.Text = ex.Message; } }));
+                    debugBar.Children.Add(B(L("Open log window","Mở cửa sổ nhật ký"), ShowDebug));
+                    debugBar.Children.Add(copiedHint);
+                    Add(debugBar);
+                    Add(inlineLog);
                     break;
                 case "credits":
                     Group(L("About Open Media Player","Về Open Media Player"));
@@ -329,5 +371,136 @@ sealed partial class MainWindow
         }
         win.ShowDialog();
         if(captureError != null) throw new Exception("Settings visual capture failed", captureError);
+    }
+
+    internal string BuildDebugReport()
+    {
+        return "Open Media Player Debug\nVersion: " + RunningBuild +
+            "\nOS: " + Environment.OSVersion +
+            "\n" + DebugVideoState() +
+            $"\ntvDisplay={tvDisplayWindow != null} lanTv={tvReceiver?.IsRunning == true} slideshow={SlideshowActive} slidePending={slideshowNavigator.PendingSteps} photoCache={photoDecodeCache.Count}" +
+            "\nRecent events:\n" + string.Join("\n", debugEvents);
+    }
+
+    internal void SaveWindowPlacement()
+    {
+        if (Environment.GetEnvironmentVariable("CI") == "true" || videoFocus || photoFocus || fullscreen) return;
+        try
+        {
+            var r = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+            if (r.Width >= 400 && r.Height >= 300 && double.IsFinite(r.Left) && double.IsFinite(r.Top))
+            {
+                prefs.WindowLeft = r.Left;
+                prefs.WindowTop = r.Top;
+                prefs.WindowWidth = r.Width;
+                prefs.WindowHeight = r.Height;
+                prefs.WindowMaximized = WindowState == WindowState.Maximized;
+                prefs.Save();
+            }
+        }
+        catch { }
+    }
+
+    internal void RestoreWindowPlacement()
+    {
+        if (Environment.GetEnvironmentVariable("CI") == "true") return;
+        if (!prefs.WindowLeft.HasValue || !prefs.WindowTop.HasValue || !prefs.WindowWidth.HasValue || !prefs.WindowHeight.HasValue) return;
+        var saved = new Rect(prefs.WindowLeft.Value, prefs.WindowTop.Value, Math.Max(640, prefs.WindowWidth.Value), Math.Max(420, prefs.WindowHeight.Value));
+        var areas = MonitorGeometry.AllDisplays().Select(d => d.WorkAreaDip).ToList();
+        var recovered = MonitorGeometry.RecoverPlacement(saved, areas);
+        Left = recovered.Left;
+        Top = recovered.Top;
+        Width = recovered.Width;
+        Height = recovered.Height;
+        if (prefs.WindowMaximized) WindowState = WindowState.Maximized;
+    }
+
+    internal void ShowDefaultGroupDialog(Window? owner = null)
+    {
+        var host = owner ?? this;
+        var win = new Window
+        {
+            Title = I18n.T("Default media player"),
+            Owner = host,
+            Width = 460,
+            SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = surface,
+            Foreground = ink,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false
+        };
+        var body = new StackPanel { Margin = new Thickness(20) };
+        body.Children.Add(new TextBlock { Text = I18n.T("Make Open Media Player your default?"), FontSize = 17, FontWeight = FontWeights.SemiBold, Foreground = ink, TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(new TextBlock { Text = L("Choose default media groups", "Chọn nhóm định dạng mặc định"), Foreground = mutedInk, Margin = new Thickness(0, 6, 0, 12), TextWrapping = TextWrapping.Wrap });
+
+        CheckBox MakeGroup(string label, bool initial, Action<bool> set)
+        {
+            var cb = new CheckBox { Content = label, IsChecked = initial, Foreground = ink, Margin = new Thickness(0, 5, 0, 5) };
+            cb.Checked += (_, _) => set(true);
+            cb.Unchecked += (_, _) => set(false);
+            return cb;
+        }
+        var cVideo = MakeGroup(I18n.T("Videos"), prefs.DefaultGroupVideo, v => prefs.DefaultGroupVideo = v);
+        var cAudio = MakeGroup(I18n.T("Music"), prefs.DefaultGroupAudio, v => prefs.DefaultGroupAudio = v);
+        var cPhoto = MakeGroup(I18n.T("Photos"), prefs.DefaultGroupImages, v => prefs.DefaultGroupImages = v);
+        var cList = MakeGroup("M3U / M3U8", prefs.DefaultGroupPlaylists, v => prefs.DefaultGroupPlaylists = v);
+        body.Children.Add(cVideo); body.Children.Add(cAudio); body.Children.Add(cPhoto); body.Children.Add(cList);
+        body.Children.Add(new TextBlock { Text = L("Windows Settings will open so you can confirm file types. ISO disk images are always excluded.", "Cài đặt Windows sẽ mở để bạn xác nhận định dạng tệp. Tệp ảnh đĩa ISO luôn được loại trừ."), Foreground = mutedInk, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 14) });
+
+        var buttons = new DockPanel();
+        var notNow = B(L("Not now", "Để sau"), () => win.Close());
+        var apply = B(L("Set as default", "Đặt làm mặc định"), () =>
+        {
+            prefs.Save();
+            if (!(prefs.DefaultGroupVideo || prefs.DefaultGroupAudio || prefs.DefaultGroupImages || prefs.DefaultGroupPlaylists)) return;
+            win.Close();
+            RegisterSelectedDefaultGroups();
+        });
+        apply.Background = accent; apply.Foreground = accentInk; apply.FontWeight = FontWeights.SemiBold;
+        void SyncApply() => apply.IsEnabled = prefs.DefaultGroupVideo || prefs.DefaultGroupAudio || prefs.DefaultGroupImages || prefs.DefaultGroupPlaylists;
+        cVideo.Click += (_, _) => SyncApply(); cAudio.Click += (_, _) => SyncApply(); cPhoto.Click += (_, _) => SyncApply(); cList.Click += (_, _) => SyncApply();
+        SyncApply();
+        DockPanel.SetDock(notNow, Dock.Left); DockPanel.SetDock(apply, Dock.Right);
+        buttons.Children.Add(notNow); buttons.Children.Add(new FrameworkElement()); buttons.Children.Add(apply);
+        body.Children.Add(buttons);
+        win.Content = body;
+        PopupTheme.Apply(win);
+        win.ShowDialog();
+    }
+
+    internal void RegisterSelectedDefaultGroups()
+    {
+        if (IsTemporaryPreview()) { PopupTheme.Show(this, I18n.T("Move the application to a permanent folder first.")); return; }
+        try
+        {
+            var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable");
+            const string progId = "OpenProjects.OpenMediaPlayer.Media";
+            const string capability = @"Software\OpenProjects\OpenMediaPlayer\Capabilities";
+            using var classes = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + progId);
+            classes.SetValue("", "Open Media Player media");
+            using (var cmd = classes.CreateSubKey(@"shell\open\command")) cmd.SetValue("", "\"" + exe + "\" \"%1\"");
+            using (var icon = classes.CreateSubKey("DefaultIcon")) icon.SetValue("", exe + ",0");
+            using var caps = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(capability);
+            caps.SetValue("ApplicationName", "Open Media Player");
+            caps.SetValue("ApplicationDescription", "Video, music, photos and IPTV playlists");
+            using var assoc = caps.CreateSubKey("FileAssociations");
+            assoc.DeleteValue(".iso", false);
+            using (var iso = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\.iso\OpenWithProgids", true)) iso?.DeleteValue(progId, false);
+            var selected = new List<string>();
+            if (prefs.DefaultGroupVideo) selected.AddRange(new[] { ".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mpeg", ".mpg", ".wmv", ".flv", ".vob", ".m2ts", ".3gp", ".ogv" });
+            if (prefs.DefaultGroupAudio) selected.AddRange(new[] { ".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".opus", ".aiff", ".aif", ".wma", ".alac", ".ape", ".mka", ".mid", ".wv", ".tta", ".tak", ".aifc", ".caf", ".w64", ".dsf", ".dff", ".thd", ".oga" });
+            if (prefs.DefaultGroupImages) selected.AddRange(new[] { ".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tiff", ".tif", ".bmp", ".webp" });
+            if (prefs.DefaultGroupPlaylists) selected.AddRange(new[] { ".m3u", ".m3u8" });
+            foreach (var ext in selected)
+            {
+                assoc.SetValue(ext, progId);
+                using var openWith = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ext + @"\OpenWithProgids");
+                openWith.SetValue(progId, Array.Empty<byte>(), Microsoft.Win32.RegistryValueKind.None);
+            }
+            using (var reg = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications")) reg.SetValue("Open Media Player", capability);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=Open%20Media%20Player") { UseShellExecute = true });
+        }
+        catch (Exception ex) { PopupTheme.Show(this, ex.Message, I18n.T("Default media player")); }
     }
 }

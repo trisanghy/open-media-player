@@ -23,7 +23,7 @@ sealed partial class MainWindow
         try
         {
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(StartupRegistryPath);
-            if (enabled && Environment.ProcessPath is string path && System.IO.File.Exists(path)) key.SetValue(StartupRegistryName, "\"" + path + "\"");
+            if (enabled && Environment.ProcessPath is string path && System.IO.File.Exists(path)) key.SetValue(StartupRegistryName, "\"" + path + "\"" + (prefs.HideWindowAtLogin ? " --at-login" : ""));
             else key.DeleteValue(StartupRegistryName, false);
         }
         catch(Exception ex) { status.Text = ex.Message; }

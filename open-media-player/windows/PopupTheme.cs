@@ -18,6 +18,8 @@ namespace OpenMediaPlayer;
 static class PopupTheme
 {
     private static bool installed;
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Window, object> EscapeBound = new();
+    public static Color? ActiveAccent { get; set; }
 
     public static void Install(Application app)
     {
@@ -28,7 +30,12 @@ static class PopupTheme
             FrameworkElement.LoadedEvent,
             new RoutedEventHandler((sender, _) =>
             {
-                if (sender is Window window) Apply(window);
+                if (sender is Window window)
+                {
+                    ClampToMonitor(window);
+                    BindEscapeIfUtility(window);
+                    Apply(window);
+                }
             }));
         EventManager.RegisterClassHandler(
             typeof(FrameworkElement),
@@ -40,12 +47,70 @@ static class PopupTheme
             }));
     }
 
+    public static void ClampToMonitor(Window window)
+    {
+        if (window.WindowState == WindowState.Maximized || window.Tag is string tag && (tag == "TVDisplay" || tag == "PiP"))
+            return;
+        var area = MonitorGeometry.WorkAreaFor(window);
+        if (area.Width < 200 || area.Height < 200) return;
+        double maxW = Math.Max(280, area.Width - 20);
+        double maxH = Math.Max(220, area.Height - 24);
+        if (window.SizeToContent == SizeToContent.Manual)
+        {
+            if (window.Width > maxW) window.Width = maxW;
+            if (window.Height > maxH) window.Height = maxH;
+        }
+        else
+        {
+            window.MaxWidth = Math.Min(double.IsInfinity(window.MaxWidth) ? maxW : window.MaxWidth, maxW);
+            window.MaxHeight = Math.Min(double.IsInfinity(window.MaxHeight) ? maxH : window.MaxHeight, maxH);
+        }
+        if (window.MinWidth > maxW) window.MinWidth = maxW;
+        if (window.MinHeight > maxH) window.MinHeight = maxH;
+        double w = double.IsNaN(window.ActualWidth) || window.ActualWidth <= 0 ? (double.IsNaN(window.Width) ? 480 : window.Width) : window.ActualWidth;
+        double h = double.IsNaN(window.ActualHeight) || window.ActualHeight <= 0 ? (double.IsNaN(window.Height) ? 360 : window.Height) : window.ActualHeight;
+        if (!double.IsNaN(window.Left) && !double.IsNaN(window.Top))
+        {
+            var clamped = MonitorGeometry.ClampRect(new Rect(window.Left, window.Top, Math.Min(w, maxW), Math.Min(h, maxH)), area);
+            window.Left = clamped.Left;
+            window.Top = clamped.Top;
+        }
+    }
+
+    private static void BindEscapeIfUtility(Window window)
+    {
+        if (window.Owner == null || window.Tag is string tag && (tag == "NoAutoEscape" || tag == "TVDisplay" || tag == "PiP")) return;
+        if (EscapeBound.TryGetValue(window, out _)) return;
+        EscapeBound.Add(window, new object());
+        window.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || e.Handled) return;
+            if (window.Tag is string t && t == "BusyModal") return;
+            e.Handled = true;
+            try { window.Close(); } catch { }
+        };
+    }
+
+    public static void ApplyAllOpenWindows(Window main, Brush bg, Brush fg, Color accent)
+    {
+        ActiveAccent = accent;
+        if (Application.Current == null) return;
+        foreach (var win in Application.Current.Windows.OfType<Window>())
+        {
+            if (ReferenceEquals(win, main)) continue;
+            if (win.Tag is string tag && (tag == "TVDisplay" || tag == "PiP")) continue;
+            win.Background = bg;
+            win.Foreground = fg;
+            Apply(win);
+        }
+    }
+
     public static void Apply(Window window)
     {
         var surface = Solid(window.Background) ?? Color.FromRgb(22, 20, 26);
         var foreground = Solid(window.Foreground) ?? Color.FromRgb(235, 235, 242);
         var light = Luminance(surface) > 0.58;
-        var accent = light ? Color.FromRgb(115, 71, 191) : Color.FromRgb(161, 168, 204);
+        var accent = ActiveAccent ?? (light ? Color.FromRgb(115, 71, 191) : Color.FromRgb(161, 168, 204));
         var field = light ? Color.FromRgb(248, 248, 250) : Blend(surface, foreground, 0.035);
         var border = light ? Color.FromRgb(215, 213, 224) : Blend(surface, foreground, 0.13);
 

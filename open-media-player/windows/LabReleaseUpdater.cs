@@ -142,8 +142,10 @@ sealed partial class MainWindow
             }catch(Exception ex){if(!token.IsCancellationRequested)note.Text=ex.Message;}
             finally{if(!launched)try{Directory.Delete(temp,true);}catch{}busy=false;buttons.IsEnabled=true;progress.Visibility=Visibility.Collapsed;}
         }
+        var cancelBtn=B(L("Cancel","Hủy"),()=>{cancel.Cancel();win.Close();});
         buttons.Children.Add(B(L("Refresh","Làm mới"),async()=>await Check()));
         buttons.Children.Add(B(L("Install selected","Cài bản đã chọn"),async()=>await Install()));
+        buttons.Children.Add(cancelBtn);
         win.Loaded+=async (_,_)=>await Check();PopupTheme.Apply(win);win.ShowDialog();
     }
 }

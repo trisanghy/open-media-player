@@ -67,7 +67,8 @@ sealed class SpectrumView:FrameworkElement {
   var colors=mint?new[]{Colors.White,Color.FromRgb(112,197,173),Colors.White}:new[]{Color.FromRgb(116,77,221),Color.FromRgb(46,180,244),Color.FromRgb(77,216,171),Color.FromRgb(250,195,77),Color.FromRgb(230,64,149)};
   for(int i=0;i<colors.Length;i++)brush.GradientStops.Add(new GradientStop(colors[i],i/(double)(colors.Length-1)));brush.Freeze();return brush;
  }
- static readonly Brush rainbow=Gradient(),rainbowFill=Gradient(.24),mintBrush=Gradient(.82,true),mintFill=Gradient(.12,true);
+ static readonly Brush rainbow=Gradient(),rainbowFill=Gradient(.24),mintBrush=Gradient(.82,true),mintFill=Gradient(.12,true),defaultWaveFill=CreateFrozenBrush(Color.FromArgb(30,255,255,255));
+ static Brush CreateFrozenBrush(Color color){var b=new SolidColorBrush(color);b.Freeze();return b;}
  // Shared immutable alpha mask for wave outlines, fills and preview tiles.
  static readonly Brush waveEdgeMask=CreateWaveEdgeMask();
  static Brush CreateWaveEdgeMask(){
@@ -105,7 +106,7 @@ sealed class SpectrumView:FrameworkElement {
    for(int i=0;i<=64;i++){double x=i/64.0,amp=Level(i%64);if(i==64)amp=Level(63);double wave=Math.Sin(x*10+phase*.8+layer*.35);double y=fill?baseline-h*(amp*.60+Math.Abs(wave)*amp*.12)-layer*h*.025:baseline-h*amp*wave*.40+layer*h*.026;points[i]=new Point(w*x,y);}
    using(var c=path.Open()){c.BeginFigure(points[0],fill,fill);for(int i=1;i<points.Length;i++){var p=points[i];var prev=points[i-1];if(style==21)c.LineTo(p,true,false);else{double x=(prev.X+p.X)/2;c.BezierTo(new Point(x,prev.Y),new Point(x,p.Y),p,true,false);}}if(fill){c.LineTo(new Point(w,baseline),true,false);c.LineTo(new Point(0,baseline),true,false);}}
    if(style==23){foreach(var p in points)dc.DrawEllipse(brush,null,p,1.2,1.2);continue;}
-   Brush? area=fill?(style==25?mintFill:style>=20?rainbowFill:new SolidColorBrush(Color.FromArgb(30,255,255,255))):null;
+   Brush? area=fill?(style==25?mintFill:style>=20?rainbowFill:defaultWaveFill):null;
    dc.PushOpacity(1.0/(1+layer*.22));dc.DrawGeometry(area,new Pen(brush,style==21?1.5:1.1),path);dc.Pop();
   }
  }

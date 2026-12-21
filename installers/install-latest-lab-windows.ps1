@@ -75,7 +75,17 @@ try {
     if (Test-Path -LiteralPath $destination) { Move-Item -LiteralPath $destination -Destination $backup }
     try {
         Move-Item -LiteralPath $payload -Destination $destination
-        Start-Process -FilePath (Join-Path $destination 'OpenMediaPlayer.exe') -WorkingDirectory $destination
+        $exePath = Join-Path $destination 'OpenMediaPlayer.exe'
+        try {
+            $desktop = [Environment]::GetFolderPath('Desktop')
+            if ($desktop) {
+                $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desktop 'Open Media Player Lab.lnk'))
+                $lnk.TargetPath = $exePath
+                $lnk.WorkingDirectory = $destination
+                $lnk.Save()
+            }
+        } catch {}
+        Start-Process -FilePath $exePath -WorkingDirectory $destination
     } catch {
         if (Test-Path -LiteralPath $destination) { Remove-Item -LiteralPath $destination -Recurse -Force }
         if (Test-Path -LiteralPath $backup) { Move-Item -LiteralPath $backup -Destination $destination }

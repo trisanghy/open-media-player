@@ -11,12 +11,17 @@ try
     var resourceName = assembly.GetManifestResourceNames().SingleOrDefault(x => x.EndsWith("portable-payload.zip", StringComparison.OrdinalIgnoreCase));
     if (resourceName is null) throw new InvalidOperationException("Portable payload is missing from this executable.");
 
-    var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Open Media Player", "Portable");
-    var destination = Path.Combine(root, assembly.GetName().Version?.ToString() ?? "current");
-    Directory.CreateDirectory(root);
-    if (!File.Exists(Path.Combine(destination, "OpenMediaPlayer.exe")))
+    var channel = assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(x => x.Key == "BuildChannel")?.Value ?? "Stable";
+    var channelFolder = channel switch { "Lab" => "Lab", "Self Optimize" => "SelfOptimize", _ => "Stable" };
+    var verifyOnly = args.Contains("--verify-payload", StringComparer.Ordinal);
+    var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Open Media Player", "Portable", channelFolder);
+    var destination = verifyOnly
+        ? Path.Combine(Path.GetTempPath(), "omp-portable-verify-" + Guid.NewGuid().ToString("N"))
+        : Path.Combine(root, assembly.GetName().Version?.ToString() ?? "current");
+    if (!verifyOnly) Directory.CreateDirectory(root);
+    if (verifyOnly || !File.Exists(Path.Combine(destination, "OpenMediaPlayer.exe")))
     {
-        var stage = destination + ".stage-" + Guid.NewGuid().ToString("N");
+        var stage = verifyOnly ? destination : destination + ".stage-" + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(stage);
         try
         {
@@ -24,6 +29,11 @@ try
             using var archive = new ZipArchive(payload, ZipArchiveMode.Read, leaveOpen: false);
             archive.ExtractToDirectory(stage);
             if (!File.Exists(Path.Combine(stage, "OpenMediaPlayer.exe"))) throw new InvalidDataException("Portable payload has an unexpected layout.");
+            if (verifyOnly)
+            {
+                Console.WriteLine($"Verified portable {channel} payload");
+                return 0;
+            }
             if (Directory.Exists(destination)) Directory.Delete(destination, true);
             Directory.Move(stage, destination);
         }

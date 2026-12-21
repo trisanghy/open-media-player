@@ -137,93 +137,11 @@ sealed partial class MainWindow
         list.ToolTip=L("Drag a row to change playback order.","Kéo thả một hàng để đổi thứ tự phát.");
     }
 
-    List<Entry> slideRows=new();readonly Dictionary<string,bool> slidePortraits=new();
-    readonly Dictionary<int,int> slideFrames=new();
-    int slideIndex,slideSpan=1;
-    BitmapSource? slideOriginal;
-    string? slideOriginalLocation;
-    void InitializeSlideshow()
-    {
-        if(current==null)return;
-        slideRows=NavigationList().Where(e=>e.Kind=="Photos"&&e.Uri.IsFile&&File.Exists(e.Uri.LocalPath)).DistinctBy(e=>e.Location).ToList();
-        if(!slideRows.Any(e=>e.Location==current.Location))slideRows.Insert(0,current);
-        if(prefs.SlideshowShuffle){slideRows=slideRows.OrderBy(_=>Random.Shared.Next()).ToList();slideRows.RemoveAll(x=>x.Location==current.Location);slideRows.Insert(0,current);}
-        slideIndex=Math.Max(0,slideRows.FindIndex(e=>e.Location==current.Location));slideFrames.Clear();slidePortraits.Clear();slideSpan=1;
-    }
-    bool IsSlidePortrait(Entry item)
-    {
-        if(slidePortraits.TryGetValue(item.Location,out bool value))return value;
-        try{using var file=File.OpenRead(item.Uri.LocalPath);var decoder=BitmapDecoder.Create(file,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None);var f=decoder.Frames[0];value=f.PixelWidth<f.PixelHeight;}catch{value=false;}
-        slidePortraits[item.Location]=value;return value;
-    }
-    static BitmapSource ReadSlide(Entry item)
-    {
-        using var file=File.OpenRead(item.Uri.LocalPath);
-        var b=new BitmapImage();b.BeginInit();b.CacheOption=BitmapCacheOption.OnLoad;b.DecodePixelWidth=1920;b.StreamSource=file;b.EndInit();b.Freeze();return b;
-    }
-    void RenderSlideshowFrame(bool transition)
-    {
-        if(current?.Kind!="Photos"||slideIndex<0||slideIndex>=slideRows.Count)return;
-        if(slideRows[slideIndex].Location!=current.Location)InitializeSlideshow();
-        if(!slideFrames.TryGetValue(slideIndex,out slideSpan)){
-            slideSpan=prefs.SlideshowPairPortraits?OrderPolicy.Pair(slideRows,slideIndex,IsSlidePortrait):1;slideFrames[slideIndex]=slideSpan;
-        }
-        try{
-            if(slideOriginalLocation!=current.Location||slideOriginal==null){slideOriginal=image.Source as BitmapSource;slideOriginalLocation=current.Location;}
-            var first=ReadSlide(slideRows[slideIndex]);var second=slideSpan==2?ReadSlide(slideRows[slideIndex+1]):null;
-            var bg=new SolidColorBrush(ParseSlideColor(prefs.SlideshowBackground));var visual=new DrawingVisual();
-            double ratio=screen.ActualHeight>0?screen.ActualWidth/screen.ActualHeight:16.0/9;
-            int width=1920,height=(int)Math.Clamp(1920/Math.Clamp(ratio,.5,4),480,2160);
-            using(var dc=visual.RenderOpen()){
-                dc.DrawRectangle(bg,null,new Rect(0,0,width,height));
-                void Draw(BitmapSource bitmap,double x,double w){
-                    var scale=Math.Min(w/bitmap.PixelWidth,(height-24.0)/bitmap.PixelHeight);
-                    double bw=bitmap.PixelWidth*scale,bh=bitmap.PixelHeight*scale;
-                    var rect=new Rect(x+(w-bw)/2,(height-bh)/2,bw,bh);
-                    double r=Math.Clamp(prefs.SlideshowCornerRadius,0,32)*1.5;
-                    dc.PushClip(new RectangleGeometry(rect,r,r));dc.DrawImage(bitmap,rect);dc.Pop();
-                }
-                if(second==null)Draw(first,12,width-24);else{Draw(first,12,width/2-18);Draw(second,width/2+6,width/2-18);}
-            }
-            var b=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);b.Render(visual);b.Freeze();image.Source=b;
-            if(!transition||!EffectsEnabled)return;
-            var effect=prefs.SlideshowEffect;if(effect=="random")effect=new[]{"fade","slide","zoom"}[Random.Shared.Next(3)];
-            var duration=TimeSpan.FromSeconds(Math.Clamp(prefs.SlideshowTransitionSeconds,.2,1.5));
-            if(effect=="fade")image.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(.15,1,duration){FillBehavior=FillBehavior.Stop});
-            if(effect=="slide")photoPan.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(Math.Min(160,screen.ActualWidth*.22),0,duration){FillBehavior=FillBehavior.Stop});
-            if(effect=="zoom"){var a=new DoubleAnimation(.92,1,duration){FillBehavior=FillBehavior.Stop};photoScale.BeginAnimation(ScaleTransform.ScaleXProperty,a);photoScale.BeginAnimation(ScaleTransform.ScaleYProperty,a);}
-        }catch(Exception ex){status.Text=ex.Message;}
-    }
-    int SlideshowTarget(int direction)
-    {
-        if(slideRows.Count==0)return -1;
-        int next=direction>0?slideIndex+Math.Max(1,slideSpan):slideFrames.Keys.Where(i=>i<slideIndex).DefaultIfEmpty(slideIndex>0?slideIndex-1:-1).Max();
-        if(next>=slideRows.Count||next<0){
-            if(!prefs.SlideshowLoop)return -1;
-            next=direction>0?0:slideFrames.Keys.Where(i=>i!=slideIndex).DefaultIfEmpty(slideRows.Count-1).Max();
-        }
-        return next;
-    }
-    void StepSlideshow(int direction)
-    {
-        if(current?.Kind!="Photos"){StopSlideshow();return;}
-        if(slideRows.Count==0||slideIndex>=slideRows.Count||slideRows[slideIndex].Location!=current.Location)InitializeSlideshow();
-        if(slideRows.Count==0){StopSlideshow();return;}
-        int next=SlideshowTarget(direction);
-        if(next<0){if(direction>0)StopSlideshow();return;}
-        if(next==slideIndex)return;
-        slideIndex=next;slideOriginal=null;slideOriginalLocation=null;
-        Play(slideRows[slideIndex]);RenderSlideshowFrame(true);
-    }
-    void ClearSlideshowFrame()
-    {
-        bool hadFrame=slideOriginal!=null;
-        if(hadFrame&&current?.Location==slideOriginalLocation)image.Source=slideOriginal;
-        slideOriginal=null;slideOriginalLocation=null;slideRows.Clear();slideFrames.Clear();slidePortraits.Clear();
-        if(!hadFrame)return;
-        image.BeginAnimation(UIElement.OpacityProperty,null);photoPan.BeginAnimation(TranslateTransform.XProperty,null);
-        photoScale.BeginAnimation(ScaleTransform.ScaleXProperty,null);photoScale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
-    }
+    void InitializeSlideshow() { }
+    void RenderSlideshowFrame(bool transition) { }
+    int SlideshowTarget(int direction) => slideshowNavigator.PeekTargetIndex(direction);
+    void StepSlideshow(int direction) => StepSlideshowEngine(direction);
+    void ClearSlideshowFrame() => ClearSlideshowVisuals();
     static Color ParseSlideColor(string value)
     {
         try{if(value.Length==7&&value[0]=='#'&&System.Text.RegularExpressions.Regex.IsMatch(value,@"^#[0-9a-fA-F]{6}$"))return (Color)ColorConverter.ConvertFromString(value);}catch{}
