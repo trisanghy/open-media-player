@@ -126,6 +126,7 @@ extension PlayerView{
         case "recent":entries=state.history;basePrepared=false
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)};basePrepared=false
         case "playlists","streams":return managementRows
+        case "devices":return deviceStorage.fsMedia
         default:
             // An unfiltered Name-sorted Home snapshot is also a correctly
             // ordered source for its individual media kinds: filtering a
@@ -356,7 +357,7 @@ extension PlayerView{
             folderFilter:"",expandedPlayer:true))
         if first.kind == .photos{state.debugEvent("photo-open-selection ext="+first.url.pathExtension.lowercased()+" main-ms="+String(Int((ProcessInfo.processInfo.systemUptime-openedAt)*1000)))}
     }
-    var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue) }
+    var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue)+["devices"] }
     func changeSection(_ value:String) {
         state.debugEvent("section "+value)
         if value==section,mediaFilter==(["video","music","photos"].contains(value) ? value:"all"),folderFilter.isEmpty,expandedPlayer==(value=="queue" && state.current != nil){return}
@@ -598,6 +599,8 @@ extension PlayerView{
             return visibleBaseLibrary(revision:state.libraryRevision,filter:mediaFilter).count
         case "recent","favorites":
             return unconstrainedSpecialLibrary(section).count
+        case "devices":
+            return deviceStorage.volumes.count + deviceStorage.mtpDevices.count
         default:return visible.count
         }
     }

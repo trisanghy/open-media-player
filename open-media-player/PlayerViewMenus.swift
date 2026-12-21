@@ -40,6 +40,24 @@ extension PlayerView{
                         nav("recent","Recently played","clock",style:style)
                         nav("favorites","Favorites","heart",style:style)
                         ForEach(MediaKind.allCases,id:\.rawValue){kind in nav(kind.rawValue,kind.label,kind.icon,style:style)}
+                        Text(style.strings.text("DEVICES")).font(.system(size:10,weight:.semibold)).tracking(1.6).foregroundStyle(.secondary).padding(.top,14)
+                        ForEach(OMPStorageCategory.allCases){cat in
+                            let label = cat == .all ? "Devices & Drives" : cat.label
+                            OMPSidebarNavButton(
+                                text:style.strings.text(label),
+                                symbol:cat.icon,
+                                selected:style.section=="devices" && deviceCategory == cat,
+                                accent:style.accent,
+                                reduceMotion:style.reduceMotion,
+                                effectsEnabled:style.effects,
+                                action:{
+                                    if !startupLibraryRegionsActive{activateStartupLibraryRegions()}
+                                    deviceCategory=cat
+                                    deviceStorage.browseTarget = .overview
+                                    changeSection("devices")
+                                }
+                            )
+                        }
                     }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:.infinity)
             Group{

@@ -305,6 +305,11 @@ struct PlayerView: View {
     @AppStorage("media.transport.windowHeightScale.v1") var windowTransportHeightScale=1.0
     @AppStorage("media.transport.fullscreenHeightScale.v1") var fullscreenTransportHeightScale=1.0
     @OMPState var showFolders=false
+    @StateObject var deviceStorage = OMPDeviceStorageManager()
+    @OMPState var deviceCategory: OMPStorageCategory = .all
+    @OMPState var deviceMediaFilter = "all"
+    @OMPState var showLANConnectSheet = false
+    @OMPState var lanAddressInput = ""
     @OMPState var defaultPrompt = false
     @OMPState var defaultResult = ""
     @OMPState var showDefaultResult = false

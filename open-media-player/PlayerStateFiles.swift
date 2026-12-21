@@ -101,6 +101,16 @@ extension PlayerState{
             rescan()
         }
     }
+    func addScanFolder(_ path: String) {
+        let clean = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+        guard !clean.isEmpty else { return }
+        if !folderPaths.contains(clean) {
+            folderPaths = Array(Set(folderPaths + [clean])).sorted()
+            UserDefaults.standard.set(folderPaths, forKey: "media.scanFolders")
+        }
+        status = I18n.text("Added folder to library")
+        rescan()
+    }
     static func defaultMediaFolders() -> [String] {
         let fm = FileManager.default
         let dirs: [FileManager.SearchPathDirectory] = [.moviesDirectory,.musicDirectory,.picturesDirectory,.downloadsDirectory]

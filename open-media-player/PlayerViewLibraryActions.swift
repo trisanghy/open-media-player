@@ -76,7 +76,7 @@ extension PlayerView{
     }
     var browsing: Bool { !contentFullscreen && (!expandedPlayer || state.current == nil) }
     var sectionTitle: String {
-        switch section {case "home":return "Home";case "queue":return "Now playing";case "recent":return "Recently played";case "favorites":return "Favorites";default:return MediaKind(rawValue:section)?.label ?? "Library"}
+        switch section {case "home":return "Home";case "queue":return "Now playing";case "recent":return "Recently played";case "favorites":return "Favorites";case "devices":return "Devices & Drives";default:return MediaKind(rawValue:section)?.label ?? "Library"}
     }
     var mediaFilter:String{
         get{libraryRoute.mediaFilter}

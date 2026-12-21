@@ -82,7 +82,7 @@ extension PlayerView{
         showAirPlayGuide || airPlayOpenFailed || defaultPrompt || showDefaultResult ||
         showLyricTypography || showSlideshow || showListEditor || confirmListDelete ||
         showEditMedia || showAdvancedPhotoMetadata || showFolders || showSubtitles ||
-        showStreamSources || showURL
+        showStreamSources || showURL || showLANConnectSheet
     }
     var startupModalHostsActive:Bool {
         Self.shouldMountStartupModalHosts(ready:startupModalHostsReady,requested:startupModalRequested,legacy:Self.legacyEagerStartupModalHosts,ci:OMPLaunchFlags.ci)

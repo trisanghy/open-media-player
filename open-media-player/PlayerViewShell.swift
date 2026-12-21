@@ -289,6 +289,7 @@ extension PlayerView{
         }
         if selectedSection=="playlists"{return AnyView(collectionManager)}
         if selectedSection=="streams"{return AnyView(listManager)}
+        if selectedSection=="devices"{return AnyView(devicesPanel)}
         if OMPFixedLibraryHost.enabled{
             return AnyView(OMPFixedLibraryHost(content:AnyView(homePanel)).frame(maxWidth:.infinity,maxHeight:.infinity))
         }
