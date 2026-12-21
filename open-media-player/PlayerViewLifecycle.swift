@@ -247,7 +247,9 @@ extension PlayerView{
                 rememberLibraryReturn();expandedPlayer=true;section="queue";mediaFilter="all";folderFilter=""
             }
         }
-        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()})
+        .onChange(of:state.externalOpenRevision){_ in revealExternalMedia();preserveFullscreenForCurrentMedia()}
+        .onReceive(NotificationCenter.default.publisher(for:.ompDeviceSourcesChanged)){_ in state.pruneUnavailableRecentHistory()}
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for:NSWorkspace.didUnmountVolumeNotification)){_ in state.pruneUnavailableRecentHistory()})
     }
     var playerContentLifecycle: AnyView {
         let startup=state.startupBuildBegin("startup_graph_content_lifecycle_build_ms")

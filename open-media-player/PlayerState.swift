@@ -518,6 +518,7 @@ final class PlayerState: ObservableObject {
         }
         mark("startup_folder_setup_ms")
         history=savedHistory
+        pruneUnavailableRecentHistory()
         mark("startup_history_ms")
         rebuildSourceVisibility()
         mark("startup_visibility_ms")

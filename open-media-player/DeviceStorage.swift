@@ -19,6 +19,11 @@ extension URL {
         return UInt32(comps[idx + 1])
     }
 
+    var ompAndroidFilter: String? {
+        guard ompIsAndroidStream, let comps = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return nil }
+        return comps.queryItems?.first(where: { $0.name == "filter" })?.value
+    }
+
     func ompAndroidThumbURL(isPhoto: Bool) -> URL? {
         guard ompIsAndroidStream, var comps = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return nil }
         let parts = pathComponents
@@ -31,6 +36,41 @@ extension URL {
         items.append(URLQueryItem(name: "kind", value: isPhoto ? "photo" : "video"))
         comps.queryItems = items
         return comps.url
+    }
+}
+
+extension Notification.Name {
+    static let ompDeviceSourcesChanged = Notification.Name("ompDeviceSourcesChanged")
+}
+
+enum OMPAndroidActiveSources {
+    private static let lock = NSLock()
+    private static var port: Int = 0
+    private static var token: String = ""
+    private static var filters: Set<String> = []
+
+    static func update(port: Int, token: String, filters: Set<String>) {
+        lock.lock()
+        self.port = port
+        self.token = token
+        self.filters = filters
+        lock.unlock()
+    }
+
+    static func isAvailable(_ url: URL) -> Bool {
+        guard url.ompIsAndroidStream else { return true }
+        lock.lock()
+        let activePort = port
+        let activeToken = token
+        let activeFilters = filters
+        lock.unlock()
+        guard activePort > 0, !activeToken.isEmpty, url.port == activePort else { return false }
+        let comps = url.pathComponents
+        guard comps.count > 2, comps[1] == "mtp", comps[2] == activeToken else { return false }
+        if let filter = url.ompAndroidFilter, !filter.isEmpty {
+            return activeFilters.contains(filter)
+        }
+        return !activeFilters.isEmpty
     }
 }
 
@@ -1214,6 +1254,10 @@ final class OMPDeviceStorageManager: ObservableObject {
                     }
 
                     self.mtpDevices = devices
+                    OMPAndroidActiveSources.update(port: self.androidHttpPort, token: self.androidHttpToken, filters: Set(devices.map(\.filter)))
+                    if !removedIDs.isEmpty {
+                        NotificationCenter.default.post(name: .ompDeviceSourcesChanged, object: nil)
+                    }
                     let busy = parsed.busyDetected ?? false
                     self.mtpBusyDetected = busy
                     if autoReleaseIfBusy && devices.isEmpty && Date().timeIntervalSince(self.lastAutoReleaseAt) > 8 {
@@ -1229,10 +1273,15 @@ final class OMPDeviceStorageManager: ObservableObject {
                         self.mtpStatusMessage = "Android device busy"
                     }
                 } else {
+                    let hadDevices = !self.mtpDevices.isEmpty
                     for gone in self.mtpDevices {
                         OMPAndroidThumbnailCache.shared.clearDevice(gone.id)
                     }
                     self.mtpDevices = []
+                    OMPAndroidActiveSources.update(port: self.androidHttpPort, token: self.androidHttpToken, filters: [])
+                    if hadDevices {
+                        NotificationCenter.default.post(name: .ompDeviceSourcesChanged, object: nil)
+                    }
                     self.mtpBusyDetected = false
                     if case .mtp = self.browseTarget {
                         self.browseTarget = .overview
@@ -1262,6 +1311,7 @@ final class OMPDeviceStorageManager: ObservableObject {
 
     func disconnectMTP() {
         cancelMTPTransfer()
+        let hadDevices = !mtpDevices.isEmpty
         for dev in mtpDevices {
             OMPAndroidThumbnailCache.shared.clearDevice(dev.id)
         }
@@ -1269,6 +1319,10 @@ final class OMPDeviceStorageManager: ObservableObject {
         androidHttpPort = 0
         androidHttpToken = ""
         mtpDevices = []
+        OMPAndroidActiveSources.update(port: 0, token: "", filters: [])
+        if hadDevices {
+            NotificationCenter.default.post(name: .ompDeviceSourcesChanged, object: nil)
+        }
         if case .mtp = browseTarget {
             browseTarget = .overview
             browseError = ""

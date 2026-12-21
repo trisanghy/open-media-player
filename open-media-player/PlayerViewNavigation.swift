@@ -98,7 +98,7 @@ extension PlayerView{
         fileFacts.specialLibrary(section:selectedSection,revision:state.libraryRevision,
             history:selectedSection=="recent" ? state.historyRevision:0,filter:mediaFilter,
             build:{
-                if selectedSection=="recent"{return state.history}
+                if selectedSection=="recent"{return state.history.filter{!$0.url.ompIsAndroidStream || OMPAndroidActiveSources.isAvailable($0.url)}}
                 return (state.library+state.items).filter{state.favorites.contains($0.id)}
             },allows:{state.isVisibleInLibrary($0)})
     }
@@ -123,7 +123,7 @@ extension PlayerView{
         case "recent" where query.isEmpty && folderFilter.isEmpty,
              "favorites" where query.isEmpty && folderFilter.isEmpty:
             entries=unconstrainedSpecialLibrary(section);basePrepared=true
-        case "recent":entries=state.history;basePrepared=false
+        case "recent":entries=state.history.filter{!$0.url.ompIsAndroidStream || OMPAndroidActiveSources.isAvailable($0.url)};basePrepared=false
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)};basePrepared=false
         case "playlists","streams":return managementRows
         case "devices":
@@ -362,6 +362,7 @@ extension PlayerView{
     var sections:[String] { ["home","queue","recent","favorites"]+MediaKind.allCases.map(\.rawValue)+["devices"] }
     func changeSection(_ value:String) {
         state.debugEvent("section "+value)
+        if value=="recent"{state.pruneUnavailableRecentHistory()}
         if value==section,mediaFilter==(["video","music","photos"].contains(value) ? value:"all"),folderFilter.isEmpty,expandedPlayer==(value=="queue" && state.current != nil){return}
         if value=="queue" && state.current != nil{rememberLibraryReturn()}
         if value != section{

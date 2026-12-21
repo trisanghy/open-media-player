@@ -138,6 +138,33 @@ extension PlayerState{
         guard let names=try? fm.contentsOfDirectory(atPath:parent.path) else{return false}
         return !names.contains(url.lastPathComponent)
     }
+    static func recentSourceAvailable(_ item:MediaEntry)->Bool{
+        if item.url.isFileURL{
+            return FileManager.default.fileExists(atPath:item.url.standardizedFileURL.path)
+        }
+        if item.url.ompIsAndroidStream{
+            return OMPAndroidActiveSources.isAvailable(item.url)
+        }
+        return true
+    }
+    func pruneUnavailableRecentHistory(){
+        let snapshot=OMPPlaylistTools.unique(history+savedHistory)
+        guard !snapshot.isEmpty else{return}
+        DispatchQueue.global(qos:.utility).async { [weak self] in
+            let gone=Set(snapshot.filter{!Self.recentSourceAvailable($0)}.map(\.id))
+            guard !gone.isEmpty else{return}
+            DispatchQueue.main.async {
+                guard let self else{return}
+                let nextHistory=self.history.filter{!gone.contains($0.id)}
+                let nextSaved=self.savedHistory.filter{!gone.contains($0.id)}
+                if nextHistory != self.history{self.history=nextHistory}
+                if nextSaved != self.savedHistory{
+                    self.savedHistory=nextSaved
+                    self.persistHistory(asynchronously:true)
+                }
+            }
+        }
+    }
     func pruneMissingLocal(_ ids:Set<String>){
         guard !ids.isEmpty else{return}
         if let pendingTrack,ids.contains(pendingTrack.id){cancelTrackTransition()}
@@ -213,14 +240,19 @@ extension PlayerState{
         // Capture copy-on-write snapshots on the main thread. Flatten and
         // deduplicate the potentially large library/playlist union off-main.
         let rememberedLists:[[MediaEntry]] = [library,items,playbackList,history,savedHistory]+savedPlaylists.map(\.entries)+[[current,startupVideo].compactMap{$0}]
+        let recentLists:[[MediaEntry]] = [history,savedHistory]
         DispatchQueue.global(qos:.utility).async { [weak self] in
             let remembered=OMPPlaylistTools.unique(rememberedLists.flatMap{$0})
+            let recentRemembered=OMPPlaylistTools.unique(recentLists.flatMap{$0})
             let found=LibraryTools.scan(roots,excluding:excluded)
             let foundIDs=Set(found.map(\.id))
             let missingRows:[MediaEntry]=remembered.filter{row in
                 !foundIDs.contains(row.id) && Self.confirmedMissing(row)
             }
             let missing:Set<String>=Set(missingRows.map{$0.id})
+            let unavailableRecent:Set<String>=Set(recentRemembered.filter{row in
+                !foundIDs.contains(row.id) && !Self.recentSourceAvailable(row)
+            }.map{$0.id})
             let facts=Dictionary(uniqueKeysWithValues:found.map{($0.id,OMPCachedFile.read($0))})
             let snapshot=OMPLibrarySnapshot(roots:roots.map(\.path).sorted(),excluded:excluded.sorted(),entries:found,facts:facts)
             DispatchQueue.main.async {
@@ -240,6 +272,15 @@ extension PlayerState{
                         self.indexedFacts=facts;self.library=found
                     }
                     self.pruneMissingLocal(missing)
+                    if !unavailableRecent.isEmpty{
+                        let nextHistory=self.history.filter{!unavailableRecent.contains($0.id)}
+                        let nextSaved=self.savedHistory.filter{!unavailableRecent.contains($0.id)}
+                        if nextHistory != self.history{self.history=nextHistory}
+                        if nextSaved != self.savedHistory{
+                            self.savedHistory=nextSaved
+                            self.persistHistory(asynchronously:true)
+                        }
+                    }
                     self.scanning=false
                     if changed || self.warmupTask==nil{self.warmThumbnails()}
                     self.status="Library: \(found.count) items";self.scheduleLibraryMetadata()
