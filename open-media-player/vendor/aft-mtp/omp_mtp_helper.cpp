@@ -8,6 +8,7 @@
  *   omp-mtp-helper list <filter> <storageId> <parentId>
  *   omp-mtp-helper get <filter> <objectId> <destPath>
  *   omp-mtp-helper thumb <filter> <objectId> <destPath>
+ *   omp-mtp-helper serve   (persistent line-based JSON session over stdin/stdout)
  */
 
 #include <mtp/log.h>
@@ -33,33 +34,58 @@
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
 namespace {
 
+// Produce strictly valid UTF-8 JSON string (replaces malformed UTF-8 bytes with '?').
 std::string jsonEscape(const std::string &input) {
     std::string out;
     out.reserve(input.size() + 8);
     out.push_back('"');
-    for (unsigned char c : input) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (c < 0x20) {
-                char buf[8];
-                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
-                out += buf;
-            } else {
-                out.push_back(static_cast<char>(c));
+    const size_t n = input.size();
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(input[i]);
+        if (c < 0x80) {
+            switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
             }
-            break;
+            ++i;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < n && (static_cast<unsigned char>(input[i + 1]) & 0xC0) == 0x80 && c >= 0xC2) {
+            out.append(input, i, 2);
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < n &&
+                   (static_cast<unsigned char>(input[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(input[i + 2]) & 0xC0) == 0x80) {
+            out.append(input, i, 3);
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < n && c <= 0xF4 &&
+                   (static_cast<unsigned char>(input[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(input[i + 2]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(input[i + 3]) & 0xC0) == 0x80) {
+            out.append(input, i, 4);
+            i += 4;
+        } else {
+            out.push_back('?');
+            ++i;
         }
     }
     out.push_back('"');
@@ -197,152 +223,105 @@ bool isKnownMobileOrCameraVendor(mtp::u16 vid) {
     }
 }
 
-int cmdVersion() {
-    std::cout << "{\"version\":\"1.0\",\"aftVersion\":" << jsonEscape(mtp::GetVersion())
-              << ",\"backend\":\"android-file-transfer-linux-darwin-iokit\"}\n";
-    return 0;
-}
-
-int cmdDevices() {
-    auto ctx = std::make_shared<mtp::usb::Context>();
-    std::ostringstream out;
-    out << "{\"devices\":[";
-    bool firstDevice = true;
-    bool busyDetected = false;
-    std::vector<std::string> busyVendors;
-
-    for (const auto &desc : ctx->GetDevices()) {
-        mtp::u16 vid = 0;
-        mtp::u16 pid = 0;
+mtp::SessionPtr openSessionWithRetry(const mtp::DevicePtr &device) {
+    std::string lastErr;
+    for (int attempt = 0; attempt < 3; ++attempt) {
         try {
-            vid = desc->GetVendorId();
-            pid = desc->GetProductId();
-        } catch (...) {
-            continue;
-        }
-        // Never touch Apple system USB hubs/keyboards/trackpads.
-        if (vid == 0x05ac) {
-            continue;
-        }
-        try {
-            auto device = mtp::Device::Open(ctx, desc, /*claimInterface=*/true, /*resetDevice=*/false);
-            if (!device) {
-                if (isKnownMobileOrCameraVendor(vid)) {
-                    busyDetected = true;
-                    busyVendors.push_back(hex4(vid) + ":" + hex4(pid));
-                }
-                continue;
-            }
-            auto session = device->OpenSession(1);
-            const auto &info = session->GetDeviceInfo();
-            std::string friendly = resolveFriendlyName(session, info);
-            std::string serial = trimString(info.SerialNumber);
-            std::string mfg = trimString(info.Manufacturer);
-            std::string model = trimString(info.Model);
-            std::string filter = hex4(vid) + ":" + hex4(pid);
-            std::string devId = filter + (serial.empty() ? "" : (":" + serial));
-
-            if (!firstDevice) {
-                out << ",";
-            }
-            firstDevice = false;
-            out << "{\"id\":" << jsonEscape(devId)
-                << ",\"filter\":" << jsonEscape(filter)
-                << ",\"vendorId\":" << jsonEscape(hex4(vid))
-                << ",\"productId\":" << jsonEscape(hex4(pid))
-                << ",\"manufacturer\":" << jsonEscape(mfg)
-                << ",\"model\":" << jsonEscape(model)
-                << ",\"friendlyName\":" << jsonEscape(friendly)
-                << ",\"serial\":" << jsonEscape(serial)
-                << ",\"storages\":[";
-
-            bool firstStorage = true;
-            try {
-                auto storageIds = session->GetStorageIDs();
-                for (const auto &sid : storageIds.StorageIDs) {
-                    try {
-                        auto sinfo = session->GetStorageInfo(sid);
-                        std::string sname = trimString(sinfo.GetName());
-                        if (sname.empty()) {
-                            sname = "Storage " + std::to_string(sid.Id);
-                        }
-                        if (!firstStorage) {
-                            out << ",";
-                        }
-                        firstStorage = false;
-                        out << "{\"id\":" << sid.Id
-                            << ",\"name\":" << jsonEscape(sname)
-                            << ",\"maxCapacity\":" << sinfo.MaxCapacity
-                            << ",\"freeSpace\":" << sinfo.FreeSpaceInBytes
-                            << ",\"storageType\":" << sinfo.StorageType
-                            << "}";
-                    } catch (const std::exception &ex) {
-                        mtp::error("GetStorageInfo failed: ", ex.what());
-                    }
-                }
-            } catch (const std::exception &ex) {
-                mtp::error("GetStorageIDs failed: ", ex.what());
-            }
-            out << "]}";
-        } catch (const mtp::usb::DeviceBusyException &ex) {
-            busyDetected = true;
-            busyVendors.push_back(hex4(vid) + ":" + hex4(pid));
-            mtp::error("Device busy: ", ex.what());
+            return device->OpenSession(1);
         } catch (const std::exception &ex) {
-            std::string msg = ex.what();
-            if (isKnownMobileOrCameraVendor(vid) || msg.find("e00002c5") != std::string::npos) {
-                busyDetected = true;
-                busyVendors.push_back(hex4(vid) + ":" + hex4(pid));
-            }
-            mtp::error("Probe failed for ", hex4(vid), ":", hex4(pid), ": ", msg);
+            lastErr = ex.what();
+            mtp::error("OpenSession attempt ", attempt + 1, " failed: ", lastErr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
         }
     }
-
-    out << "],\"busyDetected\":" << (busyDetected ? "true" : "false") << ",\"busyDevices\":[";
-    for (size_t i = 0; i < busyVendors.size(); ++i) {
-        if (i > 0) out << ",";
-        out << jsonEscape(busyVendors[i]);
-    }
-    out << "]}\n";
-    std::cout << out.str();
-    return 0;
+    throw std::runtime_error(lastErr.empty() ? "OpenSession failed" : lastErr);
 }
 
-mtp::DevicePtr openFilteredDevice(const std::string &filter) {
-    auto ctx = std::make_shared<mtp::usb::Context>();
-    auto device = mtp::Device::FindFirst(ctx, filter, /*claimInterface=*/true, /*resetDevice=*/false);
-    if (!device && !filter.empty()) {
-        device = mtp::Device::FindFirst(ctx, "", /*claimInterface=*/true, /*resetDevice=*/false);
+std::string serializeDeviceRecord(
+    const std::string &filter,
+    const std::string &vidHex,
+    const std::string &pidHex,
+    const mtp::SessionPtr &session
+) {
+    const auto &info = session->GetDeviceInfo();
+    std::string friendly = resolveFriendlyName(session, info);
+    std::string serial = trimString(info.SerialNumber);
+    std::string mfg = trimString(info.Manufacturer);
+    std::string model = trimString(info.Model);
+    std::string devId = filter + (serial.empty() ? "" : (":" + serial));
+
+    std::ostringstream out;
+    out << "{\"id\":" << jsonEscape(devId)
+        << ",\"filter\":" << jsonEscape(filter)
+        << ",\"vendorId\":" << jsonEscape(vidHex)
+        << ",\"productId\":" << jsonEscape(pidHex)
+        << ",\"manufacturer\":" << jsonEscape(mfg)
+        << ",\"model\":" << jsonEscape(model)
+        << ",\"friendlyName\":" << jsonEscape(friendly)
+        << ",\"serial\":" << jsonEscape(serial)
+        << ",\"storages\":[";
+
+    bool firstStorage = true;
+    try {
+        auto storageIds = session->GetStorageIDs();
+        for (const auto &sid : storageIds.StorageIDs) {
+            try {
+                auto sinfo = session->GetStorageInfo(sid);
+                std::string sname = trimString(sinfo.GetName());
+                if (sname.empty()) {
+                    sname = "Storage " + std::to_string(sid.Id);
+                }
+                if (!firstStorage) out << ",";
+                firstStorage = false;
+                out << "{\"id\":" << sid.Id
+                    << ",\"name\":" << jsonEscape(sname)
+                    << ",\"maxCapacity\":" << sinfo.MaxCapacity
+                    << ",\"freeSpace\":" << sinfo.FreeSpaceInBytes
+                    << ",\"storageType\":" << sinfo.StorageType
+                    << "}";
+            } catch (const std::exception &ex) {
+                mtp::error("GetStorageInfo failed: ", ex.what());
+            }
+        }
+    } catch (const std::exception &ex) {
+        mtp::error("GetStorageIDs failed: ", ex.what());
     }
-    return device;
+    out << "]}";
+    return out.str();
 }
 
-int cmdList(const std::string &filter, mtp::u32 storageRaw, mtp::u32 parentRaw) {
-    auto device = openFilteredDevice(filter);
-    if (!device) {
-        std::cout << "{\"error\":\"MTP device not found or busy\",\"entries\":[]}\n";
-        return 1;
-    }
-    auto session = device->OpenSession(1);
+std::string listObjectsInSession(const mtp::SessionPtr &session, mtp::u32 storageRaw, mtp::u32 parentRaw) {
     mtp::StorageId storageId = storageRaw == 0 ? mtp::Session::AllStorages : mtp::StorageId(storageRaw);
     mtp::ObjectId parentId = parentRaw == 0 ? mtp::Session::Root : mtp::ObjectId(parentRaw);
 
-    auto handles = session->GetObjectHandles(storageId, mtp::ObjectFormat::Any, parentId);
+    mtp::msg::ObjectHandles handles;
+    bool filterRootOnly = false;
+    try {
+        handles = session->GetObjectHandles(storageId, mtp::ObjectFormat::Any, parentId);
+    } catch (const std::exception &ex) {
+        if (parentRaw == 0) {
+            mtp::error("GetObjectHandles(Root) failed (", ex.what(), "), retrying with Device(0)...");
+            handles = session->GetObjectHandles(storageId, mtp::ObjectFormat::Any, mtp::Session::Device);
+            filterRootOnly = true;
+        } else {
+            throw;
+        }
+    }
+
     std::ostringstream out;
     out << "{\"entries\":[";
     bool first = true;
     for (const auto &oid : handles.ObjectHandles) {
         try {
             auto info = session->GetObjectInfo(oid);
-            if (info.Filename.empty()) {
+            if (info.Filename.empty()) continue;
+            if (filterRootOnly && info.ParentObject.Id != 0 && info.ParentObject != mtp::Session::Root) {
                 continue;
             }
             bool isFolder = (info.ObjectFormat == mtp::ObjectFormat::Association);
             mtp::u64 size = isFolder ? 0 : resolveObjectSize(session, oid, info);
             bool hasThumb = (!isFolder && info.ThumbCompressedSize > 0);
-            if (!first) {
-                out << ",";
-            }
+            if (!first) out << ",";
             first = false;
             out << "{\"id\":" << oid.Id
                 << ",\"parentId\":" << info.ParentObject.Id
@@ -358,18 +337,11 @@ int cmdList(const std::string &filter, mtp::u32 storageRaw, mtp::u32 parentRaw) 
             mtp::error("GetObjectInfo(", oid.Id, ") skipped: ", ex.what());
         }
     }
-    out << "]}\n";
-    std::cout << out.str();
-    return 0;
+    out << "]}";
+    return out.str();
 }
 
-int cmdGet(const std::string &filter, mtp::u32 objectRaw, const std::string &destPath) {
-    auto device = openFilteredDevice(filter);
-    if (!device) {
-        std::cout << "{\"ok\":false,\"error\":\"MTP device not found or busy\"}\n";
-        return 1;
-    }
-    auto session = device->OpenSession(1);
+std::string getObjectInSession(const mtp::SessionPtr &session, mtp::u32 objectRaw, const std::string &destPath) {
     mtp::ObjectId oid(objectRaw);
     auto info = session->GetObjectInfo(oid);
     mtp::u64 total = resolveObjectSize(session, oid, info);
@@ -382,26 +354,19 @@ int cmdGet(const std::string &filter, mtp::u32 objectRaw, const std::string &des
         stream.reset();
         if (::rename(partPath.c_str(), destPath.c_str()) != 0) {
             ::unlink(partPath.c_str());
-            std::cout << "{\"ok\":false,\"error\":\"Failed to finalize downloaded file\"}\n";
-            return 1;
+            return "{\"ok\":false,\"error\":\"Failed to finalize downloaded file\"}";
         }
         std::cerr << "PROGRESS " << bytes << " " << (total > 0 ? total : bytes) << std::endl;
-        std::cout << "{\"ok\":true,\"path\":" << jsonEscape(destPath) << ",\"bytes\":" << bytes << "}\n";
-        return 0;
+        std::ostringstream out;
+        out << "{\"ok\":true,\"path\":" << jsonEscape(destPath) << ",\"bytes\":" << bytes << "}";
+        return out.str();
     } catch (const std::exception &ex) {
         ::unlink(partPath.c_str());
-        std::cout << "{\"ok\":false,\"error\":" << jsonEscape(ex.what()) << "}\n";
-        return 1;
+        return std::string("{\"ok\":false,\"error\":") + jsonEscape(ex.what()) + "}";
     }
 }
 
-int cmdThumb(const std::string &filter, mtp::u32 objectRaw, const std::string &destPath) {
-    auto device = openFilteredDevice(filter);
-    if (!device) {
-        std::cout << "{\"ok\":false,\"error\":\"MTP device not found\"}\n";
-        return 1;
-    }
-    auto session = device->OpenSession(1);
+std::string getThumbInSession(const mtp::SessionPtr &session, mtp::u32 objectRaw, const std::string &destPath) {
     mtp::ObjectId oid(objectRaw);
     std::string partPath = destPath + ".part";
     try {
@@ -411,21 +376,252 @@ int cmdThumb(const std::string &filter, mtp::u32 objectRaw, const std::string &d
         stream.reset();
         if (bytes == 0) {
             ::unlink(partPath.c_str());
-            std::cout << "{\"ok\":false,\"error\":\"Empty thumbnail\"}\n";
-            return 1;
+            return "{\"ok\":false,\"error\":\"Empty thumbnail\"}";
         }
         if (::rename(partPath.c_str(), destPath.c_str()) != 0) {
             ::unlink(partPath.c_str());
-            std::cout << "{\"ok\":false,\"error\":\"Rename failed\"}\n";
-            return 1;
+            return "{\"ok\":false,\"error\":\"Rename failed\"}";
         }
-        std::cout << "{\"ok\":true,\"path\":" << jsonEscape(destPath) << ",\"bytes\":" << bytes << "}\n";
-        return 0;
+        std::ostringstream out;
+        out << "{\"ok\":true,\"path\":" << jsonEscape(destPath) << ",\"bytes\":" << bytes << "}";
+        return out.str();
     } catch (const std::exception &ex) {
         ::unlink(partPath.c_str());
-        std::cout << "{\"ok\":false,\"error\":" << jsonEscape(ex.what()) << "}\n";
-        return 1;
+        return std::string("{\"ok\":false,\"error\":") + jsonEscape(ex.what()) + "}";
     }
+}
+
+// Persistent session holder so macOS ptpcamerad cannot steal the USB interface
+// between device discovery, folder navigation, thumbnails, and file downloads.
+struct PersistentSession {
+    std::string activeFilter;
+    std::string vidHex;
+    std::string pidHex;
+    mtp::DevicePtr device;
+    mtp::SessionPtr session;
+
+    void disconnect() {
+        session.reset();
+        device.reset();
+        activeFilter.clear();
+        vidHex.clear();
+        pidHex.clear();
+    }
+
+    bool ensureConnected(const std::string &filter, std::string &errOut) {
+        if (session && (filter.empty() || filter == activeFilter)) {
+            return true;
+        }
+        disconnect();
+        auto ctx = std::make_shared<mtp::usb::Context>();
+        int wantVid = -1, wantPid = -1;
+        bool hasFilter = (!filter.empty() && std::sscanf(filter.c_str(), "%x:%x", &wantVid, &wantPid) == 2);
+
+        for (const auto &desc : ctx->GetDevices()) {
+            mtp::u16 vid = 0, pid = 0;
+            try {
+                vid = desc->GetVendorId();
+                pid = desc->GetProductId();
+            } catch (...) {
+                continue;
+            }
+            if (vid == 0x05ac) continue;
+            if (hasFilter && (vid != wantVid || pid != wantPid)) continue;
+            try {
+                auto dev = mtp::Device::Open(ctx, desc, /*claimInterface=*/true, /*resetDevice=*/false);
+                if (!dev) continue;
+                auto sess = openSessionWithRetry(dev);
+                device = dev;
+                session = sess;
+                vidHex = hex4(vid);
+                pidHex = hex4(pid);
+                activeFilter = vidHex + ":" + pidHex;
+                return true;
+            } catch (const std::exception &ex) {
+                errOut = ex.what();
+                mtp::error("Connect failed for ", hex4(vid), ":", hex4(pid), ": ", errOut);
+            }
+        }
+        if (errOut.empty()) {
+            errOut = "MTP device not found or busy (check File Transfer mode / ptpcamerad)";
+        }
+        return false;
+    }
+
+    std::string scanDevicesJSON() {
+        // If we already hold a live session, refresh storage info without releasing USB!
+        if (session) {
+            try {
+                std::string rec = serializeDeviceRecord(activeFilter, vidHex, pidHex, session);
+                return "{\"devices\":[" + rec + "],\"busyDetected\":false,\"busyDevices\":[]}";
+            } catch (const std::exception &ex) {
+                mtp::error("Active session lost, rescanning: ", ex.what());
+                disconnect();
+            }
+        }
+
+        auto ctx = std::make_shared<mtp::usb::Context>();
+        std::ostringstream out;
+        out << "{\"devices\":[";
+        bool firstDevice = true;
+        bool busyDetected = false;
+        std::vector<std::string> busyVendors;
+
+        for (const auto &desc : ctx->GetDevices()) {
+            mtp::u16 vid = 0, pid = 0;
+            try {
+                vid = desc->GetVendorId();
+                pid = desc->GetProductId();
+            } catch (...) {
+                continue;
+            }
+            if (vid == 0x05ac) continue;
+            try {
+                auto dev = mtp::Device::Open(ctx, desc, /*claimInterface=*/true, /*resetDevice=*/false);
+                if (!dev) {
+                    if (isKnownMobileOrCameraVendor(vid)) {
+                        busyDetected = true;
+                        busyVendors.push_back(hex4(vid) + ":" + hex4(pid));
+                    }
+                    continue;
+                }
+                auto sess = openSessionWithRetry(dev);
+                std::string vHex = hex4(vid), pHex = hex4(pid), filt = vHex + ":" + pHex;
+                std::string rec = serializeDeviceRecord(filt, vHex, pHex, sess);
+                if (!firstDevice) out << ",";
+                firstDevice = false;
+                out << rec;
+
+                // Keep the first discovered MTP device connected & claimed for instant browsing!
+                if (!session) {
+                    device = dev;
+                    session = sess;
+                    vidHex = vHex;
+                    pidHex = pHex;
+                    activeFilter = filt;
+                }
+            } catch (const mtp::usb::DeviceBusyException &ex) {
+                busyDetected = true;
+                busyVendors.push_back(hex4(vid) + ":" + hex4(pid));
+                mtp::error("Device busy: ", ex.what());
+            } catch (const std::exception &ex) {
+                std::string msg = ex.what();
+                if (isKnownMobileOrCameraVendor(vid) || msg.find("e00002c5") != std::string::npos) {
+                    busyDetected = true;
+                    busyVendors.push_back(hex4(vid) + ":" + hex4(pid));
+                }
+                mtp::error("Probe failed for ", hex4(vid), ":", hex4(pid), ": ", msg);
+            }
+        }
+        out << "],\"busyDetected\":" << (busyDetected ? "true" : "false") << ",\"busyDevices\":[";
+        for (size_t i = 0; i < busyVendors.size(); ++i) {
+            if (i > 0) out << ",";
+            out << jsonEscape(busyVendors[i]);
+        }
+        out << "]}";
+        return out.str();
+    }
+};
+
+std::vector<std::string> splitTabs(const std::string &line) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        size_t pos = line.find('\t', start);
+        if (pos == std::string::npos) {
+            parts.push_back(line.substr(start));
+            break;
+        }
+        parts.push_back(line.substr(start, pos - start));
+        start = pos + 1;
+    }
+    return parts;
+}
+
+int cmdVersion() {
+    std::cout << "{\"version\":\"1.1\",\"aftVersion\":" << jsonEscape(mtp::GetVersion())
+              << ",\"backend\":\"android-file-transfer-linux-darwin-iokit-persistent\"}\n";
+    return 0;
+}
+
+int cmdServe() {
+    PersistentSession holder;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        auto parts = splitTabs(line);
+        const std::string &op = parts[0];
+
+        if (op == "QUIT") {
+            holder.disconnect();
+            std::cout << "{\"ok\":true}" << std::endl;
+            break;
+        } else if (op == "DISCONNECT") {
+            holder.disconnect();
+            std::cout << "{\"ok\":true}" << std::endl;
+        } else if (op == "DEVICES") {
+            try {
+                std::cout << holder.scanDevicesJSON() << std::endl;
+            } catch (const std::exception &ex) {
+                std::cout << "{\"devices\":[],\"busyDetected\":false,\"error\":" << jsonEscape(ex.what()) << "}" << std::endl;
+            }
+        } else if (op == "LIST" && parts.size() >= 4) {
+            const std::string &filter = parts[1];
+            mtp::u32 storageId = static_cast<mtp::u32>(std::strtoul(parts[2].c_str(), nullptr, 0));
+            mtp::u32 parentId = static_cast<mtp::u32>(std::strtoul(parts[3].c_str(), nullptr, 0));
+            bool done = false;
+            std::string lastErr;
+            for (int attempt = 0; attempt < 2 && !done; ++attempt) {
+                try {
+                    if (!holder.ensureConnected(filter, lastErr)) break;
+                    std::cout << listObjectsInSession(holder.session, storageId, parentId) << std::endl;
+                    done = true;
+                } catch (const std::exception &ex) {
+                    lastErr = ex.what();
+                    mtp::error("LIST attempt ", attempt + 1, " failed: ", lastErr);
+                    holder.disconnect();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                }
+            }
+            if (!done) {
+                std::cout << "{\"entries\":[],\"error\":" << jsonEscape(lastErr.empty() ? "MTP list failed" : lastErr) << "}" << std::endl;
+            }
+        } else if (op == "GET" && parts.size() >= 4) {
+            const std::string &filter = parts[1];
+            mtp::u32 objectId = static_cast<mtp::u32>(std::strtoul(parts[2].c_str(), nullptr, 0));
+            const std::string &destPath = parts[3];
+            std::string err;
+            try {
+                if (!holder.ensureConnected(filter, err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << jsonEscape(err) << "}" << std::endl;
+                } else {
+                    std::cout << getObjectInSession(holder.session, objectId, destPath) << std::endl;
+                }
+            } catch (const std::exception &ex) {
+                holder.disconnect();
+                std::cout << "{\"ok\":false,\"error\":" << jsonEscape(ex.what()) << "}" << std::endl;
+            }
+        } else if (op == "THUMB" && parts.size() >= 4) {
+            const std::string &filter = parts[1];
+            mtp::u32 objectId = static_cast<mtp::u32>(std::strtoul(parts[2].c_str(), nullptr, 0));
+            const std::string &destPath = parts[3];
+            std::string err;
+            try {
+                if (!holder.ensureConnected(filter, err)) {
+                    std::cout << "{\"ok\":false,\"error\":" << jsonEscape(err) << "}" << std::endl;
+                } else {
+                    std::cout << getThumbInSession(holder.session, objectId, destPath) << std::endl;
+                }
+            } catch (const std::exception &ex) {
+                std::cout << "{\"ok\":false,\"error\":" << jsonEscape(ex.what()) << "}" << std::endl;
+            }
+        } else {
+            std::cout << "{\"ok\":false,\"entries\":[],\"error\":\"Unknown command\"}" << std::endl;
+        }
+    }
+    holder.disconnect();
+    return 0;
 }
 
 } // namespace
@@ -433,7 +629,7 @@ int cmdThumb(const std::string &filter, mtp::u32 objectRaw, const std::string &d
 int main(int argc, char **argv) {
     mtp::g_debug = false;
     if (argc < 2) {
-        std::cout << "{\"error\":\"Missing command\"}\n";
+        std::cout << "{\"entries\":[],\"error\":\"Missing command\"}\n";
         return 2;
     }
     std::string cmd = argv[1];
@@ -441,31 +637,58 @@ int main(int argc, char **argv) {
         if (cmd == "--version" || cmd == "version") {
             return cmdVersion();
         }
+        if (cmd == "serve") {
+            return cmdServe();
+        }
+        PersistentSession holder;
         if (cmd == "devices") {
-            return cmdDevices();
+            std::cout << holder.scanDevicesJSON() << "\n";
+            holder.disconnect();
+            return 0;
         }
         if (cmd == "list" && argc >= 5) {
             std::string filter = argv[2];
             mtp::u32 storageId = static_cast<mtp::u32>(std::strtoul(argv[3], nullptr, 0));
             mtp::u32 parentId = static_cast<mtp::u32>(std::strtoul(argv[4], nullptr, 0));
-            return cmdList(filter, storageId, parentId);
+            std::string err;
+            if (!holder.ensureConnected(filter, err)) {
+                std::cout << "{\"entries\":[],\"error\":" << jsonEscape(err) << "}\n";
+                return 1;
+            }
+            std::cout << listObjectsInSession(holder.session, storageId, parentId) << "\n";
+            holder.disconnect();
+            return 0;
         }
         if (cmd == "get" && argc >= 5) {
             std::string filter = argv[2];
             mtp::u32 objectId = static_cast<mtp::u32>(std::strtoul(argv[3], nullptr, 0));
             std::string destPath = argv[4];
-            return cmdGet(filter, objectId, destPath);
+            std::string err;
+            if (!holder.ensureConnected(filter, err)) {
+                std::cout << "{\"ok\":false,\"error\":" << jsonEscape(err) << "}\n";
+                return 1;
+            }
+            std::cout << getObjectInSession(holder.session, objectId, destPath) << "\n";
+            holder.disconnect();
+            return 0;
         }
         if (cmd == "thumb" && argc >= 5) {
             std::string filter = argv[2];
             mtp::u32 objectId = static_cast<mtp::u32>(std::strtoul(argv[3], nullptr, 0));
             std::string destPath = argv[4];
-            return cmdThumb(filter, objectId, destPath);
+            std::string err;
+            if (!holder.ensureConnected(filter, err)) {
+                std::cout << "{\"ok\":false,\"error\":" << jsonEscape(err) << "}\n";
+                return 1;
+            }
+            std::cout << getThumbInSession(holder.session, objectId, destPath) << "\n";
+            holder.disconnect();
+            return 0;
         }
-        std::cout << "{\"error\":\"Invalid arguments\"}\n";
+        std::cout << "{\"entries\":[],\"error\":\"Invalid arguments\"}\n";
         return 2;
     } catch (const std::exception &ex) {
-        std::cout << "{\"error\":" << jsonEscape(ex.what()) << "}\n";
+        std::cout << "{\"ok\":false,\"entries\":[],\"error\":" << jsonEscape(ex.what()) << "}\n";
         return 1;
     }
 }

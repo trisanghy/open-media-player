@@ -773,7 +773,14 @@
       "Added folder to library": "Added folder to library",
       "Eject": "Eject",
       "Back": "Back",
-      "{0} folders · {1} media": "{0} folders · {1} media"
+      "{0} folders · {1} media": "{0} folders · {1} media",
+      "Choose folder…": "Choose folder…",
+      "Choose a folder to browse or add to library": "Choose a folder to browse or add to library",
+      "Browse folders": "Browse folders",
+      "Media files": "Media files",
+      "Select a folder to browse media": "Select a folder to browse media",
+      "Disconnect MTP": "Disconnect MTP",
+      "Go to {0}": "Go to {0}"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1523,7 +1530,14 @@
       "Added folder to library": "Đã thêm thư mục vào thư viện",
       "Eject": "Ngắt kết nối / Eject",
       "Back": "Quay lại",
-      "{0} folders · {1} media": "{0} thư mục · {1} tệp media"
+      "{0} folders · {1} media": "{0} thư mục · {1} tệp media",
+      "Choose folder…": "Chọn thư mục…",
+      "Choose a folder to browse or add to library": "Chọn thư mục để duyệt hoặc thêm vào thư viện",
+      "Browse folders": "Chọn & duyệt thư mục",
+      "Media files": "Tệp media",
+      "Select a folder to browse media": "Chọn một thư mục để duyệt media",
+      "Disconnect MTP": "Ngắt kết nối MTP",
+      "Go to {0}": "Quay về {0}"
     },
     "es": {
       "Ready": "Listo",

@@ -105,7 +105,7 @@ struct OMPMTPDevice: Identifiable, Equatable, Decodable {
 }
 
 struct OMPMTPDeviceListResponse: Decodable {
-    let devices: [OMPMTPDevice]
+    let devices: [OMPMTPDevice]?
     let busyDetected: Bool?
     let busyDevices: [String]?
     let error: String?
@@ -133,7 +133,7 @@ struct OMPMTPItem: Identifiable, Equatable, Decodable {
 }
 
 struct OMPMTPListResponse: Decodable {
-    let entries: [OMPMTPItem]
+    let entries: [OMPMTPItem]?
     let error: String?
 }
 
@@ -166,7 +166,6 @@ enum OMPDeviceStorageTools {
     static func classifyVolume(isLocal: Bool, isInternal: Bool, isRemovable: Bool, isEjectable: Bool, path: String) -> OMPStorageCategory {
         if !isLocal { return .lan }
         if isRemovable || !isInternal || isEjectable {
-            // Root startup disk is always a local disk even if reported differently on virtualized setups.
             if path == "/" { return .disk }
             return .usb
         }
@@ -267,6 +266,175 @@ enum OMPDeviceStorageTools {
     }
 }
 
+// Persistent line-oriented IPC worker around `omp-mtp-helper serve`.
+// Holding one USB MTP session prevents macOS ptpcamerad from re-claiming the phone
+// between device discovery and folder clicks, and makes browsing instantaneous.
+private final class OMPMTPServeWorker {
+    private let executablePath: String
+    private let queue = DispatchQueue(label: "org.openprojects.mediaplayer.mtp.worker", qos: .userInitiated)
+    private let lock = NSLock()
+    private var process: Process?
+    private var inPipe: Pipe?
+    private var outPipe: Pipe?
+    private var errPipe: Pipe?
+    private var readBuffer = Data()
+    private var progressHandler: ((UInt64, UInt64) -> Void)?
+    private var recentStderr = ""
+
+    init(executablePath: String) {
+        self.executablePath = executablePath
+    }
+
+    deinit {
+        terminateCurrent()
+    }
+
+    func terminateCurrent() {
+        lock.lock()
+        let proc = process
+        let err = errPipe
+        process = nil
+        inPipe = nil
+        outPipe = nil
+        errPipe = nil
+        progressHandler = nil
+        lock.unlock()
+        err?.fileHandleForReading.readabilityHandler = nil
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            _ = self.sendLineLocked("QUIT", progress: nil)
+            self.terminateCurrent()
+        }
+    }
+
+    func send(_ line: String, progress: ((UInt64, UInt64) -> Void)? = nil, completion: @escaping (Data, String) -> Void) {
+        queue.async { [weak self] in
+            guard let self else {
+                completion(Data(), "MTP worker released")
+                return
+            }
+            let (data, err) = self.sendLineLocked(line, progress: progress)
+            completion(data, err)
+        }
+    }
+
+    private func ensureStartedLocked() -> Bool {
+        if let proc = process, proc.isRunning, inPipe != nil, outPipe != nil {
+            return true
+        }
+        terminateCurrent()
+        readBuffer.removeAll(keepingCapacity: true)
+        recentStderr = ""
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executablePath)
+        proc.arguments = ["serve"]
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardInput = stdinPipe
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        stderrPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty, let text = String(data: chunk, encoding: .utf8), let self else { return }
+            for rawLine in text.split(separator: "\n") {
+                if rawLine.hasPrefix("PROGRESS ") {
+                    let parts = rawLine.split(separator: " ")
+                    if parts.count >= 3, let cur = UInt64(parts[1]), let tot = UInt64(parts[2]) {
+                        self.lock.lock()
+                        let cb = self.progressHandler
+                        self.lock.unlock()
+                        cb?(cur, tot)
+                    }
+                } else {
+                    self.lock.lock()
+                    self.recentStderr = String(rawLine)
+                    self.lock.unlock()
+                }
+            }
+        }
+
+        do {
+            try proc.run()
+        } catch {
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+            lock.lock()
+            recentStderr = error.localizedDescription
+            lock.unlock()
+            return false
+        }
+
+        lock.lock()
+        process = proc
+        inPipe = stdinPipe
+        outPipe = stdoutPipe
+        errPipe = stderrPipe
+        lock.unlock()
+        return true
+    }
+
+    private func sendLineLocked(_ line: String, progress: ((UInt64, UInt64) -> Void)?) -> (Data, String) {
+        guard ensureStartedLocked() else {
+            lock.lock()
+            let err = recentStderr
+            lock.unlock()
+            return (Data(), err.isEmpty ? "Cannot start MTP helper" : err)
+        }
+        lock.lock()
+        progressHandler = progress
+        recentStderr = ""
+        let writer = inPipe?.fileHandleForWriting
+        let reader = outPipe?.fileHandleForReading
+        lock.unlock()
+
+        defer {
+            lock.lock()
+            progressHandler = nil
+            lock.unlock()
+        }
+
+        guard let writer, let reader, let payload = (line + "\n").data(using: .utf8) else {
+            return (Data(), "Invalid MTP IPC pipe")
+        }
+
+        do {
+            try writer.write(contentsOf: payload)
+        } catch {
+            terminateCurrent()
+            return (Data(), error.localizedDescription)
+        }
+
+        // Read until newline from stdout.
+        while true {
+            if let nl = readBuffer.firstIndex(of: 0x0A) {
+                let lineData = Data(readBuffer[..<nl])
+                readBuffer.removeSubrange(...nl)
+                lock.lock()
+                let err = recentStderr
+                lock.unlock()
+                return (lineData, err)
+            }
+            let chunk = reader.availableData
+            if chunk.isEmpty {
+                terminateCurrent()
+                lock.lock()
+                let err = recentStderr
+                lock.unlock()
+                return (Data(), err.isEmpty ? "MTP helper exited unexpectedly" : err)
+            }
+            readBuffer.append(chunk)
+        }
+    }
+}
+
 final class OMPDeviceStorageManager: ObservableObject {
     @Published var volumes: [OMPStorageVolume] = []
     @Published var lanServers: [OMPLANServer] = []
@@ -296,14 +464,18 @@ final class OMPDeviceStorageManager: ObservableObject {
     private var observedLANMap: [String: OMPLANServer] = [:]
     private var activeMonitoring: Bool = false
     private var browseGeneration = UUID()
-    private var mtpScanTask: Task<Void, Never>?
     private var mtpThumbTask: Task<Void, Never>?
-    private var activeMTPProcess: Process?
-    private let mtpHelperPath: String?
+    private var mtpTransferToken = UUID()
+    private let mtpWorker: OMPMTPServeWorker?
 
     init() {
-        self.mtpHelperPath = Self.locateMTPHelper()
-        self.mtpHelperAvailable = (self.mtpHelperPath != nil)
+        if let helper = Self.locateMTPHelper() {
+            self.mtpWorker = OMPMTPServeWorker(executablePath: helper)
+            self.mtpHelperAvailable = true
+        } else {
+            self.mtpWorker = nil
+            self.mtpHelperAvailable = false
+        }
     }
 
     deinit {
@@ -312,7 +484,7 @@ final class OMPDeviceStorageManager: ObservableObject {
         }
         smbBrowser?.cancel()
         afpBrowser?.cancel()
-        activeMTPProcess?.terminate()
+        mtpWorker?.terminateCurrent()
     }
 
     private static func locateMTPHelper() -> String? {
@@ -346,6 +518,10 @@ final class OMPDeviceStorageManager: ObservableObject {
         stopLANDiscovery()
         mtpThumbTask?.cancel()
         mtpThumbTask = nil
+        // Release USB claim cleanly when leaving Devices view so other apps are never blocked.
+        if !mtpTransferring {
+            mtpWorker?.stop()
+        }
     }
 
     private func installWorkspaceObservers() {
@@ -367,11 +543,12 @@ final class OMPDeviceStorageManager: ObservableObject {
 
     func refreshAll() {
         refreshVolumes()
-        refreshMTP()
         if case .volume(let vol, let path) = browseTarget {
             loadVolumeFolder(vol, path: path)
         } else if case .mtp(let dev, let storage, let parentId, let trail) = browseTarget {
             loadMTPFolder(device: dev, storage: storage, parentId: parentId, trail: trail)
+        } else {
+            refreshMTP()
         }
     }
 
@@ -438,7 +615,6 @@ final class OMPDeviceStorageManager: ObservableObject {
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
         volumes = found
-        // If currently browsing an unmounted volume, return cleanly to overview.
         if case .volume(let vol, _) = browseTarget, !FileManager.default.fileExists(atPath: vol.url.path) {
             browseTarget = .overview
             fsFolders = []
@@ -537,6 +713,18 @@ final class OMPDeviceStorageManager: ObservableObject {
         loadVolumeFolder(volume, path: volume.url)
     }
 
+    func chooseFolderOnVolume(_ volume: OMPStorageVolume, startingAt startURL: URL? = nil) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = startURL ?? volume.url
+        panel.message = I18n.text("Choose a folder to browse or add to library")
+        guard panel.runModal() == .OK, let chosen = panel.url else { return nil }
+        loadVolumeFolder(volume, path: chosen)
+        return chosen
+    }
+
     func loadVolumeFolder(_ volume: OMPStorageVolume, path: URL) {
         let gen = UUID()
         browseGeneration = gen
@@ -586,46 +774,55 @@ final class OMPDeviceStorageManager: ObservableObject {
         }
     }
 
-    // MARK: - Native MTP Engine (android-file-transfer-linux Darwin IOKit)
+    // MARK: - Native MTP Engine (Persistent Darwin IOKit Session)
 
     func refreshMTP() {
-        guard let helper = mtpHelperPath else {
+        guard let worker = mtpWorker else {
             mtpHelperAvailable = false
             mtpDevices = []
             mtpStatusMessage = "MTP helper not bundled"
             return
         }
         mtpHelperAvailable = true
-        mtpScanTask?.cancel()
         mtpScanning = true
         mtpStatusMessage = ""
 
-        mtpScanTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let output = Self.runHelperSync(helper, arguments: ["devices"], timeout: 12)
-            guard !Task.isCancelled else { return }
-            await MainActor.run { [weak self] in
+        worker.send("DEVICES") { [weak self] data, stderrLine in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.mtpScanning = false
-                if let parsed = OMPDeviceStorageTools.parseMTPDevicesJSON(output.stdout) {
-                    self.mtpDevices = parsed.devices
+                if let parsed = OMPDeviceStorageTools.parseMTPDevicesJSON(data) {
+                    let devices = parsed.devices ?? []
+                    self.mtpDevices = devices
                     self.mtpBusyDetected = parsed.busyDetected ?? false
                     if let err = parsed.error, !err.isEmpty {
                         self.mtpStatusMessage = err
-                    } else if parsed.devices.isEmpty && (parsed.busyDetected == true) {
+                    } else if devices.isEmpty && (parsed.busyDetected == true) {
                         self.mtpStatusMessage = "MTP device busy"
                     }
                 } else {
                     self.mtpDevices = []
                     self.mtpBusyDetected = false
-                    if !output.stderr.isEmpty {
-                        self.mtpStatusMessage = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
+                    let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    self.mtpStatusMessage = !stderrLine.isEmpty ? stderrLine : raw
                 }
             }
         }
     }
 
+    func disconnectMTP() {
+        mtpThumbTask?.cancel()
+        mtpThumbTask = nil
+        cancelMTPTransfer()
+        mtpWorker?.stop()
+        if case .mtp = browseTarget {
+            browseTarget = .overview
+            mtpItems = []
+        }
+    }
+
     func releaseCameraDaemonAndRescan() {
+        mtpWorker?.terminateCurrent()
         Task.detached(priority: .userInitiated) { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
@@ -658,7 +855,7 @@ final class OMPDeviceStorageManager: ObservableObject {
     }
 
     func loadMTPFolder(device: OMPMTPDevice, storage: OMPMTPStorage, parentId: UInt32, trail: [OMPMTPBreadcrumb]) {
-        guard let helper = mtpHelperPath else { return }
+        guard let worker = mtpWorker else { return }
         let gen = UUID()
         browseGeneration = gen
         browseTarget = .mtp(device: device, storage: storage, parentId: parentId, trail: trail)
@@ -667,16 +864,12 @@ final class OMPDeviceStorageManager: ObservableObject {
         fsFolders = []
         fsMedia = []
         mtpThumbTask?.cancel()
+        mtpThumbTask = nil
 
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let output = Self.runHelperSync(
-                helper,
-                arguments: ["list", device.filter, String(storage.id), String(parentId)],
-                timeout: 25
-            )
-            guard !Task.isCancelled else { return }
-            let parsed = OMPDeviceStorageTools.parseMTPListJSON(output.stdout)
-            await MainActor.run { [weak self] in
+        let cmd = "LIST\t\(device.filter)\t\(storage.id)\t\(parentId)"
+        worker.send(cmd) { [weak self] data, stderrLine in
+            let parsed = OMPDeviceStorageTools.parseMTPListJSON(data)
+            Task { @MainActor [weak self] in
                 guard let self, self.browseGeneration == gen else { return }
                 self.browseLoading = false
                 if let parsed {
@@ -684,7 +877,8 @@ final class OMPDeviceStorageManager: ObservableObject {
                         self.browseError = err
                         self.mtpItems = []
                     } else {
-                        var rows = parsed.entries.filter { $0.isFolder || $0.mediaKind != nil }
+                        let entries = parsed.entries ?? []
+                        var rows = entries.filter { $0.isFolder || $0.mediaKind != nil }
                         rows.sort { a, b in
                             if a.isFolder != b.isFolder { return a.isFolder }
                             return a.name.localizedStandardCompare(b.name) == .orderedAscending
@@ -694,26 +888,33 @@ final class OMPDeviceStorageManager: ObservableObject {
                     }
                 } else {
                     self.mtpItems = []
-                    self.browseError = output.stderr.isEmpty ? "Unable to read MTP folder" : output.stderr
+                    let raw = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let detail = !stderrLine.isEmpty ? stderrLine : (!raw.isEmpty ? String(raw.prefix(200)) : "Unable to read MTP folder")
+                    self.browseError = detail
                 }
             }
         }
     }
 
     private func prefetchMTPThumbnails(device: OMPMTPDevice, items: [OMPMTPItem], generation: UUID) {
-        guard let helper = mtpHelperPath else { return }
-        let candidates = items.filter { !$0.isFolder && $0.hasThumb && ($0.mediaKind == .photos || $0.mediaKind == .video) }.prefix(36)
+        guard let worker = mtpWorker else { return }
+        let candidates = Array(items.filter { !$0.isFolder && $0.hasThumb && ($0.mediaKind == .photos || $0.mediaKind == .video) }.prefix(36))
         guard !candidates.isEmpty else { return }
         let thumbDir = OMPDeviceStorageTools.mtpThumbCacheDirectory()
             .appendingPathComponent(OMPDeviceStorageTools.sanitizeFilename(device.id.replacingOccurrences(of: ":", with: "_")), isDirectory: true)
         try? FileManager.default.createDirectory(at: thumbDir, withIntermediateDirectories: true)
 
-        mtpThumbTask = Task.detached(priority: .utility) { [weak self] in
+        mtpThumbTask = Task { [weak self] in
             for item in candidates {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
+                let stillSame = await MainActor.run { self.browseGeneration == generation && !self.mtpTransferring }
+                guard stillSame else { return }
                 let dest = thumbDir.appendingPathComponent("\(item.id).jpg")
                 if !FileManager.default.fileExists(atPath: dest.path) {
-                    _ = Self.runHelperSync(helper, arguments: ["thumb", device.filter, String(item.id), dest.path], timeout: 6)
+                    let cmd = "THUMB\t\(device.filter)\t\(item.id)\t\(dest.path)"
+                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                        worker.send(cmd) { _, _ in cont.resume() }
+                    }
                 }
                 guard !Task.isCancelled else { return }
                 if let img = NSImage(contentsOf: dest) {
@@ -727,8 +928,10 @@ final class OMPDeviceStorageManager: ObservableObject {
     }
 
     func cancelMTPTransfer() {
-        activeMTPProcess?.terminate()
-        activeMTPProcess = nil
+        mtpTransferToken = UUID()
+        if mtpTransferring {
+            mtpWorker?.terminateCurrent()
+        }
         mtpTransferring = false
         mtpTransferTitle = ""
         mtpTransferProgress = 0
@@ -736,7 +939,6 @@ final class OMPDeviceStorageManager: ObservableObject {
     }
 
     func fetchMTPItemToCache(device: OMPMTPDevice, item: OMPMTPItem, onReady: @escaping (URL) -> Void) {
-        guard let helper = mtpHelperPath else { return }
         let dest = OMPDeviceStorageTools.mtpCachedFileURL(deviceID: device.id, objectID: item.id, filename: item.name)
         let fm = FileManager.default
         if fm.fileExists(atPath: dest.path) {
@@ -747,7 +949,7 @@ final class OMPDeviceStorageManager: ObservableObject {
             }
         }
         try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        downloadMTPFile(helper: helper, device: device, item: item, dest: dest) { [weak self] result in
+        downloadMTPFile(device: device, item: item, dest: dest) { [weak self] result in
             Task.detached(priority: .utility) { OMPDeviceStorageTools.pruneMTPCache() }
             if case .success(let url) = result {
                 onReady(url)
@@ -758,80 +960,55 @@ final class OMPDeviceStorageManager: ObservableObject {
     }
 
     func exportMTPItemToMac(device: OMPMTPDevice, item: OMPMTPItem) {
-        guard let helper = mtpHelperPath else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = item.name
         guard panel.runModal() == .OK, let dest = panel.url else { return }
-        downloadMTPFile(helper: helper, device: device, item: item, dest: dest) { [weak self] result in
+        downloadMTPFile(device: device, item: item, dest: dest) { [weak self] result in
             if case .failure(let err) = result {
                 self?.browseError = err.localizedDescription
             }
         }
     }
 
-    private func downloadMTPFile(helper: String, device: OMPMTPDevice, item: OMPMTPItem, dest: URL, completion: @escaping (Result<URL, Error>) -> Void) {
-        cancelMTPTransfer()
+    private func downloadMTPFile(device: OMPMTPDevice, item: OMPMTPItem, dest: URL, completion: @escaping (Result<URL, Error>) -> Void) {
+        guard let worker = mtpWorker else {
+            completion(.failure(NSError(domain: "OMP.MTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "MTP helper unavailable"])))
+            return
+        }
         mtpThumbTask?.cancel()
+        mtpThumbTask = nil
+        let token = UUID()
+        mtpTransferToken = token
         mtpTransferring = true
         mtpTransferTitle = item.name
         mtpTransferProgress = 0
         mtpTransferDetail = OMPDeviceStorageTools.formatBytes(item.size)
         browseError = ""
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: helper)
-        process.arguments = ["get", device.filter, String(item.id), dest.path]
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        activeMTPProcess = process
-
         let expectedTotal = item.size
-        errPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-            for line in chunk.split(separator: "\n") where line.hasPrefix("PROGRESS ") {
-                let parts = line.split(separator: " ")
-                if parts.count >= 3, let cur = UInt64(parts[1]), let tot = UInt64(parts[2]) {
-                    let denom = tot > 0 ? tot : expectedTotal
-                    let pct = denom > 0 ? min(1, Double(cur) / Double(denom)) : 0
-                    let detail = "\(OMPDeviceStorageTools.formatBytes(cur)) / \(OMPDeviceStorageTools.formatBytes(denom))"
-                    Task { @MainActor [weak self] in
-                        self?.mtpTransferProgress = pct
-                        self?.mtpTransferDetail = detail
-                    }
-                }
-            }
-        }
-
-        process.terminationHandler = { [weak self] proc in
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            let stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let parsed = try? JSONDecoder().decode(OMPMTPTransferResponse.self, from: stdoutData)
+        let cmd = "GET\t\(device.filter)\t\(item.id)\t\(dest.path)"
+        worker.send(cmd, progress: { [weak self] cur, tot in
+            let denom = tot > 0 ? tot : expectedTotal
+            let pct = denom > 0 ? min(1, Double(cur) / Double(denom)) : 0
+            let detail = "\(OMPDeviceStorageTools.formatBytes(cur)) / \(OMPDeviceStorageTools.formatBytes(denom))"
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasCurrent = (self.activeMTPProcess === proc)
-                if wasCurrent {
-                    self.activeMTPProcess = nil
-                    self.mtpTransferring = false
-                    self.mtpTransferProgress = 1
-                }
-                if proc.terminationStatus == 0, parsed?.ok == true, FileManager.default.fileExists(atPath: dest.path) {
+                guard let self, self.mtpTransferToken == token else { return }
+                self.mtpTransferProgress = pct
+                self.mtpTransferDetail = detail
+            }
+        }) { [weak self] data, stderrLine in
+            let parsed = try? JSONDecoder().decode(OMPMTPTransferResponse.self, from: data)
+            Task { @MainActor [weak self] in
+                guard let self, self.mtpTransferToken == token else { return }
+                self.mtpTransferring = false
+                self.mtpTransferProgress = 1
+                if parsed?.ok == true, FileManager.default.fileExists(atPath: dest.path) {
                     completion(.success(dest))
-                } else if wasCurrent {
-                    let msg = parsed?.error ?? "MTP transfer failed"
-                    completion(.failure(NSError(domain: "OMP.MTP", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: msg])))
+                } else {
+                    let msg = parsed?.error ?? (!stderrLine.isEmpty ? stderrLine : "MTP transfer failed")
+                    completion(.failure(NSError(domain: "OMP.MTP", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])))
                 }
             }
-        }
-
-        do {
-            try process.run()
-        } catch {
-            activeMTPProcess = nil
-            mtpTransferring = false
-            completion(.failure(error))
         }
     }
 
@@ -839,31 +1016,5 @@ final class OMPDeviceStorageManager: ObservableObject {
         try? FileManager.default.removeItem(at: OMPDeviceStorageTools.mtpCacheDirectory())
         try? FileManager.default.removeItem(at: OMPDeviceStorageTools.mtpThumbCacheDirectory())
         mtpThumbs.removeAll()
-    }
-
-    private static func runHelperSync(_ executable: String, arguments: [String], timeout: TimeInterval) -> (status: Int32, stdout: Data, stderr: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = arguments
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        p.standardOutput = outPipe
-        p.standardError = errPipe
-        do {
-            try p.run()
-        } catch {
-            return (-1, Data(), error.localizedDescription)
-        }
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + timeout)
-        timer.setEventHandler {
-            if p.isRunning { p.terminate() }
-        }
-        timer.resume()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        timer.cancel()
-        return (p.terminationStatus, outData, String(data: errData, encoding: .utf8) ?? "")
     }
 }

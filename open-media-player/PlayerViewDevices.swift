@@ -12,8 +12,13 @@ extension PlayerView {
             if !deviceStorage.browseError.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(deviceStorage.browseError).font(.caption).lineLimit(2)
+                    Text(deviceStorage.browseError).font(.caption).lineLimit(3)
                     Spacer()
+                    if case .mtp = deviceStorage.browseTarget {
+                        Button(strings.text("Release macOS Camera process")) {
+                            deviceStorage.releaseCameraDaemonAndRescan()
+                        }.controlSize(.small)
+                    }
                     Button { deviceStorage.browseError = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                     }.buttonStyle(.plain)
@@ -67,9 +72,20 @@ extension PlayerView {
                 } label: {
                     Label(strings.text("Connect LAN"), systemImage: "network")
                 }
-            } else if case .volume(_, let path) = deviceStorage.browseTarget {
+            } else if case .volume(let volume, let path) = deviceStorage.browseTarget {
                 Button {
-                    state.addScanFolder(path.path)
+                    _ = deviceStorage.chooseFolderOnVolume(volume, startingAt: path)
+                } label: {
+                    Label(strings.text("Choose folder…"), systemImage: "folder.badge.questionmark")
+                }
+                Button {
+                    if path.standardizedFileURL.path == "/" {
+                        if let chosen = deviceStorage.chooseFolderOnVolume(volume, startingAt: volume.url) {
+                            state.addScanFolder(chosen.path)
+                        }
+                    } else {
+                        state.addScanFolder(path.path)
+                    }
                 } label: {
                     Label(strings.text("Add to library"), systemImage: "folder.badge.plus")
                 }
@@ -79,8 +95,30 @@ extension PlayerView {
                 } label: {
                     Label(strings.text("Play"), systemImage: "play.fill")
                 }.disabled(playable.isEmpty)
-            } else if case .mtp = deviceStorage.browseTarget {
+            } else if case .mtp(let device, let storage, _, let trail) = deviceStorage.browseTarget {
+                let subfolders = deviceStorage.mtpItems.filter { $0.isFolder }
+                if !subfolders.isEmpty || trail.count > 1 {
+                    Menu {
+                        if trail.count > 1 {
+                            ForEach(Array(trail.dropLast().enumerated()), id: \.element.id) { idx, crumb in
+                                Button(strings.text("Go to {0}", crumb.name)) {
+                                    deviceStorage.navigateMTPBreadcrumb(device: device, storage: storage, to: idx, currentTrail: trail)
+                                }
+                            }
+                            if !subfolders.isEmpty { Divider() }
+                        }
+                        ForEach(subfolders) { folder in
+                            Button(folder.name) {
+                                deviceStorage.openMTPFolder(device: device, storage: storage, folder: folder, currentTrail: trail)
+                            }
+                        }
+                    } label: {
+                        Label(strings.text("Choose folder…"), systemImage: "folder")
+                    }
+                    .menuStyle(.borderlessButton)
+                }
                 Menu {
+                    Button(strings.text("Disconnect MTP")) { deviceStorage.disconnectMTP() }
                     Button(strings.text("Clear MTP cache")) { deviceStorage.clearMTPCache() }
                     Button(strings.text("Release macOS Camera process")) { deviceStorage.releaseCameraDaemonAndRescan() }
                 } label: {
@@ -304,6 +342,11 @@ extension PlayerView {
                                             ))
                                             .font(.caption2).foregroundStyle(.secondary)
                                         }
+                                        HStack {
+                                            Label(strings.text("Browse folders"), systemImage: "folder").font(.caption).foregroundStyle(accent)
+                                            Spacer()
+                                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                                        }
                                     }
                                     .padding(12)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -380,17 +423,17 @@ extension PlayerView {
             }
             .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled: effectsEnabled))
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    _ = deviceStorage.chooseFolderOnVolume(volume)
+                } label: {
+                    Label(strings.text("Choose folder…"), systemImage: "folder.badge.questionmark").font(.caption)
+                }.controlSize(.small)
+
                 Button {
                     deviceStorage.openVolume(volume)
                 } label: {
                     Label(strings.text("Browse"), systemImage: "folder").font(.caption)
-                }.controlSize(.small)
-
-                Button {
-                    state.addScanFolder(volume.url.path)
-                } label: {
-                    Label(strings.text("Add to library"), systemImage: "plus.circle").font(.caption)
                 }.controlSize(.small)
 
                 Spacer(minLength: 0)
@@ -413,8 +456,17 @@ extension PlayerView {
         .background(libraryCardFill(), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(accent.opacity(0.18), lineWidth: 1).allowsHitTesting(false))
         .contextMenu {
+            Button(strings.text("Choose folder…")) { _ = deviceStorage.chooseFolderOnVolume(volume) }
             Button(strings.text("Browse")) { deviceStorage.openVolume(volume) }
-            Button(strings.text("Add to library")) { state.addScanFolder(volume.url.path) }
+            Button(strings.text("Add to library")) {
+                if volume.url.standardizedFileURL.path == "/" {
+                    if let chosen = deviceStorage.chooseFolderOnVolume(volume) {
+                        state.addScanFolder(chosen.path)
+                    }
+                } else {
+                    state.addScanFolder(volume.url.path)
+                }
+            }
             Button(strings.text("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([volume.url]) }
             if volume.ejectable {
                 Divider()
@@ -554,23 +606,34 @@ extension PlayerView {
                 OMPScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !folders.isEmpty {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 8)], spacing: 8) {
+                            Text(strings.text("Folders")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 8)], spacing: 8) {
                                 ForEach(folders) { folder in
-                                    Button {
-                                        deviceStorage.loadVolumeFolder(volume, path: folder.url)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: "folder.fill").foregroundStyle(accent)
-                                            Text(folder.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                                            Spacer(minLength: 0)
-                                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Button {
+                                            deviceStorage.loadVolumeFolder(volume, path: folder.url)
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: "folder.fill").foregroundStyle(accent)
+                                                Text(folder.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                                                Spacer(minLength: 0)
+                                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                                            }
+                                            .contentShape(Rectangle())
                                         }
-                                        .padding(9)
-                                        .background(libraryCardFill(), in: RoundedRectangle(cornerRadius: 8))
-                                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.14), lineWidth: 1).allowsHitTesting(false))
-                                        .contentShape(Rectangle())
+                                        .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled: effectsEnabled))
+
+                                        Button {
+                                            state.addScanFolder(folder.url.path)
+                                        } label: {
+                                            Image(systemName: "plus.circle").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(strings.text("Add to library"))
                                     }
-                                    .buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled: effectsEnabled))
+                                    .padding(9)
+                                    .background(libraryCardFill(), in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.14), lineWidth: 1).allowsHitTesting(false))
                                     .contextMenu {
                                         Button(strings.text("Browse")) { deviceStorage.loadVolumeFolder(volume, path: folder.url) }
                                         Button(strings.text("Add to library")) { state.addScanFolder(folder.url.path) }
@@ -581,6 +644,9 @@ extension PlayerView {
                         }
 
                         if !media.isEmpty {
+                            if !folders.isEmpty {
+                                Text(strings.text("Media files")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
                             if gridView {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170 * CGFloat(safeFileDensity)), spacing: 10)], spacing: 10) {
                                     ForEach(media) { item in
@@ -684,7 +750,13 @@ extension PlayerView {
                 OMPScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if !folders.isEmpty {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 8)], spacing: 8) {
+                            HStack {
+                                Text(strings.text("Folders")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                if files.isEmpty {
+                                    Text("· " + strings.text("Select a folder to browse media")).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 8)], spacing: 8) {
                                 ForEach(folders) { folder in
                                     Button {
                                         deviceStorage.openMTPFolder(device: device, storage: storage, folder: folder, currentTrail: trail)
@@ -695,7 +767,7 @@ extension PlayerView {
                                             Spacer(minLength: 0)
                                             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                                         }
-                                        .padding(9)
+                                        .padding(10)
                                         .background(libraryCardFill(), in: RoundedRectangle(cornerRadius: 8))
                                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(accent.opacity(0.14), lineWidth: 1).allowsHitTesting(false))
                                         .contentShape(Rectangle())
@@ -706,6 +778,9 @@ extension PlayerView {
                         }
 
                         if !files.isEmpty {
+                            if !folders.isEmpty {
+                                Text(strings.text("Media files")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
                             if gridView {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170 * CGFloat(safeFileDensity)), spacing: 10)], spacing: 10) {
                                     ForEach(files) { item in
