@@ -227,9 +227,10 @@ enum OMPChannelFolders {
     }
 }
 enum OMPRepeatMode:Int,CaseIterable {
-    case off=0,all,one
-    var next:Self{Self(rawValue:(rawValue+1)%3) ?? .off}
-    var label:String{switch self{case .off:return "Repeat off";case .all:return "Repeat all";case .one:return "Repeat one"}}
+    case off=0,all,one,stopAfterCurrent
+    var next:Self{Self(rawValue:(rawValue+1)%Self.allCases.count) ?? .off}
+    var label:String{switch self{case .off:return "Repeat off";case .all:return "Repeat all";case .one:return "Repeat one";case .stopAfterCurrent:return "Stop after current"}}
+    var symbol:String{switch self{case .one:return "repeat.1";case .stopAfterCurrent:return "stop.circle";default:return "repeat"}}
 }
 // Display-only transform. Coordinates are in view points, positive Y down.
 // One navigation action per physical swipe. Momentum cannot trigger a second item.
@@ -429,6 +430,7 @@ final class OMPNormalizedSearchIndex{
 }
 enum LibraryTools {
     static func nextEntry(_ entries:[MediaEntry],current:MediaEntry,repeatMode:OMPRepeatMode,automatic:Bool,mixed:Bool=false)->MediaEntry?{
+        if automatic && repeatMode == .stopAfterCurrent{return nil}
         if automatic && repeatMode == .one{return current}
         let list=entries.filter{mixed || $0.kind==current.kind}
         guard let index=list.firstIndex(where:{$0.id==current.id}) else{return list.first}
@@ -567,25 +569,37 @@ enum LibraryTools {
         return entries.filter { (mixed || $0.kind == current.kind) && $0.id != current.id && seen.insert($0.id).inserted }
     }
     static func normalized(_ text:String)->String {
-        text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"đ",with:"d")
+        // ASCII needs only case folding; avoid Foundation Unicode folding and
+        // the Vietnamese letter replacement on this common search path.
+        // Non-ASCII input retains the complete reference normalization.
+        if text.utf8.allSatisfy({$0<128}){return text.lowercased()}
+        return text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"đ",with:"d")
     }
     // One insertion, deletion, substitution or adjacent transposition.
     private static func oneTypo(_ lhs:String,_ rhs:String)->Bool {
-        let a=Array(lhs), b=Array(rhs)
-        guard abs(a.count-b.count)<=1 else{return false}
-        if a.count==b.count {
-            var differences:[Int]=[]
-            for i in a.indices where a[i] != b[i]{differences.append(i);if differences.count>2{return false}}
-            if differences.count<=1{return true}
-            let i=differences[0],j=differences[1]
-            return j==i+1 && a[i]==b[j] && a[j]==b[i]
+        // Compare grapheme clusters directly; avoid allocating two Character
+        // arrays and a difference-index array for every fuzzy candidate.
+        let leftCount=lhs.count,rightCount=rhs.count
+        guard abs(leftCount-rightCount)<=1 else{return false}
+        if leftCount==rightCount{
+            var a=lhs.makeIterator(),b=rhs.makeIterator()
+            while let x=a.next(),let y=b.next(){
+                if x==y{continue}
+                guard let nextX=a.next(),let nextY=b.next() else{return true}
+                if nextX != nextY && (x != nextY || y != nextX){return false}
+                while let tailX=a.next(),let tailY=b.next(){if tailX != tailY{return false}}
+                return true
+            }
+            return true
         }
-        let short=a.count<b.count ? a:b, long=a.count<b.count ? b:a
-        var i=0,j=0,skipped=false
-        while i<short.count && j<long.count{
-            if short[i]==long[j]{i+=1;j+=1}
-            else if skipped{return false}
-            else{skipped=true;j+=1}
+        var short=(leftCount<rightCount ? lhs:rhs).makeIterator()
+        var long=(leftCount<rightCount ? rhs:lhs).makeIterator()
+        var skipped=false
+        while let x=short.next(){
+            guard let y=long.next() else{return false}
+            if x==y{continue}
+            guard !skipped,let next=long.next(),x==next else{return false}
+            skipped=true
         }
         return true
     }
@@ -597,12 +611,13 @@ enum LibraryTools {
         fileprivate let abbreviation:String
         fileprivate let abbreviationLength:Int
         fileprivate let checksInitials:Bool
+        fileprivate let asciiParts:[[UInt8]]?
     }
     static func prepareSearch(_ query:String)->PreparedSearch{
         let needle=normalized(query).trimmingCharacters(in:.whitespacesAndNewlines)
         let parts=needle.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
         let abbreviation=parts.joined()
-        return PreparedSearch(needle:needle,parts:parts,abbreviation:abbreviation,abbreviationLength:abbreviation.count,checksInitials:parts.count==1 || parts.allSatisfy{$0.count==1})
+        return PreparedSearch(needle:needle,parts:parts,abbreviation:abbreviation,abbreviationLength:abbreviation.count,checksInitials:parts.count==1 || parts.allSatisfy{$0.count==1},asciiParts:abbreviation.utf8.allSatisfy({$0<128}) ? parts.map{Array($0.utf8)}:nil)
     }
     // 0 = literal/initial match, 1 = one likely typo, nil = unrelated.
     static func matchRank(_ text:String,_ query:String)->Int? {
@@ -724,10 +739,72 @@ enum LibraryTools {
         #endif
         return texts.map{matchRankCandidate($0,query,useRust:scalarRust)}
     }
+    // Compare an ASCII word or initials window without building a String.
+    private static func oneASCIIInitialTypo(_ haystack:[UInt8],start:Int,length:Int,_ needle:[UInt8])->Bool{
+        let n=needle.count
+        guard abs(length-n)<=1 else{return false}
+        var i=0,j=0
+        while i<length && j<n && haystack[start+i]==needle[j]{i+=1;j+=1}
+        if i==length || j==n{return true}
+        if length==n{
+            if i+1<length && haystack[start+i+1] != needle[j+1]{
+                guard haystack[start+i]==needle[j+1],haystack[start+i+1]==needle[j] else{return false}
+                i+=2;j+=2
+            }else{i+=1;j+=1}
+        }else if length>n{i+=1}else{j+=1}
+        while i<length && j<n{
+            guard haystack[start+i]==needle[j] else{return false}
+            i+=1;j+=1
+        }
+        return i==length && j==n
+    }
+    // A normalized ASCII roster row can use byte spans instead of allocating
+    // a String for every path component. Unicode keeps the reference matcher.
+    private static func asciiWordRank(_ bytes:[UInt8],_ parts:[[UInt8]],_ query:PreparedSearch)->Int?{
+        var words=[Range<Int>]()
+        var start:Int?=nil
+        for (i,b) in bytes.enumerated(){
+            let word=(b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122)
+            if word{if start==nil{start=i}}
+            else if let s=start{words.append(s..<i);start=nil}
+        }
+        if let s=start{words.append(s..<bytes.count)}
+        guard !words.isEmpty else{return nil}
+        if query.checksInitials{
+            let initials=words.map{bytes[$0.lowerBound]},needle=parts.flatMap{$0}
+            if needle.count>=2 && needle.count<=initials.count{
+                for i in 0...(initials.count-needle.count){
+                    if initials[i..<(i+needle.count)].elementsEqual(needle){return 0}
+                }
+            }
+            if needle.count>=4 && needle.count<=32{
+                for length in (needle.count-1)...(needle.count+1) where length<=initials.count{
+                    for i in 0...(initials.count-length){
+                        if oneASCIIInitialTypo(initials,start:i,length:length,needle){return 1}
+                    }
+                }
+            }
+        }
+        guard parts.count<=words.count,query.abbreviationLength>=4 else{return nil}
+        for i in 0...(words.count-parts.count){
+            var errors=0,valid=true
+            for (offset,part) in parts.enumerated(){
+                let word=words[i+offset]
+                if bytes[word].elementsEqual(part){continue}
+                if errors==0 && part.count>=3 && word.count>=3 && oneASCIIInitialTypo(bytes,start:word.lowerBound,length:word.count,part){errors+=1}
+                else{valid=false;break}
+            }
+            if valid{return errors}
+        }
+        return nil
+    }
     private static func matchRankReference(_ haystack:String,_ query:PreparedSearch)->Int? {
         if haystack.contains(query.needle){return 0}
         let parts=query.parts
         guard !parts.isEmpty else{return nil}
+        if let asciiParts=query.asciiParts,haystack.utf8.allSatisfy({$0<128}){
+            return asciiWordRank(Array(haystack.utf8),asciiParts,query)
+        }
         let words=haystack.split(whereSeparator:{ !$0.isLetter && !$0.isNumber }).map(String.init)
         guard !words.isEmpty else{return nil}
         if query.checksInitials{
@@ -736,10 +813,19 @@ enum LibraryTools {
             if query.abbreviationLength>=2 && initials.contains(abbreviation){return 0}
             // Short acronyms are too ambiguous for fuzzy matching.
             if query.abbreviationLength>=4 && query.abbreviationLength<=32{
-                for length in (query.abbreviationLength-1)...(query.abbreviationLength+1) where length<=words.count{
-                    for start in 0...(words.count-length){
-                        let candidate=String(words[start..<(start+length)].compactMap{$0.first})
-                        if oneTypo(candidate,abbreviation){return 1}
+                if initials.utf8.allSatisfy({$0<128}),abbreviation.utf8.allSatisfy({$0<128}){
+                    let bytes=Array(initials.utf8),needle=Array(abbreviation.utf8)
+                    for length in (needle.count-1)...(needle.count+1) where length<=bytes.count{
+                        for start in 0...(bytes.count-length){
+                            if oneASCIIInitialTypo(bytes,start:start,length:length,needle){return 1}
+                        }
+                    }
+                }else{
+                    for length in (query.abbreviationLength-1)...(query.abbreviationLength+1) where length<=words.count{
+                        for start in 0...(words.count-length){
+                            let candidate=String(words[start..<(start+length)].compactMap{$0.first})
+                            if oneTypo(candidate,abbreviation){return 1}
+                        }
                     }
                 }
             }

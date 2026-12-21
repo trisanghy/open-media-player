@@ -15,13 +15,13 @@ APP_VERSION="$(/bin/bash ./version.sh "$SOURCE_SHA")"
 echo "Building Open Media Player $APP_VERSION ($SOURCE_SHA)"
 # Parse first-party Swift sources before extracting dependencies.
 # Catch compact enum comparisons that the Swift parser can accept but type checking rejects.
-if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift; then
+if grep -nE '(==|!=)\.[A-Za-z_]' MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift DeviceStorage.swift OpenMediaPlayer.swift PlayerArtworkState.swift PlayerBenchmark.swift PlayerCredits.swift PlayerInputBridge.swift PlayerLocalLyrics.swift PlayerLyricsCommunity.swift PlayerMediaGestures.swift PlayerNativeVideo.swift PlayerPiP.swift PlayerState.swift PlayerStateAudio.swift PlayerStateEnrichment.swift PlayerStateFiles.swift PlayerStateLibrary.swift PlayerStateMetadata.swift PlayerStatePhotos.swift PlayerStatePlayback.swift PlayerStateStartup.swift PlayerStateVideo.swift PlayerTVOutput.swift PlayerView.swift PlayerViewBenchmarkA.swift PlayerViewBenchmarkB.swift PlayerViewDevices.swift PlayerViewFullscreen.swift PlayerViewGestures.swift PlayerViewLibrary.swift PlayerViewLibraryActions.swift PlayerViewLifecycle.swift PlayerViewMenus.swift PlayerViewNavigation.swift PlayerViewPreferences.swift PlayerViewPresentation.swift PlayerViewShell.swift PlayerViewSongEditor.swift PlayerViewSupport.swift PlayerViewTransportSettings.swift PlayerWindowSupport.swift; then
   echo "ERROR: Swift enum comparisons require spaces around == or !=." >&2
   exit 1
 fi
 echo "OMP_BUILD_STAGE 47 Kiểm tra cú pháp Swift"
 echo "Checking Swift source syntax..."
-xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift
+xcrun swiftc -frontend -parse -swift-version 5 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift DeviceStorage.swift OpenMediaPlayer.swift PlayerArtworkState.swift PlayerBenchmark.swift PlayerCredits.swift PlayerInputBridge.swift PlayerLocalLyrics.swift PlayerLyricsCommunity.swift PlayerMediaGestures.swift PlayerNativeVideo.swift PlayerPiP.swift PlayerState.swift PlayerStateAudio.swift PlayerStateEnrichment.swift PlayerStateFiles.swift PlayerStateLibrary.swift PlayerStateMetadata.swift PlayerStatePhotos.swift PlayerStatePlayback.swift PlayerStateStartup.swift PlayerStateVideo.swift PlayerTVOutput.swift PlayerView.swift PlayerViewBenchmarkA.swift PlayerViewBenchmarkB.swift PlayerViewDevices.swift PlayerViewFullscreen.swift PlayerViewGestures.swift PlayerViewLibrary.swift PlayerViewLibraryActions.swift PlayerViewLifecycle.swift PlayerViewMenus.swift PlayerViewNavigation.swift PlayerViewPreferences.swift PlayerViewPresentation.swift PlayerViewShell.swift PlayerViewSongEditor.swift PlayerViewSupport.swift PlayerViewTransportSettings.swift PlayerWindowSupport.swift
 echo "BUILD_TIMING swift_parse_seconds=$((SECONDS-phase_started))"
 phase_started=$SECONDS
 
@@ -204,14 +204,14 @@ prepare_rust_search(){
     rust_version="$("$rustc_path" -vV)" || rust_version=""
     rust_libdir="$("$rustc_path" --print target-libdir --target "$target")" || rust_libdir=""
     if [[ -n "$rust_version" && -d "$rust_libdir" ]]; then
-      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v4' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
+      rust_key="$({ printf '%s\n' 'omp-rust-hybrid-cache-v5' "$rustc_path" "$rust_version" "$rust_libdir" "$SDK" "$target" 'macos13.0 opt-level=3 panic=abort swift5 -O' "${DEVELOPER_DIR:-}"; xcrun swiftc --version; xcrun clang --version; xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true; shasum -a 256 build.sh validate-rust-report.py RustSearchCore.rs RustSearchBenchmark.swift MediaLibrary.swift MediaEnrichment.swift FrameOutput.h; } | shasum -a 256 | awk '{print $1}')" || rust_key=""
       if [[ "$rust_key" =~ ^[a-f0-9]{64}$ ]]; then
         rust_cache="$fast/rust-hybrid-$arch"
         if [[ -f "$rust_cache/key" && "$(cat "$rust_cache/key")" == "$rust_key" &&
               -s "$rust_cache/libomp_rust_search.a" && -s "$rust_cache/report.json" &&
               -s "$rust_cache/native-libs.txt" && -s "$rust_cache/SHA256SUMS" ]] &&
            (cd "$rust_cache" && shasum -a 256 -c SHA256SUMS >/dev/null 2>&1) &&
-           grep -Eq '"status"[[:space:]]*:[[:space:]]*"AB_COMPLETE"' "$rust_cache/report.json"; then
+           python3 validate-rust-report.py "$rust_cache/report.json"; then
           archive="$rust_cache/libomp_rust_search.a"
           native_libs="$(cat "$rust_cache/native-libs.txt")"
           cp "$rust_cache/report.json" "$report"
@@ -261,15 +261,22 @@ prepare_rust_search(){
   if ! xcrun swiftc -target "$arch-apple-macos13.0" -sdk "$SDK" -swift-version 5 -O -parse-as-library -D OMP_RUST_SEARCH -import-objc-header FrameOutput.h MediaLibrary.swift MediaEnrichment.swift RustSearchBenchmark.swift "${link_flags[@]}" -o dist/omp-rust-search-check > "$native_log.swift" 2>&1; then
     printf '%s\n' '{"status":"RUST_SWIFT_LINK_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: RUST_SWIFT_LINK_FAILED; using Swift"
-    tail -20 "$native_log.swift" || true
+    tail -80 "$native_log.swift" || true
     return 0
   fi
   swift_s=$((SECONDS-phase_start))
   echo "OMP_BUILD_STAGE 61 Đối chiếu Rust và Swift A/B"
   phase_start=$SECONDS
-  if ! dist/omp-rust-search-check "$report"; then
+  if ! dist/omp-rust-search-check "$report" > "$native_log.ab" 2>&1; then
+    tail -80 "$native_log.ab" || true
     printf '%s\n' '{"status":"PARITY_FAILED"}' > "$report"
     echo "OMP_RUST_SEARCH: PARITY_FAILED; using Swift"
+    return 0
+  fi
+  cat "$native_log.ab"
+  if ! python3 validate-rust-report.py "$report"; then
+    printf '%s\n' '{"status":"PARITY_REPORT_INVALID"}' > "$report"
+    echo "OMP_RUST_SEARCH: PARITY_REPORT_INVALID; using Swift"
     return 0
   fi
   ab_s=$((SECONDS-phase_start))
@@ -308,6 +315,21 @@ OMP_RUST_REPORT
   echo "BUILD_TIMING rust_search_cache=$cache_hit rust_compile_seconds=$rust_s swift_parity_compile_seconds=$swift_s parity_ab_seconds=$ab_s rust_prepare_total_seconds=$total_s"
   echo "OMP_RUST_SEARCH: Native Rust modules A/B evaluated (cache=$cache_hit, link=$rust_engine)"
 }
+# Native Self Optimize CI must prove the benchmark completed before compiling
+# the app. Local installs retain Swift fallback; a valid report may reject
+# individual Rust modules for parity or performance without failing CI.
+require_rust_report(){
+  local arch="$1" report="$APP/Contents/Resources/omp-rust-search-$1.json"
+  [[ "$arch" == "$HOST_ARCH" ]] || return 0
+  if [[ "${OMP_REQUIRE_RUST_AB:-0}" != 1 && ( "${CI:-false}" != true || "${GITHUB_REF:-}" != refs/heads/experiment/open-media-player-self-optimize ) ]]; then
+    return 0
+  fi
+  if ! python3 validate-rust-report.py "$report"; then
+    echo "ERROR: Native Self Optimize CI requires a completed Rust A/B report; refusing preview." >&2
+    return 1
+  fi
+  echo "OMP_RUST_GATE: complete validated A/B report"
+}
 # Reuse a first-party object only for an exact source/toolchain/architecture key.
 compile_frame_output(){
   local arch="$1" target="$2" out="$3" key dir obj expected actual reusable
@@ -337,11 +359,76 @@ compile_frame_output(){
     cp "$reusable/FrameOutput.o" "$reusable/component.key" "$reusable/component.sha256" "$dir/"
   fi
 }
+# Compile and cache the standalone native macOS IOKit MTP helper (android-file-transfer-linux, LGPL-2.1).
+compile_mtp_helper(){
+  local arch="$1" target="$2" out="$3" key dir bin expected actual reusable mtp_dir
+  mtp_dir="vendor/aft-mtp"
+  key="$({ printf '%s\n' 'omp-mtp-helper-v1' "$target" "$SDK" '-std=c++17 -O2'; xcrun clang++ --version; xcrun --sdk macosx --show-sdk-build-version; find "$mtp_dir" -type f \( -name '*.cpp' -o -name '*.h' \) | sort | xargs shasum -a 256; } | shasum -a 256 | awk '{print $1}')"
+  reusable="dist/build-reuse/mtp-helper/$arch"
+  if [[ "${OMP_REUSE_COMPONENTS:-1}" == 1 ]]; then
+    for dir in "previews-local/build-reuse/mtp-helper/$arch" "${OMP_CI_COMPONENT_CACHE:-$WORK}/mtp-helper/$arch"; do
+      bin="$dir/omp-mtp-helper"
+      [[ -x "$bin" && "$(cat "$dir/component.key" 2>/dev/null || true)" == "$key" && -s "$dir/component.sha256" ]] || continue
+      expected="$(cat "$dir/component.sha256")"
+      actual="$(shasum -a 256 "$bin" | awk '{print $1}')"
+      if [[ "$expected" == "$actual" ]] && lipo "$bin" -verify_arch "$arch" >/dev/null 2>&1; then
+        cp "$bin" "$out"
+        chmod +x "$out"
+        echo "CACHE HIT: exact omp-mtp-helper ($dir)"
+        break
+      fi
+    done
+  fi
+  if [[ ! -x "$out" ]]; then
+    echo "OMP_BUILD_STAGE 62 Biên dịch MTP native (IOKit)"
+    xcrun clang++ -target "$target" -isysroot "$SDK" -std=c++17 -O2 -pthread \
+      -D_LARGEFILE_SOURCE=1 -D_FILE_OFFSET_BITS=64 \
+      -I"$mtp_dir" -I"$mtp_dir/mtp/backend/darwin" -I"$mtp_dir/mtp/backend/posix" \
+      -framework IOKit -framework CoreFoundation \
+      "$mtp_dir/omp_mtp_helper.cpp" \
+      "$mtp_dir/mtp/ByteArray.cpp" \
+      "$mtp_dir/mtp/log.cpp" \
+      "$mtp_dir/mtp/version.cpp" \
+      "$mtp_dir/mtp/ptp/DataTypeCode.cpp" \
+      "$mtp_dir/mtp/ptp/Device.cpp" \
+      "$mtp_dir/mtp/ptp/DeviceProperty.cpp" \
+      "$mtp_dir/mtp/ptp/EventCode.cpp" \
+      "$mtp_dir/mtp/ptp/Messages.cpp" \
+      "$mtp_dir/mtp/ptp/ObjectFormat.cpp" \
+      "$mtp_dir/mtp/ptp/ObjectProperty.cpp" \
+      "$mtp_dir/mtp/ptp/OperationCode.cpp" \
+      "$mtp_dir/mtp/ptp/PipePacketer.cpp" \
+      "$mtp_dir/mtp/ptp/Response.cpp" \
+      "$mtp_dir/mtp/ptp/Session.cpp" \
+      "$mtp_dir/mtp/usb/DeviceBusyException.cpp" \
+      "$mtp_dir/mtp/usb/BulkPipe.cpp" \
+      "$mtp_dir/mtp/usb/Request.cpp" \
+      "$mtp_dir/mtp/backend/posix/FileHandler.cpp" \
+      "$mtp_dir/mtp/backend/posix/Exception.cpp" \
+      "$mtp_dir/mtp/backend/darwin/usb/Context.cpp" \
+      "$mtp_dir/mtp/backend/darwin/usb/Device.cpp" \
+      "$mtp_dir/mtp/backend/darwin/usb/DeviceDescriptor.cpp" \
+      "$mtp_dir/mtp/backend/darwin/usb/Exception.cpp" \
+      "$mtp_dir/mtp/backend/darwin/usb/Interface.cpp" \
+      -o "$out"
+    chmod +x "$out"
+  fi
+  mkdir -p "$reusable"
+  cp "$out" "$reusable/omp-mtp-helper"
+  printf '%s\n' "$key" > "$reusable/component.key"
+  shasum -a 256 "$out" | awk '{print $1}' > "$reusable/component.sha256"
+  if [[ -n "${OMP_CI_COMPONENT_CACHE:-}" ]]; then
+    dir="$OMP_CI_COMPONENT_CACHE/mtp-helper/$arch"
+    mkdir -p "$dir"
+    cp "$reusable/omp-mtp-helper" "$reusable/component.key" "$reusable/component.sha256" "$dir/"
+  fi
+}
 # Keep separate objects and Swift executables for each architecture.
 if [[ -n "$fast" ]]; then
   # Stable source paths and mtimes are required by Swift's incremental driver.
   # Keep only one generation of five Swift files and the Objective-C bridge.
   prepare_rust_search "$BUILD_ARCH"
+  require_rust_report "$BUILD_ARCH"
   compile_dir="$compiler/inputs"
   # Link inputs are part of executable identity. Do not trust Swift's
   # incremental driver to notice an independently rebuilt static archive.
@@ -350,13 +437,14 @@ if [[ -n "$fast" ]]; then
   mkdir -p "$compile_dir"
   printf '%s\n' "$rust_engine" > "$compile_dir/rust-engine"
   printf '%s\n' "$link_key" > "$compile_dir/link-key"
-  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; do
+  for file in MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift DeviceStorage.swift OpenMediaPlayer.swift PlayerArtworkState.swift PlayerBenchmark.swift PlayerCredits.swift PlayerInputBridge.swift PlayerLocalLyrics.swift PlayerLyricsCommunity.swift PlayerMediaGestures.swift PlayerNativeVideo.swift PlayerPiP.swift PlayerState.swift PlayerStateAudio.swift PlayerStateEnrichment.swift PlayerStateFiles.swift PlayerStateLibrary.swift PlayerStateMetadata.swift PlayerStatePhotos.swift PlayerStatePlayback.swift PlayerStateStartup.swift PlayerStateVideo.swift PlayerTVOutput.swift PlayerView.swift PlayerViewBenchmarkA.swift PlayerViewBenchmarkB.swift PlayerViewDevices.swift PlayerViewFullscreen.swift PlayerViewGestures.swift PlayerViewLibrary.swift PlayerViewLibraryActions.swift PlayerViewLifecycle.swift PlayerViewMenus.swift PlayerViewNavigation.swift PlayerViewPreferences.swift PlayerViewPresentation.swift PlayerViewShell.swift PlayerViewSongEditor.swift PlayerViewSupport.swift PlayerViewTransportSettings.swift PlayerWindowSupport.swift FrameOutput.h FrameOutput.m; do
     if ! cmp -s "$file" "$compile_dir/$file"; then cp "$file" "$compile_dir/$file"; fi
   done
   # The framework and C object paths are stable too.
   arch="$BUILD_ARCH"
   target="$arch-apple-macos13.0"
   compile_frame_output "$arch" "$target" "$compile_dir/FrameOutput.o"
+  compile_mtp_helper "$arch" "$target" "dist/omp-mtp-helper-$arch"
   cat > "$compile_dir/output-map.json" <<'OMP_MAP'
 {
   "": {"swift-dependencies":"master.swiftdeps"},
@@ -364,14 +452,85 @@ if [[ -n "$fast" ]]; then
   "MediaEnrichment.swift":{"object":"MediaEnrichment.o","swift-dependencies":"MediaEnrichment.swiftdeps"},
   "Localization.swift":{"object":"Localization.o","swift-dependencies":"Localization.swiftdeps"},
   "Spectrum.swift":{"object":"Spectrum.o","swift-dependencies":"Spectrum.swiftdeps"},
-  "OpenMediaPlayer.swift":{"object":"OpenMediaPlayer.o","swift-dependencies":"OpenMediaPlayer.swiftdeps"}
+  "PopupTheme.swift":{"object":"PopupTheme.o","swift-dependencies":"PopupTheme.swiftdeps"},
+  "NativeScroll.swift":{"object":"NativeScroll.o","swift-dependencies":"NativeScroll.swiftdeps"},
+  "SettingsPresentation.swift":{"object":"SettingsPresentation.o","swift-dependencies":"SettingsPresentation.swiftdeps"},
+  "VersionUpdater.swift":{"object":"VersionUpdater.o","swift-dependencies":"VersionUpdater.swiftdeps"},
+  "LyricsPresentation.swift":{"object":"LyricsPresentation.o","swift-dependencies":"LyricsPresentation.swiftdeps"},
+  "MusicLayout.swift":{"object":"MusicLayout.o","swift-dependencies":"MusicLayout.swiftdeps"},
+  "MusicArtwork.swift":{"object":"MusicArtwork.o","swift-dependencies":"MusicArtwork.swiftdeps"},
+  "MetadataTools.swift":{"object":"MetadataTools.o","swift-dependencies":"MetadataTools.swiftdeps"},
+  "PlayerShellLayout.swift":{"object":"PlayerShellLayout.o","swift-dependencies":"PlayerShellLayout.swiftdeps"},
+  "SystemVolume.swift":{"object":"SystemVolume.o","swift-dependencies":"SystemVolume.swiftdeps"},
+  "ThumbnailCache.swift":{"object":"ThumbnailCache.o","swift-dependencies":"ThumbnailCache.swiftdeps"},
+  "LibraryGrid.swift":{"object":"LibraryGrid.o","swift-dependencies":"LibraryGrid.swiftdeps"},
+  "PlaybackTransport.swift":{"object":"PlaybackTransport.o","swift-dependencies":"PlaybackTransport.swiftdeps"},
+  "SystemPlaybackControls.swift":{"object":"SystemPlaybackControls.o","swift-dependencies":"SystemPlaybackControls.swiftdeps"},
+  "PhotoPresentation.swift":{"object":"PhotoPresentation.o","swift-dependencies":"PhotoPresentation.swiftdeps"},
+  "KeyboardShortcuts.swift":{"object":"KeyboardShortcuts.o","swift-dependencies":"KeyboardShortcuts.swiftdeps"},
+  "PlaybackPersistence.swift":{"object":"PlaybackPersistence.o","swift-dependencies":"PlaybackPersistence.swiftdeps"},
+  "SongEditorState.swift":{"object":"SongEditorState.o","swift-dependencies":"SongEditorState.swiftdeps"},
+  "DeviceStorage.swift":{"object":"DeviceStorage.o","swift-dependencies":"DeviceStorage.swiftdeps"},
+  "OpenMediaPlayer.swift":{"object":"OpenMediaPlayer.o","swift-dependencies":"OpenMediaPlayer.swiftdeps"},
+  "PlayerArtworkState.swift":{"object":"PlayerArtworkState.o","swift-dependencies":"PlayerArtworkState.swiftdeps"},
+  "PlayerBenchmark.swift":{"object":"PlayerBenchmark.o","swift-dependencies":"PlayerBenchmark.swiftdeps"},
+  "PlayerCredits.swift":{"object":"PlayerCredits.o","swift-dependencies":"PlayerCredits.swiftdeps"},
+  "PlayerInputBridge.swift":{"object":"PlayerInputBridge.o","swift-dependencies":"PlayerInputBridge.swiftdeps"},
+  "PlayerLocalLyrics.swift":{"object":"PlayerLocalLyrics.o","swift-dependencies":"PlayerLocalLyrics.swiftdeps"},
+  "PlayerLyricsCommunity.swift":{"object":"PlayerLyricsCommunity.o","swift-dependencies":"PlayerLyricsCommunity.swiftdeps"},
+  "PlayerMediaGestures.swift":{"object":"PlayerMediaGestures.o","swift-dependencies":"PlayerMediaGestures.swiftdeps"},
+  "PlayerNativeVideo.swift":{"object":"PlayerNativeVideo.o","swift-dependencies":"PlayerNativeVideo.swiftdeps"},
+  "PlayerPiP.swift":{"object":"PlayerPiP.o","swift-dependencies":"PlayerPiP.swiftdeps"},
+  "PlayerState.swift":{"object":"PlayerState.o","swift-dependencies":"PlayerState.swiftdeps"},
+  "PlayerStateAudio.swift":{"object":"PlayerStateAudio.o","swift-dependencies":"PlayerStateAudio.swiftdeps"},
+  "PlayerStateEnrichment.swift":{"object":"PlayerStateEnrichment.o","swift-dependencies":"PlayerStateEnrichment.swiftdeps"},
+  "PlayerStateFiles.swift":{"object":"PlayerStateFiles.o","swift-dependencies":"PlayerStateFiles.swiftdeps"},
+  "PlayerStateLibrary.swift":{"object":"PlayerStateLibrary.o","swift-dependencies":"PlayerStateLibrary.swiftdeps"},
+  "PlayerStateMetadata.swift":{"object":"PlayerStateMetadata.o","swift-dependencies":"PlayerStateMetadata.swiftdeps"},
+  "PlayerStatePhotos.swift":{"object":"PlayerStatePhotos.o","swift-dependencies":"PlayerStatePhotos.swiftdeps"},
+  "PlayerStatePlayback.swift":{"object":"PlayerStatePlayback.o","swift-dependencies":"PlayerStatePlayback.swiftdeps"},
+  "PlayerStateStartup.swift":{"object":"PlayerStateStartup.o","swift-dependencies":"PlayerStateStartup.swiftdeps"},
+  "PlayerStateVideo.swift":{"object":"PlayerStateVideo.o","swift-dependencies":"PlayerStateVideo.swiftdeps"},
+  "PlayerTVOutput.swift":{"object":"PlayerTVOutput.o","swift-dependencies":"PlayerTVOutput.swiftdeps"},
+  "PlayerView.swift":{"object":"PlayerView.o","swift-dependencies":"PlayerView.swiftdeps"},
+  "PlayerViewBenchmarkA.swift":{"object":"PlayerViewBenchmarkA.o","swift-dependencies":"PlayerViewBenchmarkA.swiftdeps"},
+  "PlayerViewBenchmarkB.swift":{"object":"PlayerViewBenchmarkB.o","swift-dependencies":"PlayerViewBenchmarkB.swiftdeps"},
+  "PlayerViewDevices.swift":{"object":"PlayerViewDevices.o","swift-dependencies":"PlayerViewDevices.swiftdeps"},
+  "PlayerViewFullscreen.swift":{"object":"PlayerViewFullscreen.o","swift-dependencies":"PlayerViewFullscreen.swiftdeps"},
+  "PlayerViewGestures.swift":{"object":"PlayerViewGestures.o","swift-dependencies":"PlayerViewGestures.swiftdeps"},
+  "PlayerViewLibrary.swift":{"object":"PlayerViewLibrary.o","swift-dependencies":"PlayerViewLibrary.swiftdeps"},
+  "PlayerViewLibraryActions.swift":{"object":"PlayerViewLibraryActions.o","swift-dependencies":"PlayerViewLibraryActions.swiftdeps"},
+  "PlayerViewLifecycle.swift":{"object":"PlayerViewLifecycle.o","swift-dependencies":"PlayerViewLifecycle.swiftdeps"},
+  "PlayerViewMenus.swift":{"object":"PlayerViewMenus.o","swift-dependencies":"PlayerViewMenus.swiftdeps"},
+  "PlayerViewNavigation.swift":{"object":"PlayerViewNavigation.o","swift-dependencies":"PlayerViewNavigation.swiftdeps"},
+  "PlayerViewPreferences.swift":{"object":"PlayerViewPreferences.o","swift-dependencies":"PlayerViewPreferences.swiftdeps"},
+  "PlayerViewPresentation.swift":{"object":"PlayerViewPresentation.o","swift-dependencies":"PlayerViewPresentation.swiftdeps"},
+  "PlayerViewShell.swift":{"object":"PlayerViewShell.o","swift-dependencies":"PlayerViewShell.swiftdeps"},
+  "PlayerViewSongEditor.swift":{"object":"PlayerViewSongEditor.o","swift-dependencies":"PlayerViewSongEditor.swiftdeps"},
+  "PlayerViewSupport.swift":{"object":"PlayerViewSupport.o","swift-dependencies":"PlayerViewSupport.swiftdeps"},
+  "PlayerViewTransportSettings.swift":{"object":"PlayerViewTransportSettings.o","swift-dependencies":"PlayerViewTransportSettings.swiftdeps"},
+  "PlayerWindowSupport.swift":{"object":"PlayerWindowSupport.o","swift-dependencies":"PlayerWindowSupport.swiftdeps"}
 }
 OMP_MAP
   # Only reuse an exact, locally compiled executable with a verified digest.
   # Preserve -O, ABI, target, compiler/SDK, and all link/source inputs.
-  swift_jobs="${OMP_SWIFT_BUILD_JOBS:-2}"
-  case "$swift_jobs" in 1|2|3|4) ;; *) swift_jobs=2;; esac
-  swift_key="$({ printf '%s\n' 'omp-swift-executable-v1' "$key" "$link_key" "$target" "$swift_jobs"; shasum -a 256 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
+  # Bound parallel primary-file jobs by CPU and available physical RAM.
+  swift_cpu="$(sysctl -n hw.logicalcpu 2>/dev/null || echo 2)"
+  swift_mem="$(sysctl -n hw.memsize 2>/dev/null || echo 8589934592)"
+  [[ "$swift_cpu" =~ ^[0-9]+$ ]] || swift_cpu=2
+  [[ "$swift_mem" =~ ^[0-9]+$ ]] || swift_mem=8589934592
+  swift_ram_jobs=$(( (swift_mem - 2147483648) / 2147483648 ))
+  (( swift_ram_jobs >= 1 )) || swift_ram_jobs=1
+  swift_limit=$swift_cpu
+  (( swift_limit <= swift_ram_jobs )) || swift_limit=$swift_ram_jobs
+  (( swift_limit <= 12 )) || swift_limit=12
+  (( swift_limit >= 1 )) || swift_limit=1
+  swift_jobs="${OMP_SWIFT_BUILD_JOBS:-auto}"
+  if [[ "$swift_jobs" == auto ]]; then swift_jobs="$swift_limit"; fi
+  if [[ ! "$swift_jobs" =~ ^([1-9]|1[0-2])$ ]]; then swift_jobs="$swift_limit"; fi
+  (( swift_jobs <= swift_limit )) || swift_jobs="$swift_limit"
+  echo "OMP_SWIFT_JOBS cpu=$swift_cpu ram_bytes=$swift_mem ram_limit=$swift_ram_jobs selected=$swift_jobs"
+  swift_key="$({ printf '%s\n' 'omp-swift-executable-v1' "$key" "$link_key" "$target" "$swift_jobs"; shasum -a 256 MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift DeviceStorage.swift OpenMediaPlayer.swift PlayerArtworkState.swift PlayerBenchmark.swift PlayerCredits.swift PlayerInputBridge.swift PlayerLocalLyrics.swift PlayerLyricsCommunity.swift PlayerMediaGestures.swift PlayerNativeVideo.swift PlayerPiP.swift PlayerState.swift PlayerStateAudio.swift PlayerStateEnrichment.swift PlayerStateFiles.swift PlayerStateLibrary.swift PlayerStateMetadata.swift PlayerStatePhotos.swift PlayerStatePlayback.swift PlayerStateStartup.swift PlayerStateVideo.swift PlayerTVOutput.swift PlayerView.swift PlayerViewBenchmarkA.swift PlayerViewBenchmarkB.swift PlayerViewDevices.swift PlayerViewFullscreen.swift PlayerViewGestures.swift PlayerViewLibrary.swift PlayerViewLibraryActions.swift PlayerViewLifecycle.swift PlayerViewMenus.swift PlayerViewNavigation.swift PlayerViewPreferences.swift PlayerViewPresentation.swift PlayerViewShell.swift PlayerViewSongEditor.swift PlayerViewSupport.swift PlayerViewTransportSettings.swift PlayerWindowSupport.swift FrameOutput.h FrameOutput.m; } | shasum -a 256 | awk '{print $1}')"
   swift_started=$SECONDS
   swift_cache_hit=false
   if [[ "${OMP_FORCE_RECOMPILE:-0}" != 1 && -x "$compile_dir/OpenMediaPlayer" &&
@@ -390,7 +549,7 @@ OMP_MAP
     rm -f "$compile_dir/executable.key" "$compile_dir/executable.sha256"
     echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
     echo "FAST BUILD: Swift -O incremental, $swift_jobs jobs, $target"
-  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -driver-show-incremental -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
+  if ! (cd "$compile_dir" && xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -incremental -j "$swift_jobs" -output-file-map output-map.json -module-cache-path "$compiler/modules" -parse-as-library -import-objc-header FrameOutput.h FrameOutput.o ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$vlc_cache" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift DeviceStorage.swift OpenMediaPlayer.swift PlayerArtworkState.swift PlayerBenchmark.swift PlayerCredits.swift PlayerInputBridge.swift PlayerLocalLyrics.swift PlayerLyricsCommunity.swift PlayerMediaGestures.swift PlayerNativeVideo.swift PlayerPiP.swift PlayerState.swift PlayerStateAudio.swift PlayerStateEnrichment.swift PlayerStateFiles.swift PlayerStateLibrary.swift PlayerStateMetadata.swift PlayerStatePhotos.swift PlayerStatePlayback.swift PlayerStateStartup.swift PlayerStateVideo.swift PlayerTVOutput.swift PlayerView.swift PlayerViewBenchmarkA.swift PlayerViewBenchmarkB.swift PlayerViewDevices.swift PlayerViewFullscreen.swift PlayerViewGestures.swift PlayerViewLibrary.swift PlayerViewLibraryActions.swift PlayerViewLifecycle.swift PlayerViewMenus.swift PlayerViewNavigation.swift PlayerViewPreferences.swift PlayerViewPresentation.swift PlayerViewShell.swift PlayerViewSongEditor.swift PlayerViewSupport.swift PlayerViewTransportSettings.swift PlayerWindowSupport.swift -o OpenMediaPlayer) 2>&1 | tee "$compile_dir/swift-build.log"; then
     echo "===== SWIFT COMPILER ERRORS (before cache invalidation) =====" >&2
     grep -n -m 12 -A 3 -E "(^|[[:space:]])(fatal )?error:" "$compile_dir/swift-build.log" >&2 || true
     rm -rf "$compile_dir"
@@ -408,21 +567,29 @@ for arch in "${TARGET_ARCHS[@]}"; do
   target="$arch-apple-macos13.0"
   echo "LOCAL COMPILE: $target"
   prepare_rust_search "$arch"
+  require_rust_report "$arch"
   echo "OMP_BUILD_STAGE 65 Biên dịch Swift Release"
   rm -f "dist/FrameOutput-$arch.o"
   compile_frame_output "$arch" "$target" "dist/FrameOutput-$arch.o"
-  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift OpenMediaPlayer.swift -o "dist/OpenMediaPlayer-$arch"
+  compile_mtp_helper "$arch" "$target" "dist/omp-mtp-helper-$arch"
+  xcrun swiftc -target "$target" -sdk "$SDK" -swift-version 5 -O -parse-as-library -import-objc-header FrameOutput.h "dist/FrameOutput-$arch.o" ${rust_flags[@]+"${rust_flags[@]}"} -framework QuartzCore -framework IOKit -F "$APP/Contents/Frameworks" -framework VLCKit -Xlinker -rpath -Xlinker @executable_path/../Frameworks MediaLibrary.swift MediaEnrichment.swift Localization.swift Spectrum.swift PopupTheme.swift NativeScroll.swift SettingsPresentation.swift VersionUpdater.swift LyricsPresentation.swift MusicLayout.swift MusicArtwork.swift MetadataTools.swift PlayerShellLayout.swift SystemVolume.swift ThumbnailCache.swift LibraryGrid.swift PlaybackTransport.swift SystemPlaybackControls.swift PhotoPresentation.swift KeyboardShortcuts.swift PlaybackPersistence.swift SongEditorState.swift DeviceStorage.swift OpenMediaPlayer.swift PlayerArtworkState.swift PlayerBenchmark.swift PlayerCredits.swift PlayerInputBridge.swift PlayerLocalLyrics.swift PlayerLyricsCommunity.swift PlayerMediaGestures.swift PlayerNativeVideo.swift PlayerPiP.swift PlayerState.swift PlayerStateAudio.swift PlayerStateEnrichment.swift PlayerStateFiles.swift PlayerStateLibrary.swift PlayerStateMetadata.swift PlayerStatePhotos.swift PlayerStatePlayback.swift PlayerStateStartup.swift PlayerStateVideo.swift PlayerTVOutput.swift PlayerView.swift PlayerViewBenchmarkA.swift PlayerViewBenchmarkB.swift PlayerViewDevices.swift PlayerViewFullscreen.swift PlayerViewGestures.swift PlayerViewLibrary.swift PlayerViewLibraryActions.swift PlayerViewLifecycle.swift PlayerViewMenus.swift PlayerViewNavigation.swift PlayerViewPreferences.swift PlayerViewPresentation.swift PlayerViewShell.swift PlayerViewSongEditor.swift PlayerViewSupport.swift PlayerViewTransportSettings.swift PlayerWindowSupport.swift -o "dist/OpenMediaPlayer-$arch"
 done
 fi
 phase_started=$SECONDS
 echo "OMP_BUILD_STAGE 81 Đóng gói ứng dụng"
 if [[ "$BUILD_ARCH" == universal ]]; then
   lipo -create dist/OpenMediaPlayer-arm64 dist/OpenMediaPlayer-x86_64 -output "$APP/Contents/MacOS/OpenMediaPlayer"
+  lipo -create dist/omp-mtp-helper-arm64 dist/omp-mtp-helper-x86_64 -output "$APP/Contents/MacOS/omp-mtp-helper"
 else
   cp "dist/OpenMediaPlayer-$BUILD_ARCH" "$APP/Contents/MacOS/OpenMediaPlayer"
+  cp "dist/omp-mtp-helper-$BUILD_ARCH" "$APP/Contents/MacOS/omp-mtp-helper"
 fi
-chmod +x "$APP/Contents/MacOS/OpenMediaPlayer"
+chmod +x "$APP/Contents/MacOS/OpenMediaPlayer" "$APP/Contents/MacOS/omp-mtp-helper"
 lipo "$APP/Contents/MacOS/OpenMediaPlayer" -verify_arch "${TARGET_ARCHS[@]}"
+lipo "$APP/Contents/MacOS/omp-mtp-helper" -verify_arch "${TARGET_ARCHS[@]}"
+if [[ "$BUILD_ARCH" == "$HOST_ARCH" || "$BUILD_ARCH" == universal ]]; then
+  "$APP/Contents/MacOS/omp-mtp-helper" --version
+fi
 cp THIRD_PARTY.md "$APP/Contents/Resources/"
 mkdir -p "$APP/Contents/Resources/licenses"
 cp ../LICENSE "$APP/Contents/Resources/licenses/OpenMediaPlayer-GPL-3.0.txt"
@@ -456,8 +623,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSAppleEventsUsageDescription</key><string>Request a normal Mac shutdown only when you explicitly schedule it in the sleep timer.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Find and play media on Cast devices on your local network.</string>
-<key>NSBonjourServices</key><array><string>_googlecast._tcp</string><string>_airplay._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Find Cast devices and LAN/SMB media shares on your local network.</string>
+<key>NSBonjourServices</key><array><string>_googlecast._tcp</string><string>_airplay._tcp</string><string>_smb._tcp</string><string>_afpovertcp._tcp</string></array>
 <key>CFBundleDocumentTypes</key><array>
 <dict><key>CFBundleTypeName</key><string>Video files (group)</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string></array></dict>
 <dict><key>CFBundleTypeName</key><string>Video files</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array><string>mp4</string><string>mkv</string><string>mov</string><string>avi</string><string>webm</string><string>m4v</string><string>ts</string><string>mpeg</string><string>mpg</string><string>wmv</string><string>flv</string><string>vob</string><string>m2ts</string><string>3gp</string><string>ogv</string></array></dict>
@@ -471,6 +638,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 echo "OMP_BUILD_STAGE 83 Ký và kiểm tra app"
+codesign --force --sign - "$APP/Contents/MacOS/omp-mtp-helper"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 file "$APP/Contents/MacOS/OpenMediaPlayer"

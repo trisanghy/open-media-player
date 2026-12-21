@@ -56,7 +56,24 @@ enum I18n {
             return translation.replacingOccurrences(of:"{0}",with:argument)
         }
     }
-    private static let messageRules: [String:[MessageRule]] = {
+    // Preserve the original rule priority, including templates with no
+    // literal prefix, while skipping rules that cannot match the first
+    // Character of a message. Catalog indexes are immutable and bounded.
+    private struct MessageRuleIndex {
+        let wildcard:[MessageRule]
+        let byFirst:[Character:[MessageRule]]
+        init(_ rules:[MessageRule]){
+            wildcard=rules.filter{$0.prefix.isEmpty}
+            let initials=Set(rules.compactMap{$0.prefix.first})
+            byFirst=Dictionary(uniqueKeysWithValues:initials.map{initial in
+                (initial,rules.filter{$0.prefix.isEmpty || $0.prefix.first==initial})
+            })
+        }
+        func candidates(_ source:String)->[MessageRule]{
+            source.first.flatMap{byFirst[$0]} ?? wildcard
+        }
+    }
+    private static let messageRules: [String:MessageRuleIndex] = {
         let languages = Set(catalog.enabled + ["en"])
         return Dictionary(uniqueKeysWithValues: languages.map { language in
             let dict = (catalog.strings["en"] ?? [:]).merging(catalog.strings[language] ?? [:]) { _,translated in translated }
@@ -77,13 +94,13 @@ enum I18n {
                     }
                 }
             }
-            return (language,rules)
+            return (language,MessageRuleIndex(rules))
         })
     }()
     static func message(_ source:String)->String {
         let selected = language
         if let direct = catalog.strings[selected]?[source] { return direct }
-        for rule in messageRules[selected] ?? [] {
+        for rule in messageRules[selected]?.candidates(source) ?? [] {
             if let result = rule.match(source) { return result }
         }
         return source

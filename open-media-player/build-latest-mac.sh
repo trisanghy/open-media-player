@@ -156,13 +156,13 @@ source_started=$SECONDS
 echo "OMP_BUILD_STAGE 25 Đồng bộ mã nguồn"
 echo "Fetching latest experimental source (not a release)..."
 repo=https://github.com/trisanghy/open-media-player.git
-branch=experiment/open-media-player-lab
+branch=experiment/open-media-player-self-optimize
 # Install-only cache; try/list keep their previous temporary source behavior.
 # The existing update lock serializes all use of this private cache.
 source_dir="$work/source"
 if [[ "$mode" == install && "${OMP_FAST_BUILD:-1}" == 1 ]]; then
   umask 077
-  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-lab-v1"
+  fast_root="$HOME/Library/Caches/org.openprojects.mediaplayer.preview/fast-build-self-optimize-v1"
   mkdir -p "$fast_root"
   export OMP_FAST_BUILD_CACHE="$fast_root"
   source_dir="$fast_root/source"
@@ -226,41 +226,51 @@ echo "BUILD_TIMING source_sync_seconds=$((SECONDS-source_started))"
 printf '%s\n' "Compiling source $sha on this Mac. No prebuilt APP, ZIP or DMG."
 # The shared build script downloads VLCKit, compiles Swift/Obj-C, signs the bundle.
 # No DMG, Homebrew, full Xcode or GitHub Actions result is needed.
-build_started=$SECONDS
-GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
-echo "BUILD_TIMING compile_and_package_seconds=$((SECONDS-build_started))"
-sign_started=$SECONDS
-test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
-test ! -e "dist/OpenMediaPlayer-mac-x86_64.dmg"
-app="$PWD/dist/Open Media Player.app"
-test -x "$app/Contents/MacOS/OpenMediaPlayer"
-test "$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$app/Contents/Info.plist")" = "$sha"
-/usr/bin/codesign --verify --deep --strict "$app"
-version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
 # Preserve the local signing identity across updates. Never change system
 # trust settings, create a certificate silently, or reset TCC permissions.
 if [[ "$mode" == install ]]; then
   identity="${OMP_SIGN_IDENTITY:-}"
   previous_identity=""
   previous_requirement=""
+  previous_adhoc=0
   identities="$(/usr/bin/security find-identity -v -p codesigning 2>/dev/null || true)"
   if [[ -e "$destination" ]]; then
     [[ ! -L "$destination" && -d "$destination" ]] || { echo "Unexpected destination." >&2; exit 1; }
     [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$destination/Contents/Info.plist")" == org.openprojects.mediaplayer.preview ]] || { echo "Different application at destination." >&2; exit 1; }
     /usr/bin/codesign --verify --deep --strict "$destination" || { echo "Installed signature invalid; not replacing." >&2; exit 1; }
-    /usr/bin/codesign -d --extract-certificates="$work/previous-cert-" "$destination" >/dev/null 2>&1 || true
-    if [[ -s "$work/previous-cert-0" ]]; then
-      previous_identity="$(/usr/bin/shasum -a 1 "$work/previous-cert-0" | awk '{print toupper($1)}')"
-      previous_requirement="$(/usr/bin/codesign -d -r- "$destination" 2>&1 | sed -n 's/^designated => //p')"
+    previous_requirement="$(/usr/bin/codesign -d -r- "$destination" 2>&1 | sed -n 's/^designated => //p')"
+    details="$(/usr/bin/codesign -d --verbose=4 "$destination" 2>&1)"
+    if printf '%s\n' "$details" | grep -q '^Signature=adhoc'; then
+      previous_adhoc=1
+    else
+      # Verify usable Keychain leaf identities against the installed signature.
+      # No dependency on codesign certificate extraction filenames.
+      while IFS= read -r candidate; do
+        [[ "$candidate" =~ ^[A-Fa-f0-9]{40}$ ]] || continue
+        if /usr/bin/codesign --verify --strict -R="certificate leaf = H\"$candidate\"" "$destination" >/dev/null 2>&1; then
+          previous_identity="$(printf '%s' "$candidate" | tr '[:lower:]' '[:upper:]')"
+          break
+        fi
+      done < <(printf '%s\n' "$identities" | awk '{print $2}')
+      [[ -n "$previous_identity" && -n "$previous_requirement" ]] || {
+        echo "SIGNING_CERTIFICATE_UNAVAILABLE: matching usable installed signing identity not found in Keychain; existing app unchanged." >&2; exit 1;
+      }
+      echo "OMP_SIGNING_IDENTITY_RESOLVED: verified installed leaf against Keychain"
     fi
   fi
   if [[ -z "$identity" && -n "$previous_identity" ]]; then
     identity="$previous_identity"
   fi
+  if [[ "$previous_adhoc" == 1 && "${OMP_ALLOW_SIGNING_MIGRATION:-0}" != 1 ]]; then
+    echo "SIGNING_MIGRATION_REQUIRED: installed app is ad-hoc; explicit OMP_ALLOW_SIGNING_MIGRATION=1 required to migrate to persistent signing. macOS may ask once." >&2; exit 1
+  fi
   if [[ -z "$identity" ]]; then
     matches="$(printf '%s\n' "$identities" | awk '/"Open Media Player Local"$/ {print $2}')"
     if [[ "$(printf '%s\n' "$matches" | grep -c '^[A-Fa-f0-9]\{40\}$' || true)" == 1 ]]; then
       identity="$matches"
+    elif [[ "$previous_adhoc" == 1 ]]; then
+      matches="$(printf '%s\n' "$identities" | awk '/"Apple Development:/ {print $2}')"
+      if [[ "$(printf '%s\n' "$matches" | grep -c '^[A-Fa-f0-9]\{40\}$' || true)" == 1 ]]; then identity="$matches"; fi
     fi
   fi
   if [[ -n "$identity" ]]; then
@@ -272,6 +282,24 @@ if [[ "$mode" == install ]]; then
     if [[ -n "$previous_identity" && "$identity" != "$previous_identity" ]]; then
       echo "Signing identity change refused; existing app left unchanged." >&2; exit 1
     fi
+  elif [[ -e "$destination" ]]; then
+    echo "SIGNING_IDENTITY_REQUIRED: choose a usable persistent certificate with OMP_SIGN_IDENTITY." >&2; exit 1
+  fi
+fi
+build_started=$SECONDS
+GITHUB_SHA="$sha" OMP_SKIP_DMG=1 /bin/bash ./build.sh
+echo "BUILD_TIMING compile_and_package_seconds=$((SECONDS-build_started))"
+sign_started=$SECONDS
+test ! -e "dist/OpenMediaPlayer-mac-arm64.dmg"
+test ! -e "dist/OpenMediaPlayer-mac-x86_64.dmg"
+app="$PWD/dist/Open Media Player.app"
+test -x "$app/Contents/MacOS/OpenMediaPlayer"
+test "$(/usr/libexec/PlistBuddy -c 'Print OMPSourceSHA' "$app/Contents/Info.plist")" = "$sha"
+/usr/bin/codesign --verify --deep --strict "$app"
+version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
+# Sign with the persistent identity verified before compilation.
+if [[ "$mode" == install ]]; then
+  if [[ -n "$identity" ]]; then
     echo "OMP_BUILD_STAGE 85 Ký Apple Development"
     echo "Signing local app with persistent Keychain identity: $identity"
     /usr/bin/codesign --force --deep --sign "$identity" "$app/Contents/Frameworks/VLCKit.framework"
@@ -282,12 +310,19 @@ if [[ "$mode" == install ]]; then
       /usr/bin/codesign --verify --strict -R="$previous_requirement" "$app" || {
         echo "New build does not satisfy previous app identity; existing app left unchanged." >&2; exit 1;
       }
+      new_requirement="$(/usr/bin/codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')"
+      [[ -n "$new_requirement" ]] && /usr/bin/codesign --verify --strict -R="$new_requirement" "$destination" || {
+        echo "New designated requirement rejects installed app; refusing identity migration." >&2; exit 1;
+      }
       echo "Previous designated requirement verified; signing identity preserved."
     else
       echo "First persistent signature: macOS may request permissions once more."
     fi
   else
-    echo "WARNING: ad-hoc signature; macOS may ask for permissions again. Create the dedicated Open Media Player Local code-signing identity to preserve permissions."
+    if [[ -e "$destination" ]]; then
+      echo "SIGNING_IDENTITY_REQUIRED: existing app left unchanged; no ad-hoc update that could reset macOS permissions." >&2; exit 1
+    fi
+    echo "WARNING: first installation is ad-hoc; macOS permissions may not survive updates."
   fi
 fi
 # Verify the actual OS process state instead of relying on a retained

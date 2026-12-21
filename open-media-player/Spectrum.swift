@@ -9,7 +9,6 @@ import MetalKit
 
 // Keep the spectrum implementation in its own compilation unit so the Swift
 // incremental driver can rebuild it without recompiling the entire player UI.
-private typealias OMPState<Value> = SwiftUI.State<Value>
 
 // Immutable coefficient tables survive a spectrum view being unmounted.
 // NSCache provides thread-safe, bounded, purgeable storage across readers.
@@ -482,6 +481,8 @@ struct OMPSpectrumView:View,Equatable{
     let refreshRate:Int
     let songID:String?
     let active:Bool
+    // Benchmark-only: preserve the layout and FFT task while removing the renderer.
+    let benchmarkRenderSuppressed:Bool
     @OMPState private var frames=OMPSpectrumFrames()
     // StateObject's autoclosure creates the store only for a mounted identity.
     // Ordinary parent body updates must not allocate a new PCM reader/buffers.
@@ -491,16 +492,17 @@ struct OMPSpectrumView:View,Equatable{
     // Candidate is explicitly selected by the benchmark; ordinary playback
     // retains continuous-corner NSView rendering until visual parity is verified.
     static let barMetalCandidateEnabled = !UserDefaults.standard.bool(forKey:"media.spectrumLegacyBarMetal") && (ProcessInfo.processInfo.arguments.contains("--omp-spectrum-bar-metal-candidate") || UserDefaults.standard.bool(forKey:"media.spectrumExperimentalBarMetal"))
-    init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60,snapshot:(String?,Bool)?=nil){
+    init(state:PlayerState,style:Int,reduceMotion:Bool,recordRim:Bool=false,refreshRate:Int=60,snapshot:(String?,Bool)?=nil,benchmarkRenderSuppressed:Bool=false){
         self.state=state;self.style=style;self.reduceMotion=reduceMotion
-        self.recordRim=recordRim;self.refreshRate=refreshRate
+        self.recordRim=recordRim;self.refreshRate=refreshRate;self.benchmarkRenderSuppressed=benchmarkRenderSuppressed
         if let snapshot{songID=snapshot.0;active=snapshot.1 && snapshot.0 != nil}
         else{songID=state.current?.kind == .music ? state.current?.id:nil;active=state.playing && songID != nil}
     }
     static func ==(lhs:Self,rhs:Self)->Bool{
         lhs.state === rhs.state && lhs.style==rhs.style &&
         lhs.reduceMotion==rhs.reduceMotion && lhs.recordRim==rhs.recordRim &&
-        lhs.refreshRate==rhs.refreshRate && lhs.songID==rhs.songID && lhs.active==rhs.active
+        lhs.refreshRate==rhs.refreshRate && lhs.songID==rhs.songID && lhs.active==rhs.active &&
+        lhs.benchmarkRenderSuppressed==rhs.benchmarkRenderSuppressed
     }
     static let names=["Classic bars","Rounded bars","Mirror bars","Dot matrix","Segmented bars","Smooth wave","Twin waves","Frequency line","Filled wave","Radial spokes","Radial dots","Pulse ring","Orbit rings","Starburst","Skyline","Peak dots","Diagonal bars","Semicircle","Layered wave","Ribbon","Liquid glow","Crystal peaks","Ribbon mesh","Starlight dots","Soft mist","Mint flow","Studio glow bars"]
     static let vietnamese=["Cột cổ điển","Cột bo tròn","Cột đối xứng","Ma trận chấm","Cột phân đoạn","Sóng mềm","Sóng đôi","Đường tần số","Sóng tô nền","Tia tròn","Chấm tròn","Vòng nhịp","Vòng đồng tâm","Tia sao","Đường chân trời","Chấm đỉnh","Cột nghiêng","Bán nguyệt","Sóng nhiều lớp","Dải lụa","Sóng lỏng phát sáng","Đỉnh pha lê","Lưới dải lụa","Sóng sao","Sương nhiều lớp","Lụa xanh mint","Cột sáng studio"]
@@ -668,7 +670,9 @@ struct OMPSpectrumView:View,Equatable{
     var body:some View{
         Group{
             if active{
-                animatedCanvas
+                Group{
+                    if benchmarkRenderSuppressed{Color.clear}else{animatedCanvas}
+                }
                     .task(id:(songID ?? "")+"|"+String(reduceMotion)){
                         let initial=OMPSpectrumFrames()
                         frameStore.frames=initial
@@ -1577,6 +1581,8 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         override func viewDidMoveToWindow(){super.viewDidMoveToWindow();syncSize();changed?()}
         override func viewDidChangeBackingProperties(){super.viewDidChangeBackingProperties();syncSize();changed?()}
         @discardableResult func syncSize()->Bool{
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectSyncSize",phase)}
             // Preserve the notification for empty bounds and invalid pixels.
             // Recovery to the old drawable size must notify as well: the
             // coordinator may have cached zero bounds while it was hidden.
@@ -1647,6 +1653,8 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             }
         }
         func refresh(){
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectRefresh",phase)}
             guard let host,let window=host.window else{stop();return}
             observeWindow(window)
             updatePresentation()
@@ -1687,6 +1695,10 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
         }
         func metalDisplayLink(_ link:CAMetalDisplayLink,needsUpdate update:CAMetalDisplayLink.Update){
             guard self.link === link else{return}
+            // This display link is registered on the main run loop. Measure only
+            // during an active action; keep drawable acquisition/render unchanged.
+            let phase=OMPLibraryRegionPhases.clock()
+            defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectCallback",phase)}
             OMPSpectrumBenchmarkCounters.callback()
             if legacyVisibilityPolling{updatePresentation()}
             guard presentationVisible,host != nil,presentationSize.width>0,presentationSize.height>0 else{return}
@@ -1699,14 +1711,22 @@ private struct OMPMistDirectMetalView:NSViewRepresentable{
             if renderer.render(size:presentationSize,direct:true,acquire:{(pass,drawable)}){submitted=true}
         }
     }
-    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeCoordinator()->Coordinator{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectCoordinator",phase)}
+        return Coordinator(self)
+    }
     func makeNSView(context:Context)->Host{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectMakeView",phase)}
         let view=Host(device:resources.device)
         let c=context.coordinator
         c.host=view;view.changed={[weak c] in c?.refresh()}
         return view
     }
     func updateNSView(_ view:Host,context:Context){
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:mistDirectUpdateView",phase)}
         let c=context.coordinator
         c.renderer.store=store;c.requestedRate=refreshRate;c.fallback=fallback
         view.syncSize();c.refresh()
@@ -1974,6 +1994,9 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             init(_ buffer:MTLBuffer){self.buffer=buffer}
         }
         let resources:OMPMistMetalResources
+        // The bar pipeline is prepared once and never replaced. Capture it for
+        // this coordinator rather than taking barLock on each display callback.
+        private let preparedBarPipeline:MTLRenderPipelineState?
         var store:OMPSpectrumFrameStore
         var style:Int
         var requestedRate:Int
@@ -2014,6 +2037,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
         }()
         init(_ parent:OMPBarDirectMetalView){
             resources=parent.resources;store=parent.store;style=parent.style
+            preparedBarPipeline=parent.resources.barPipeline
             requestedRate=parent.refreshRate;fallback=parent.fallback
             uniformSlots=(0..<2).compactMap{_ in
                 parent.resources.device.makeBuffer(length:512,options:.storageModeShared).map{UniformSlot($0)}
@@ -2148,7 +2172,7 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
                 }
                 return false
             }
-            guard let pipeline=resources.barPipeline else{return false}
+            guard let pipeline=preparedBarPipeline else{return false}
             let polling=pollCompletedFrames
             let commandSlot:Int?
             if polling{
@@ -2254,14 +2278,22 @@ private struct OMPBarDirectMetalView:NSViewRepresentable{
             return true
         }
     }
-    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeCoordinator()->Coordinator{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:barMetalCoordinator",phase)}
+        return Coordinator(self)
+    }
     func makeNSView(context:Context)->Host{
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:barMetalMakeView",phase)}
         let view=Host(device:resources.device)
         let c=context.coordinator
         c.host=view;view.changed={[weak c] in c?.invalidateSettledSubmission();c?.refresh()}
         return view
     }
     func updateNSView(_ view:Host,context:Context){
+        let phase=OMPLibraryRegionPhases.clock()
+        defer{OMPLibraryRegionPhases.recordSince("spectrum:barMetalUpdateView",phase)}
         let c=context.coordinator
         let configurationChanged=c.store !== store || c.style != style || c.requestedRate != refreshRate
         c.store=store;c.style=style;c.requestedRate=refreshRate;c.fallback=fallback

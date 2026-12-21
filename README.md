@@ -2,17 +2,17 @@
 <p align="center"><strong>Nghe theo cách của bạn. Xem mọi thứ trong một ứng dụng.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**Stable v0.10.2.259** đã có trên [GitHub Releases](https://github.com/trisanghy/open-media-player/releases/tag/v0.10.2.259) cho macOS Apple Silicon và Windows x64. Các bản Lab tiếp theo vẫn là ứng viên phát hành; xem thông báo quyền phân phối đi kèm.
+**0.11.0.82 (`main`)** — bổ sung duyệt **USB & ổ gắn ngoài, ổ cứng máy, mạng LAN (SMB/AFP/NFS) và Thiết bị Android (MTP native qua IOKit)** với phát trực tiếp HTTP Range không cần tải về, tải thumbnail ảnh/video & filmstrip theo nhu cầu, tự nhận cắm/rút thiết bị, tối ưu trình chiếu & ghép ảnh dọc, đồng bộ giao diện minimalist, giữ nguyên macOS native fullscreen khi thao tác cử chỉ/Next ảnh và tự loại tệp không còn nguồn khỏi mục Vừa phát. Bản Stable đã phát hành gần nhất trên GitHub Releases: [**v0.10.2.259**](https://github.com/trisanghy/open-media-player/releases/tag/v0.10.2.259).
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![Version target](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![Version target](https://img.shields.io/badge/version-0.11.0.82-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=main)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 [**Tải bản phát hành**](https://github.com/trisanghy/open-media-player/releases) · [Kiểm tra build](https://github.com/trisanghy/open-media-player/actions) · [Nhật ký thay đổi](CHANGELOG.md) · [Báo lỗi](https://github.com/trisanghy/open-media-player/issues) · [Các dự án khác](https://trisanghy.github.io/)
 
-Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trình chiếu và IPTV/HLS với một thư viện media thống nhất. Dựa trên libVLC, ứng dụng hướng đến khả năng tương thích codec rộng của VLC, đồng thời tập trung vào trải nghiệm quản lý nội dung, lời nhạc đồng bộ, hiệu ứng trực quan, điều khiển bằng cử chỉ và trình phát màn hình ngoài. Không cần mở bốn ứng dụng khác nhau để thưởng thức thư viện của mình.
+Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trình chiếu, IPTV/HLS và duyệt **Thiết bị & ổ đĩa ngoài (USB, ổ cứng, LAN, Thiết bị Android MTP)** trong một thư viện media thống nhất. Dựa trên libVLC, ứng dụng hướng đến khả năng tương thích codec rộng của VLC, đồng thời tập trung vào trải nghiệm quản lý nội dung, lời nhạc đồng bộ, hiệu ứng trực quan, điều khiển bằng cử chỉ và trình phát màn hình ngoài. Không cần mở bốn ứng dụng khác nhau để thưởng thức thư viện của mình.
 
-**0.10.0** đã vượt qua CI trên macOS ARM64 và Windows x64 ([kết quả](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)). Đang chờ hoàn tất rà soát quyền phân phối thư viện để phát hành Stable. Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát hành mới được xem là Stable. Các tính năng mô tả bên dưới chủ yếu phản ánh bản macOS; Windows có một số khác biệt được ghi tại [bảng đối chiếu nền tảng](open-media-player/PARITY.md).
+Chỉ bản có trên GitHub Releases và đã vượt qua các kiểm tra phát hành mới được xem là Stable. Các tính năng mô tả bên dưới chủ yếu phản ánh bản macOS; Windows có một số khác biệt được ghi tại [bảng đối chiếu nền tảng](open-media-player/PARITY.md).
 
 ## Ảnh chụp ứng dụng thực tế
 
@@ -36,12 +36,13 @@ Open Media Player kết hợp trình nghe nhạc, xem phim, duyệt ảnh, trìn
 
 | Trải nghiệm | Tính năng |
 |---|---|
+| Thiết bị & ổ đĩa ngoài (Mac) | Duyệt trực tiếp USB, ổ cứng ngoài, chia sẻ LAN (SMB/AFP/NFS) và Thiết bị Android (MTP native); stream video trực tiếp không cần tải về, tự nhận cắm/rút và dùng đầy đủ cử chỉ/slideshow như thư mục nội bộ. |
 | Nghe nhạc như một không gian riêng | Lời đồng bộ, bấm lời để tua, nền blur theo cover, đĩa than và nhiều kiểu spectrum. |
-| Lướt media như trên điện thoại | Pinch, zoom bám con trỏ, pan, xoay và chuyển ảnh/video ở mép ngay khi đang zoom. |
-| Slideshow có nhạc riêng | Chọn nhạc nền độc lập, ghép hai ảnh dọc trên màn ngang và tùy chỉnh hiệu ứng. |
+| Lướt media như trên điện thoại | Pinch, zoom bám con trỏ, pan, xoay, vuốt chuyển ảnh/video ở mép và giữ đúng lớp toàn màn hình macOS. |
+| Slideshow có nhạc riêng | Tải trước ảnh kế tiếp, chọn nhạc nền độc lập, ghép hai ảnh dọc ổn định không nháy và tùy chỉnh hiệu ứng. |
 | Trình phát TV riêng | Nút TV tự hiện khi có màn hình ngoài trên Mac; giao diện nghe nhạc, lyric và spectrum. |
 | Công cụ lời và phụ đề | LRCLIB, chỉnh timestamp, xuất LRC/TXT, tạo prompt AI và dữ liệu phân tích âm thanh cục bộ. |
-| Thư viện thông minh | Gợi ý Bayesian tại máy, tìm không dấu, cache ảnh và bộ sưu tập đa loại media. |
+| Thư viện thông minh | Gợi ý Bayesian tại máy, tìm không dấu, cache ảnh, tự dọn mục không còn nguồn khỏi Vừa phát và bộ sưu tập đa loại media. |
 
 ## 1. Video — từ xem nhanh đến rạp phim tại nhà
 

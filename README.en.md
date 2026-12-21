@@ -2,17 +2,17 @@
 <p align="center"><strong>Listen your way. Watch everything in one app.</strong></p>
 <p align="center">macOS Apple Silicon · Windows x64 · SwiftUI / AppKit · WPF / .NET · libVLC</p>
 
-**0.10.2 (release candidate)** — fixes light-mode playback and settings contrast, action icons, local source installation and native screenshots across five themes. Stable publication remains gated by CI and redistribution review.
+**0.11.0.82 (`main`)** — adds **USB & external drives, local disks, LAN shares (SMB/AFP/NFS), and native macOS Android (MTP over IOKit)** browsing with direct HTTP Range video streaming, on-demand photo/video & filmstrip thumbnails, automatic USB hotplug detection, slideshow prefetch & flicker-free portrait pairing, minimalist toolbar & photo-transport polish, layered macOS native fullscreen gestures, and automatic pruning of unavailable sources from Recent history. Latest published Stable release: [**v0.10.2.259**](https://github.com/trisanghy/open-media-player/releases/tag/v0.10.2.259).
 
 [**🇻🇳 Tiếng Việt**](README.md) · [🇬🇧 English](README.en.md) · [🇨🇳 简体中文](README.zh-CN.md) · [🇯🇵 日本語](README.ja.md) · [🇰🇷 한국어](README.ko.md) · [🇷🇺 Русский](README.ru.md) · [🇪🇸 Español](README.es.md) · [🇫🇷 Français](README.fr.md)
 
-[![Version target](https://img.shields.io/badge/version-0.10.2-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=experiment%2Fopen-media-player-lab)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
+[![Version target](https://img.shields.io/badge/version-0.11.0.82-777)](https://github.com/trisanghy/open-media-player/releases) [![Build & test](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml/badge.svg?branch=main)](https://github.com/trisanghy/open-media-player/actions/workflows/open-media-player.yml) [![Latest published release](https://img.shields.io/github/v/release/trisanghy/open-media-player)](https://github.com/trisanghy/open-media-player/releases/latest)
 
 [**Releases**](https://github.com/trisanghy/open-media-player/releases) · [Builds & tests](https://github.com/trisanghy/open-media-player/actions) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/trisanghy/open-media-player/issues) · [More Open Projects](https://trisanghy.github.io/)
 
-Open Media Player brings music, movies, photos, slideshows and IPTV/HLS into one native desktop library. Built on libVLC, it targets VLC-class codec coverage while extending the everyday experience with synced lyrics, visualizers, local recommendations, gesture navigation, media collections and an external-screen player.
+Open Media Player brings music, movies, photos, slideshows, IPTV/HLS, and **External drives, LAN & Android (MTP) devices** into one native desktop library. Built on libVLC, it targets VLC-class codec coverage while extending the everyday experience with synced lyrics, visualizers, local recommendations, gesture navigation, media collections and an external-screen player.
 
-**0.10.0** passed macOS ARM64 and Windows x64 CI ([results](https://github.com/trisanghy/open-media-player/actions/runs/47593729188)); binary redistribution review remains pending before Stable publication. Only a published release that passes the release gates is Stable. Most detailed features below describe macOS; see [platform parity](open-media-player/PARITY.md) for Windows limitations.
+Only a published release that passes the release gates is Stable. Most detailed features below describe macOS; see [platform parity](open-media-player/PARITY.md) for Windows limitations.
 
 ## Actual application screenshots
 
@@ -36,12 +36,13 @@ Open Media Player brings music, movies, photos, slideshows and IPTV/HLS into one
 
 | Experience | Standout capabilities |
 |---|---|
+| External drives, LAN & Android (Mac) | Browse USB drives, local disks, LAN shares (SMB/AFP/NFS), and Android devices (native IOKit MTP); stream videos directly without downloading, with auto hotplug and full gesture/slideshow parity. |
 | Immersive music | Synced and seekable lyrics, blurred artwork, vinyl presentation and multiple audio visualizers. |
-| Phone-like browsing | Pointer-focused zoom, pinch, rotation, pan and edge paging even while zoomed. |
-| Photo slideshows | Independent background music, paired portraits and adjustable transitions. |
+| Phone-like browsing | Pointer-focused zoom, pinch, rotation, pan, edge paging while zoomed, and layered native macOS fullscreen gestures. |
+| Photo slideshows | Next-slide prefetching, independent background music, flicker-free paired portraits and adjustable transitions. |
 | Dedicated TV player | Automatic external-display shortcut on Mac; music, cover, lyrics and spectrum layouts. |
 | Lyrics and subtitle tools | LRCLIB, editable timing, LRC/TXT export, AI prompts and local audio-signal analysis. |
-| Smart local library | On-device Bayesian suggestions, accent-insensitive search, thumbnail cache and mixed collections. |
+| Smart local library | On-device Bayesian suggestions, accent-insensitive search, thumbnail cache, automatic cleanup of missing Recent items and mixed collections. |
 
 ## 1. Video
 

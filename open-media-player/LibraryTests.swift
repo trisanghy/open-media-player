@@ -73,6 +73,48 @@ import Foundation
     precondition(LibraryTools.matchRank("Những bức tranh màu","nhung bc")==nil)
     precondition(!LibraryTools.matches("Những bức tranh màu","zzzz"))
     precondition(LibraryTools.matchRank("Đường về nhà","duon ve nha")==1)
+    // Compare bytes, not just canonical String equality, with the original
+    // Foundation implementation. Cover every ASCII pair and Unicode fallback.
+    func referenceNormalization(_ text:String)->String{
+        text.folding(options:[.caseInsensitive,.diacriticInsensitive,.widthInsensitive],locale:Locale(identifier:"en_US_POSIX")).replacingOccurrences(of:"đ",with:"d")
+    }
+    for a in 0..<128{
+        for b in 0..<128{
+            let input=String(UnicodeScalar(a)!)+String(UnicodeScalar(b)!)
+            precondition(LibraryTools.normalized(input).utf8.elementsEqual(referenceNormalization(input).utf8))
+        }
+    }
+    for input in ["","Đặng Thái Sơn","Straße","İstanbul","ＡＢＣ","Tiếng Việt","e\u{301}","👨‍👩‍👧","Track 001 ARTIST /Users/test/Music/Album.MP3"]{
+        precondition(LibraryTools.normalized(input).utf8.elementsEqual(referenceNormalization(input).utf8))
+    }
+    // Force the Swift path, even in a Rust-enabled build, to cover the
+    // streaming Character comparison and its exact one-edit boundary.
+    let typoCases:[(String,String,Int?)]=[
+        ("abcde","abdce",1),("abcde","abxde",1),("abcde","abde",1),
+        ("abcde","abxcde",1),("abcde","abcdx",1),("abcde","abxye",nil),
+        ("abcde","axcye",nil),("abcde","abxycde",nil),
+        ("猫犬鳥魚","猫鳥犬魚",1),("猫犬鳥魚","猫犬鳥鳥",1)
+    ]
+    for (haystack,needle,rank) in typoCases{
+        precondition(LibraryTools.matchRankCandidate(haystack,LibraryTools.prepareSearch(needle),useRust:false)==rank)
+    }
+    // ASCII initial windows retain literal precedence and exactly one typo.
+    // Force Swift to cover the fallback even when Rust is available.
+    let initialCases:[(String,Int?)]=[("abgd",0),("abdg",1),("abxd",1),("abgdx",1),("axyd",nil),("agd",nil)]
+    for (needle,expected) in initialCases{
+        precondition(LibraryTools.matchRankCandidate("alpha beta gamma delta",LibraryTools.prepareSearch(needle),useRust:false)==expected)
+    }
+    // ASCII token spans preserve punctuation, literal precedence and fuzzy word matching.
+    let asciiWordCases:[(String,String,Int?)]=[
+        ("alpha-beta","alpha beta",0),("alpha\r\nbeta","alpha beta",0),
+        ("alpha_beta","alhpa beta",1),("alpha/beta","alph beta",1),
+        ("alpha.beta","alphax beta",1),("alpha beta","alxxa beta",nil),
+        ("alpha beta","alhpa betx",nil),("Track 001 Artist","track 001",0),
+        ("Đường về nhà","duon ve nha",1),("猫 犬 鳥 魚","猫犬鳥魚",0)
+    ]
+    for (haystack,needle,rank) in asciiWordCases{
+        precondition(LibraryTools.matchRankCandidate(haystack,LibraryTools.prepareSearch(needle),useRust:false)==rank)
+    }
     // Prepared searches are reused across every candidate in the UI.
     let preparedCases:[(String,Int?)]=[("nbtm",0),("N B T M",0),("nbmt",1),("nhugn buc",1),("ntm",nil),("zzzz",nil),("   ",0),("!",nil)]
     for (query,rank) in preparedCases{
