@@ -53,7 +53,7 @@ extension PlayerView{
                                 action:{
                                     if !startupLibraryRegionsActive{activateStartupLibraryRegions()}
                                     deviceCategory=cat
-                                    deviceStorage.browseTarget = .overview
+                                    deviceStorage.returnToOverview()
                                     changeSection("devices")
                                 }
                             )

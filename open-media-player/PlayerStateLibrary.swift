@@ -410,12 +410,13 @@ extension PlayerState{
     func saveProgress(periodic:Bool,sampledTime:Double?,asynchronousCheckpoint:Bool=false) {
         flushPendingHistory()
         saveSession(periodic:periodic,sampledTime:sampledTime,asynchronousCheckpoint:asynchronousCheckpoint)
-        guard !OMPLaunchFlags.ci, let item=current,item.url.isFileURL,item.kind == .video, duration > 15 else{return}
+        guard !OMPLaunchFlags.ci, let item=current,(item.url.isFileURL || item.url.ompIsAndroidStream),item.kind == .video, duration > 15 else{return}
+        let resumeKey=item.ompResumeKey
         var changed=false
         if LibraryTools.resumable(elapsed,duration){
-            if resumePositions[item.id] != elapsed{resumePositions[item.id]=elapsed;changed=true}
+            if resumePositions[resumeKey] != elapsed{resumePositions[resumeKey]=elapsed;changed=true}
         }else if elapsed >= duration - 8{
-            changed=resumePositions.removeValue(forKey:item.id) != nil
+            changed=resumePositions.removeValue(forKey:resumeKey) != nil
         }
         if resumePositions.count > 500{
             let retained=Set(savedHistory.map(\.id))

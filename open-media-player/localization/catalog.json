@@ -780,7 +780,18 @@
       "Media files": "Media files",
       "Select a folder to browse media": "Select a folder to browse media",
       "Disconnect MTP": "Disconnect MTP",
-      "Go to {0}": "Go to {0}"
+      "Go to {0}": "Go to {0}",
+      "Android Devices": "Android Devices",
+      "Rescan Android": "Rescan Android",
+      "Reconnect Android": "Reconnect Android",
+      "Disconnect Android": "Disconnect Android",
+      "Clear Android cache": "Clear Android cache",
+      "Android device is busy": "Android device is busy",
+      "Another macOS process or transfer app is holding the USB connection.": "Another macOS process or transfer app is holding the USB connection.",
+      "No Android devices connected": "No Android devices connected",
+      "Connect your Android phone via USB, unlock the screen, choose File Transfer, then click Rescan Android.": "Connect your Android phone via USB, unlock the screen, choose File Transfer, then click Rescan Android.",
+      "Unlock phone and allow File Transfer": "Unlock phone and allow File Transfer",
+      "Copying from Android device: {0}": "Copying from Android device: {0}"
     },
     "vi": {
       "Ready to play": "Sẵn sàng phát",
@@ -1088,7 +1099,7 @@
       "SubDL API key": "Khóa API SubDL",
       "This product uses the TMDB API but is not endorsed or certified by TMDB.": "Ứng dụng sử dụng API TMDB nhưng không được TMDB chứng nhận hay bảo trợ.",
       "Enable online lookup to find subtitles": "Bật tra cứu trực tuyến để tìm phụ đề.",
-      "Slideshow": "Trình chiếu ảnh",
+      "Slideshow": "Trình chiếu",
       "Stop slideshow": "Dừng trình chiếu",
       "Start slideshow": "Bắt đầu",
       "{0} photos in the current collection": "{0} ảnh trong bộ sưu tập hiện tại",
@@ -1537,7 +1548,18 @@
       "Media files": "Tệp media",
       "Select a folder to browse media": "Chọn một thư mục để duyệt media",
       "Disconnect MTP": "Ngắt kết nối MTP",
-      "Go to {0}": "Quay về {0}"
+      "Go to {0}": "Quay về {0}",
+      "Android Devices": "Thiết bị Android",
+      "Rescan Android": "Quét lại Android",
+      "Reconnect Android": "Kết nối lại Android",
+      "Disconnect Android": "Ngắt kết nối Android",
+      "Clear Android cache": "Xóa bộ nhớ đệm Android",
+      "Android device is busy": "Thiết bị Android đang bận",
+      "Another macOS process or transfer app is holding the USB connection.": "Một tiến trình macOS hoặc ứng dụng truyền tệp khác đang giữ kết nối USB.",
+      "No Android devices connected": "Chưa có thiết bị Android nào kết nối",
+      "Connect your Android phone via USB, unlock the screen, choose File Transfer, then click Rescan Android.": "Cắm điện thoại Android qua USB, mở khóa màn hình, chọn Truyền tệp, sau đó nhấn Quét lại Android.",
+      "Unlock phone and allow File Transfer": "Mở khóa điện thoại và chọn Truyền tệp",
+      "Copying from Android device: {0}": "Đang sao chép từ thiết bị Android: {0}"
     },
     "es": {
       "Ready": "Listo",

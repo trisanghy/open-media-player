@@ -69,7 +69,20 @@ extension PlayerState{
     }
     static func decodedPhoto(_ url:URL,maxPixel:Int?)->NSImage?{
         let heic=isHEICPhoto(url)
-        guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return heic ? nil:NSImage(contentsOf:url)}
+        let source:CGImageSource?
+        let fallbackData:Data?
+        if url.ompIsAndroidStream{
+            guard let data=try? Data(contentsOf:url),!data.isEmpty else{return nil}
+            fallbackData=data
+            source=CGImageSourceCreateWithData(data as CFData,nil)
+        }else{
+            fallbackData=nil
+            source=CGImageSourceCreateWithURL(url as CFURL,nil)
+        }
+        guard let source else{
+            if heic{return nil}
+            return fallbackData.flatMap{NSImage(data:$0)} ?? NSImage(contentsOf:url)
+        }
         let index=heic ? CGImageSourceGetPrimaryImageIndex(source):0
         let props=CGImageSourceCopyPropertiesAtIndex(source,index,nil) as? [String:Any]
         let width=props?[kCGImagePropertyPixelWidth as String] as? Int ?? 0
@@ -77,7 +90,10 @@ extension PlayerState{
         let orientation=props?[kCGImagePropertyOrientation as String] as? Int ?? 1
         let largest=max(width,height)
         let limit=maxPixel ?? largest
-        guard limit>0 else{return heic ? nil:NSImage(contentsOf:url)}
+        guard limit>0 else{
+            if heic{return nil}
+            return fallbackData.flatMap{NSImage(data:$0)} ?? NSImage(contentsOf:url)
+        }
         if maxPixel==nil,orientation==1{
             let native:[CFString:Any]=[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true]
             if let cg=CGImageSourceCreateImageAtIndex(source,index,native as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
@@ -89,7 +105,8 @@ extension PlayerState{
             else if largest/2>=limit{options[kCGImageSourceSubsampleFactor]=2}
         }
         if let cg=CGImageSourceCreateThumbnailAtIndex(source,index,options as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
-        return heic ? nil:NSImage(contentsOf:url)
+        if heic{return nil}
+        return fallbackData.flatMap{NSImage(data:$0)} ?? NSImage(contentsOf:url)
     }
     func immediateHEICPreview(_ item:MediaEntry)->NSImage?{
         guard Self.isHEICPhoto(item.url) else{return nil}
@@ -213,6 +230,10 @@ extension PlayerState{
     }
     func photoImage(_ item:MediaEntry)->NSImage?{
         if let cached=cachedPhotoImage(item){return cached}
+        if item.url.ompIsAndroidStream{
+            requestPhotoDecode(item,maxPixel:2400)
+            return OMPAndroidThumbnailCache.shared.cachedImage(forObjectURL:item.url)
+        }
         // Slideshow transitions must never decode a cold image on the main
         // thread. Return the thumbnail immediately and let the visible-photo
         // request below publish the decoded preview when it is ready.
@@ -226,7 +247,7 @@ extension PlayerState{
         image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)*4}.max() ?? 4*1024*1024
     }
     private func requestPhotoDecode(_ item:MediaEntry,maxPixel:Int=1600){
-        guard item.kind == .photos,item.url.isFileURL else{return}
+        guard item.kind == .photos,item.url.isFileURL || item.url.ompIsAndroidStream else{return}
         let key=item.id
         guard cachedPhotoImage(item)==nil,photoDecodePending.count<6,photoDecodePending.insert(key).inserted else{return}
         let url=item.url
@@ -235,15 +256,18 @@ extension PlayerState{
             DispatchQueue.main.async{[weak self] in
                 guard let self else{return}
                 self.photoDecodePending.remove(key)
-                guard let image=decoded else{return}
+                guard let image=decoded else{
+                    if self.current?.id==key && url.ompIsAndroidStream && self.photo==nil{
+                        self.status="Cannot open image"
+                    }
+                    return
+                }
                 self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))
-                // If the requested image is now the visible slideshow page,
-                // replace only the placeholder; never disturb a newer page.
-                if self.slideshowRunning,self.current?.id==key,self.photo==nil{
+                if self.current?.id==key && (url.ompIsAndroidStream || (self.slideshowRunning && self.photo==nil)){
                     self.photo=image
                     self.status="Photo"
                     self.notePhotoInteraction()
-                    self.prepareSlideshowFrame()
+                    if self.slideshowRunning{self.prepareSlideshowFrame()}
                 }
             }
         }
@@ -361,9 +385,9 @@ extension PlayerState{
         guard let current,current.kind == .photos else{return}
         stopSlideshow()
         var rows=LibraryTools.slideshowPhotos(navigationList(current),current:current)
-        rows=rows.filter{$0.url.isFileURL && FileManager.default.fileExists(atPath:$0.url.path)}
+        rows=rows.filter{$0.url.ompIsAndroidStream || ($0.url.isFileURL && FileManager.default.fileExists(atPath:$0.url.path))}
         guard rows.count>1 else{return}
-        if let data=try? JSONEncoder().encode(rows){UserDefaults.standard.set(data,forKey:"media.slideshow.lastPhotos.v1")}
+        if !current.url.ompIsAndroidStream,let data=try? JSONEncoder().encode(rows){UserDefaults.standard.set(data,forKey:"media.slideshow.lastPhotos.v1")}
         slideshowEffectPreference=effect
         slideshowCurrentEffect=LibraryTools.slideshowEffect(effect)
         if random{rows=[current]+rows.filter{$0.id != current.id}.shuffled()}
@@ -381,6 +405,13 @@ extension PlayerState{
     func isPortrait(_ entry:MediaEntry)->Bool{
         if let cached=slideshowPortraitCache[entry.id]{return cached}
         var portrait=false
+        if entry.url.ompIsAndroidStream{
+            if let img=cachedPhotoImage(entry) ?? OMPAndroidThumbnailCache.shared.cachedImage(forObjectURL:entry.url){
+                portrait=img.size.height>img.size.width
+                slideshowPortraitCache[entry.id]=portrait
+            }
+            return portrait
+        }
         if let source=CGImageSourceCreateWithURL(entry.url as CFURL,nil),
            let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any],
            let w=props[kCGImagePropertyPixelWidth as String] as? NSNumber,

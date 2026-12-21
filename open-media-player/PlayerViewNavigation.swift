@@ -126,7 +126,9 @@ extension PlayerView{
         case "recent":entries=state.history;basePrepared=false
         case "favorites":entries=(state.library+state.items).filter{state.favorites.contains($0.id)};basePrepared=false
         case "playlists","streams":return managementRows
-        case "devices":return deviceStorage.fsMedia
+        case "devices":
+            if case .mtp = deviceStorage.browseTarget{return deviceStorage.currentAndroidMediaEntries()}
+            return deviceStorage.fsMedia
         default:
             // An unfiltered Name-sorted Home snapshot is also a correctly
             // ordered source for its individual media kinds: filtering a

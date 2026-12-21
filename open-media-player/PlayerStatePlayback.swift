@@ -245,8 +245,9 @@ extension PlayerState{
                 playing=false;elapsed=0;duration=0;pendingResume=nil
                 if !openHEICPhotoProgressively(item){
                     photo=photoImage(item)
-                    status=photo == nil ? "Cannot open image":"Photo"
+                    status=photo == nil ? (item.url.ompIsAndroidStream ? "Opening media…":"Cannot open image"):"Photo"
                     notePhotoInteraction()
+                    if item.url.ompIsAndroidStream{warmPhotoNeighbors(item)}
                 }
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
@@ -259,11 +260,11 @@ extension PlayerState{
         // Capture the old session before changing the decoder, but do not
         // wait on its atomic disk replacement inside the media input handler.
         if !restartFromBeginning{saveProgress(periodic:false,sampledTime:nil,asynchronousCheckpoint:true)}else{
-            if resumePositions.removeValue(forKey:item.id) != nil{persistResumePositions()}
+            if resumePositions.removeValue(forKey:item.ompResumeKey) != nil{persistResumePositions()}
         }
         OMPVideoSwipePhases.mark("loadCheckpoint",&phase)
         autoSubtitleAttempted=false;subtitleSourceURL=nil
-        pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && resumeUnfinishedVideos && item.kind == .video && item.url.isFileURL ? resumePositions[item.id] : nil)
+        pendingResume = sessionPosition.map{max(0,$0)} ?? (!restartFromBeginning && resumeUnfinishedVideos && item.kind == .video && (item.url.isFileURL || item.url.ompIsAndroidStream) ? resumePositions[item.ompResumeKey] : nil)
         if item.kind == .photos{pendingResume=nil}
         enrichmentTask?.cancel(); subtitleTask?.cancel()
         musicNeighborTask?.cancel()
@@ -387,7 +388,7 @@ extension PlayerState{
             playing=false;player.media=nil
             if !openHEICPhotoProgressively(item){
                 photo=photoImage(item)
-                status=photo == nil ? "Cannot open image":"Photo"
+                status=photo == nil ? (item.url.ompIsAndroidStream ? "Opening media…":"Cannot open image"):"Photo"
                 notePhotoInteraction();warmPhotoNeighbors(item)
             }
             return

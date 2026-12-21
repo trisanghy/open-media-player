@@ -87,6 +87,32 @@ namespace mtp
 				u16 ch = Read16();
 				if (ch == 0)
 					continue;
+				if (ch >= 0xd800 && ch <= 0xdbff)
+				{
+					if (len > 0)
+					{
+						u16 low = Read16();
+						--len;
+						if (low >= 0xdc00 && low <= 0xdfff)
+						{
+							u32 cp = 0x10000u + (((u32)(ch - 0xd800u) << 10) | (u32)(low - 0xdc00u));
+							str += (char)(0xf0 | ((cp >> 18) & 0x07));
+							str += (char)(0x80 | ((cp >> 12) & 0x3f));
+							str += (char)(0x80 | ((cp >> 6) & 0x3f));
+							str += (char)(0x80 | (cp & 0x3f));
+							continue;
+						}
+					}
+					// Lone high surrogate -> U+FFFD
+					str += "\xef\xbf\xbd";
+					continue;
+				}
+				if (ch >= 0xdc00 && ch <= 0xdfff)
+				{
+					// Lone low surrogate -> U+FFFD
+					str += "\xef\xbf\xbd";
+					continue;
+				}
 				if (ch <= 0x7f)
 					str += (char)ch;
 				else if (ch <= 0x7ff)
@@ -94,7 +120,7 @@ namespace mtp
 					str += (char) ((ch >> 6) | 0xc0);
 					str += (char) ((ch & 0x3f) | 0x80);
 				}
-				else //if (ch <= 0xffff)
+				else
 				{
 					str += (char)((ch >> 12) | 0xe0);
 					str += (char)(((ch & 0x0fc0) >> 6) | 0x80);
