@@ -52,13 +52,7 @@ extension PlayerView{
     // Transfer the original window snapshot rather than restoring and re-entering
     // fullscreen. This keeps the same physical screen and original exit frame.
     func preserveFullscreenForCurrentMedia(){
-        if !contentFullscreen{
-            guard nativeWindowFullscreen,state.current != nil else{return}
-            if isVideo{toggleVideoFullscreen()}
-            else if state.current?.kind == .photos{enterPhotoFullscreen()}
-            else if state.current?.kind == .music{toggleMusicFullscreen()}
-            return
-        }
+        guard contentFullscreen else{return}
         let kind=state.current?.kind
         if (musicFullscreen && kind == .music) || (photoFullscreen && kind == .photos) || (videoFullscreen && isVideo){return}
         guard kind != nil else{
@@ -90,10 +84,10 @@ extension PlayerView{
             musicControlsIdle.last=ProcessInfo.processInfo.systemUptime
         }else if kind == .photos{
             photoFullscreen=true;photoFullscreenWindow=window;photoWindowSnapshot=carried
-            ownsPhotoWindowFullscreen=true;photoControlsVisible=false;photoControlsHover=false
+            ownsPhotoWindowFullscreen = !native;photoControlsVisible=false;photoControlsHover=false
         }else if isVideo{
             videoFullscreen=true;videoFullscreenWindow=window;videoFullscreenSnapshot=carried
-            ownsVideoFullscreen=true;videoFullscreenFallback = !native;resetVideoTransport()
+            ownsVideoFullscreen = !native;videoFullscreenFallback = !native;resetVideoTransport()
             fullscreenIdle.mouse=NSEvent.mouseLocation;fullscreenIdle.last=ProcessInfo.processInfo.systemUptime
         }
         carried?.fillScreen(borderless:true,hideSystemChrome:true)
@@ -141,7 +135,7 @@ extension PlayerView{
             else{withAnimation(.easeInOut(duration:0.22)){state.setMediaViewport(next,reference:size)}}
             return
         }
-        switch OMPVerticalPlayerNavigation.action(up:enter,fullscreen:anyFullscreen){
+        switch OMPVerticalPlayerNavigation.action(up:enter,fullscreen:contentFullscreen){
         case .enterFullscreen,.exitFullscreen:
             toggleFullscreen()
         case .returnToLibrary:
@@ -149,7 +143,8 @@ extension PlayerView{
             // animation. A fresh downward gesture returns to the remembered
             // library context; existing playback is not stopped.
             guard Date().timeIntervalSince(fullscreenToggleTime)>0.45 else{return}
-            _=navigateEscape()
+            arrowPlayback.cancel()
+            returnToLibrary()
         case .none:break
         }
     }
@@ -159,14 +154,14 @@ extension PlayerView{
         guard let window=candidate?.ompModalParent ?? candidate,window.ompBlockingModalChild==nil else{return}
         fullscreenToggleTime=Date()
         if musicFullscreen{leaveMusicFullscreen();return}
-        if videoFullscreen{let inherited=window.styleMask.contains(.fullScreen) && !ownsVideoFullscreen;leaveVideoFullscreen();if inherited{window.toggleFullScreen(nil)};return}
-        if photoFullscreen{let inherited=window.styleMask.contains(.fullScreen) && !ownsPhotoWindowFullscreen;leavePhotoFullscreen();if inherited{window.toggleFullScreen(nil)};return}
-        if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return}
+        if videoFullscreen{leaveVideoFullscreen();return}
+        if photoFullscreen{leavePhotoFullscreen();return}
         if !browsing{
             if isVideo{toggleVideoFullscreen();return}
             if state.current?.kind == .photos{togglePhotoFullscreen();return}
             if state.current?.kind == .music{toggleMusicFullscreen();return}
         }
+        if window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return}
         window.collectionBehavior.remove(.fullScreenAuxiliary)
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.level = .normal
@@ -232,12 +227,11 @@ extension PlayerView{
         notchTop=0
     }
     func leaveMusicFullscreen(){
-        let window=musicFullscreenWindow,snapshot=musicFullscreenSnapshot,fallback=musicFullscreenFallback
+        let snapshot=musicFullscreenSnapshot,fallback=musicFullscreenFallback
         // Invalidate delayed enter work before restoring the native window.
         // Keep the fullscreen layout until the synchronous style mutation ends.
         musicFullscreenRequest=UUID()
         if fallback{snapshot?.restore(animated:!reduceMotion,isolateContent:true)}
-        else if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil)}
         resetMusicFullscreenState()
         applyAlwaysOnTop()
     }
@@ -346,7 +340,7 @@ extension PlayerView{
         if photoControlsHover{photoControlsHover=false}
         photoFullscreenWindow=window
         ownsPhotoWindowFullscreen = !window.styleMask.contains(.fullScreen)
-        guard ownsPhotoWindowFullscreen else{return}
+        guard ownsPhotoWindowFullscreen else{refreshNotchInset();return}
         let request=UUID();photoFullscreenRequest=request
         guard let snapshot else{return}
         photoWindowSnapshot=snapshot

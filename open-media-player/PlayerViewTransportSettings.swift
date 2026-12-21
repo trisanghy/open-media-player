@@ -198,7 +198,8 @@ extension PlayerView{
                             }.padding(12).frame(width:260).ompPopupSurface(theme:theme,palette:activePalette,model:state.coverState,music:musicBackdropActive,owner:playerHostWindow)
                         }
                     if state.current != nil && !musicFullscreen{transportIcon(expandedPlayer ? "rectangle.split.1x2":"rectangle",expandedPlayer ? "Show media list":"Expand player"){if expandedPlayer{returnToLibrary()}else{rememberLibraryReturn();expandedPlayer=true}}}
-                    transportIcon(anyFullscreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",anyFullscreen ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
+                    let transportFullscreenActive=(!browsing && state.current != nil) ? contentFullscreen:anyFullscreen
+                    transportIcon(transportFullscreenActive ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right",transportFullscreenActive ? "Exit fullscreen":"Fullscreen",action:toggleFullscreen)
                 }.frame(height:topRowHeight).padding(.top,topShift)
                 OMPWindowedVolumeControl(state:state,accent:accent,effectsEnabled:effectsEnabled,muteTitle:I18n.text("Mute"))
                     .equatable().environment(\.ompTransportButtonScale,min(s,bottomRowHeight/34))

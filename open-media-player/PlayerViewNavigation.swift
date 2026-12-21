@@ -398,22 +398,19 @@ extension PlayerView{
             if isListManager{managePlay(item)}else if browsing{openMediaSelection(item)}else{state.select(item,context:visible)}
         }else if state.current != nil { state.toggle() }
     }
-    func exitFullscreenWithEscape()->Bool {
-        let window=musicFullscreenWindow ?? videoFullscreenWindow ?? photoFullscreenWindow ?? playerHostWindow
+    func exitContentFullscreenWithEscape()->Bool {
         if musicFullscreen{leaveMusicFullscreen();return true}
         if photoFullscreen{
-            let inheritedNative=window?.styleMask.contains(.fullScreen)==true && !ownsPhotoWindowFullscreen
             if state.slideshowRunning{state.stopSlideshow()}
             leavePhotoFullscreen()
-            if inheritedNative{window?.toggleFullScreen(nil)}
             return true
         }
-        if videoFullscreen{
-            let inheritedNative=window?.styleMask.contains(.fullScreen)==true && !ownsVideoFullscreen
-            leaveVideoFullscreen()
-            if inheritedNative{window?.toggleFullScreen(nil)}
-            return true
-        }
+        if videoFullscreen{leaveVideoFullscreen();return true}
+        return false
+    }
+    func exitFullscreenWithEscape()->Bool {
+        if exitContentFullscreenWithEscape(){return true}
+        let window=musicFullscreenWindow ?? videoFullscreenWindow ?? photoFullscreenWindow ?? playerHostWindow
         if let window,window.styleMask.contains(.fullScreen){window.toggleFullScreen(nil);return true}
         return false
     }
@@ -475,14 +472,22 @@ extension PlayerView{
     // Fullscreen exit and return to the library are separate key presses.
     func navigateEscape()->Bool{
         guard !viewportModalOpen,!showIPTVFolders else{return false}
-        if exitFullscreenWithEscape(){
+        if exitContentFullscreenWithEscape(){
             arrowPlayback.cancel()
             return true
         }
-        guard !browsing,state.current != nil else{return false}
-        arrowPlayback.cancel()
-        returnToLibrary()
-        return true
+        if !browsing,state.current != nil{
+            arrowPlayback.cancel()
+            returnToLibrary()
+            return true
+        }
+        let window=musicFullscreenWindow ?? videoFullscreenWindow ?? photoFullscreenWindow ?? playerHostWindow
+        if let window,window.styleMask.contains(.fullScreen){
+            arrowPlayback.cancel()
+            window.toggleFullScreen(nil)
+            return true
+        }
+        return false
     }
     func routeKey(_ event:NSEvent)->Bool {
         if event.type == .keyUp{
