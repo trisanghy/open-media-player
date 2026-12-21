@@ -323,7 +323,13 @@ record SelectedLyric(ManualLyric Result,bool Timed);
 record StreamSource(string Location,List<Entry> Entries,bool RemoteManifest=false){
  public string Name{get{var uri=new Uri(Location);return uri.IsFile?Path.GetFileName(uri.LocalPath):uri.Host+" / "+Path.GetFileName(uri.AbsolutePath);}}
 }
+record MtpFolderSource(string DeviceId,string DeviceName,string ObjectId,string DisplayPath){
+ public string Key=>DeviceId+"|"+ObjectId;
+ public string Label=>string.IsNullOrWhiteSpace(DisplayPath)?DeviceName:$"{DeviceName} · {DisplayPath}";
+}
 sealed class Preferences {
+ public List<MtpFolderSource> MtpFolders{get;set;}=new();
+ public HashSet<string> DisabledMtpFolders{get;set;}=new();
  public Dictionary<string,string> ShortcutOverrides{get;set;}=new();
  public bool SlideshowPairPortraits{get;set;}=true;
  public double SlideshowTransitionSeconds{get;set;}=.35;

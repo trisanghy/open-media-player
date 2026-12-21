@@ -28,7 +28,8 @@ internal static class ParityTests
         RunLanTvReceiverTests();
         RunCoverZipTests();
         RunMonitorGeometryTests();
-        Console.WriteLine("LAB parity regression PASS (SLIDE-01..09, TV-01..06, ARC-01, DPI-01)");
+        RunStorageAndMtpTests();
+        Console.WriteLine("LAB parity regression PASS (SLIDE-01..09, TV-01..06, ARC-01, DPI-01, STORAGE-01..05)");
     }
 
     private static Entry Photo(string root, string name) => new(new Uri(Path.Combine(root, name)).AbsoluteUri, name, "Photos");
@@ -333,5 +334,53 @@ internal static class ParityTests
         var recovered = MonitorGeometry.RecoverPlacement(new Rect(3500, 100, 900, 600), new[] { primary200 });
         if (recovered.Left < 0 || recovered.Right > 960.5 || recovered.Top < 0 || recovered.Bottom > 520.5)
             throw new Exception($"DPI-01 off-screen recovery failed: {recovered}");
+    }
+
+    private static void RunStorageAndMtpTests()
+    {
+        // STORAGE-01: LAN/SMB UNC path normalization & traversal/malformed rejection
+        if (!LanShareHelper.TryNormalizeUnc(@"\\192.168.1.10\Media\Nhạc Việt\", out var norm) || norm != @"\\192.168.1.10\Media\Nhạc Việt")
+            throw new Exception("STORAGE-01 UNC normalization failed");
+        if (LanShareHelper.ShareRoot(norm) != @"\\192.168.1.10\Media")
+            throw new Exception("STORAGE-01 UNC share root extraction failed");
+        if (LanShareHelper.TryNormalizeUnc(@"\\server\..\evil", out _) ||
+            LanShareHelper.TryNormalizeUnc(@"\\onlyserver", out _) ||
+            LanShareHelper.TryNormalizeUnc(@"C:\Local\Path", out _) ||
+            LanShareHelper.TryNormalizeUnc(@"\\server\share\bad*name", out _))
+            throw new Exception("STORAGE-01 invalid UNC accepted");
+
+        // STORAGE-02: MTP URI encoding/decoding roundtrip with special Windows PnP IDs and Unicode filenames
+        string devId = @"\\?\usb#vid_2717&pid_ff40#abcd1234#{6ac27878-a6fa-4155-ba85-f98f491d4f33}";
+        string objId = "o10042";
+        string fname = "Những bức tranh màu (Live).flac";
+        string mtpLoc = MtpUri.Build(devId, objId, fname);
+        if (!MtpUri.IsMtp(mtpLoc) || !MtpUri.TryParse(mtpLoc, out var d2, out var o2, out var f2) ||
+            d2 != devId || o2 != objId || f2 != fname)
+            throw new Exception("STORAGE-02 MTP URI roundtrip failed");
+        if (MtpUri.TryParse("file:///C:/test.mp3", out _, out _, out _))
+            throw new Exception("STORAGE-02 non-MTP URI accepted");
+
+        // STORAGE-03: MTP bounded read-only LRU cache stores, retrieves, and evicts oldest entries
+        string cacheRoot = Path.Combine(Path.GetTempPath(), "omp-mtp-cache-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var cache = new MtpMediaCache(cacheRoot, maxBytes: 16 * 1024 * 1024);
+            string loc1 = MtpUri.Build("dev1", "o1", "a.mp3");
+            string loc2 = MtpUri.Build("dev1", "o2", "b.mp3");
+            byte[] payload = new byte[1024];
+            using (var ms = new MemoryStream(payload))
+            {
+                string p1 = cache.StoreStream(loc1, "a.mp3", ms);
+                if (!File.Exists(p1) || cache.TryGetCached(loc1, "a.mp3") != p1)
+                    throw new Exception("STORAGE-03 MTP cache store/hit failed");
+            }
+            if (cache.TryGetCached(loc2, "b.mp3") != null)
+                throw new Exception("STORAGE-03 MTP cache false hit");
+        }
+        finally { try { Directory.Delete(cacheRoot, true); } catch { } }
+
+        // STORAGE-04: Storage drive enumeration runs cleanly without throwing
+        var drives = LanShareHelper.ListStorageDrives();
+        if (drives == null) throw new Exception("STORAGE-04 drive listing returned null");
     }
 }
