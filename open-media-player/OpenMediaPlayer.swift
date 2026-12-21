@@ -4501,7 +4501,9 @@ final class PlayerState: ObservableObject {
             else if largest/2>=limit{options[kCGImageSourceSubsampleFactor]=2}
         }
         if let cg=CGImageSourceCreateThumbnailAtIndex(source,index,options as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
-        return heic ? nil:NSImage(contentsOf:url)
+        let fallback:[CFString:Any]=[kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true]
+        if let cg=CGImageSourceCreateImageAtIndex(source,index,fallback as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
+        return NSImage(contentsOf:url)
     }
     private func immediateHEICPreview(_ item:MediaEntry)->NSImage?{
         guard Self.isHEICPhoto(item.url) else{return nil}
@@ -4619,8 +4621,16 @@ final class PlayerState: ObservableObject {
     private func cancelPhotoHistory(){
         photoHistoryTimer?.invalidate();photoHistoryTimer=nil;lastRecordedPhotoID=nil
     }
-    private func photoImage(_ item:MediaEntry)->NSImage?{
-        NSImage(contentsOf:item.url)
+    private func photoImage(_ item:MediaEntry,maxPixel:Int?=nil)->NSImage?{
+        if let native=photoNativeCache.object(forKey:item.id as NSString){return native}
+        if let cached=photoDecodeCache.object(forKey:item.id as NSString){return cached}
+        if let decoded=Self.decodedPhoto(item.url,maxPixel:maxPixel){
+            let cost=photoPreviewCost(decoded)
+            if maxPixel==nil && cost<=96*1024*1024{photoNativeCache.setObject(decoded,forKey:item.id as NSString,cost:cost)}
+            else{photoDecodeCache.setObject(decoded,forKey:item.id as NSString,cost:cost)}
+            return decoded
+        }
+        return NSImage(contentsOf:item.url) ?? OMPMediaThumbnail.cached(item.id)
     }
     private func photoPreviewCost(_ image:NSImage)->Int{
         image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)*4}.max() ?? 4*1024*1024
@@ -4756,6 +4766,8 @@ final class PlayerState: ObservableObject {
     private var slideshowStepping=false
     private var slideshowTransitionBusy=false
     private var slideshowPendingSteps=0
+    private var slideshowEpoch=UUID()
+    private var slideshowPrefetchPending=Set<String>()
     private var slideshowVideoMusicPlayer:VLCMediaPlayer?
     private var slideshowSavedMusic:(entry:MediaEntry,position:Double,wasPlaying:Bool)?
     private var slideshowPortraitCache:[String:Bool]=[:]
@@ -4790,12 +4802,14 @@ final class PlayerState: ObservableObject {
         slideshowCount=rows.count;slideshowInterval=max(1,min(60,interval));slideshowLoop=loop
         slideshowPairPortraits=pairPortraits;slideshowFrameStarts=[]
         slideshowTransitionBusy=false;slideshowPendingSteps=0
+        slideshowEpoch=UUID()
         slideshowRunning=true
         if current.kind == .video{
             applySlideshowAudioForVideo()
             applyVolume()
+            warmSlideshowNeighbors()
         }else{
-            prepareSlideshowFrame();armSlideshow()
+            prepareSlideshowFrame();warmSlideshowNeighbors();armSlideshow()
         }
     }
     private func isPortrait(_ entry:MediaEntry)->Bool{
@@ -4867,12 +4881,63 @@ final class PlayerState: ObservableObject {
         // Pull the next available portrait photo into this frame; never pair with videos.
         let next=slideshowIndex+1
         guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}),
-              let companion=NSImage(contentsOf:slideshowRows[match].url) else{return}
+              let companion=photoImage(slideshowRows[match],maxPixel:2560) else{return}
         if match != next{
             let entry=slideshowRows.remove(at:match)
             slideshowRows.insert(entry,at:next)
         }
         slideshowCompanion=companion;slideshowFrameSpan=2
+    }
+    private func warmSlideshowNeighbors(){
+        guard slideshowRunning,!slideshowRows.isEmpty else{return}
+        let count=slideshowRows.count
+        for off in [1,2,3,-1]{
+            var idx=slideshowIndex+off
+            if !slideshowRows.indices.contains(idx){
+                guard slideshowLoop else{continue}
+                idx=(idx%count+count)%count
+            }
+            let item=slideshowRows[idx]
+            guard item.kind == .photos,item.url.isFileURL,
+                  photoDecodeCache.object(forKey:item.id as NSString)==nil,
+                  photoNativeCache.object(forKey:item.id as NSString)==nil,
+                  slideshowPrefetchPending.count<6,
+                  slideshowPrefetchPending.insert(item.id).inserted else{continue}
+            let url=item.url,key=item.id
+            photoDecodeQueue.async{[weak self] in
+                let img=Self.decodedPhoto(url,maxPixel:2560)
+                DispatchQueue.main.async{[weak self] in
+                    guard let self else{return}
+                    self.slideshowPrefetchPending.remove(key)
+                    if let img{self.photoDecodeCache.setObject(img,forKey:key as NSString,cost:self.photoPreviewCost(img))}
+                }
+            }
+        }
+    }
+    private func presentSlideshowPhoto(_ target:MediaEntry,image:NSImage,returningFromVideo:Bool){
+        if returningFromVideo{
+            player.stop();player.media=nil;playing=false
+        }
+        enrichmentTask?.cancel();subtitleTask?.cancel()
+        playing=false;elapsed=0;duration=0;pendingResume=nil
+        photo=image
+        current=target
+        status="Photo"
+        notePhotoInteraction()
+        if returningFromVideo{restorePhotoMusicAfterVideo()}
+        prepareSlideshowFrame()
+        warmSlideshowNeighbors()
+        armSlideshow()
+    }
+    private func releaseSlideshowStep(delay:Double){
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
+            guard let self,self.slideshowRunning else{return}
+            self.slideshowTransitionBusy=false
+            guard self.slideshowPendingSteps != 0 else{return}
+            let nextDir=self.slideshowPendingSteps > 0 ? 1:-1
+            self.slideshowPendingSteps -= nextDir
+            self.stepSlideshow(nextDir)
+        }
     }
     private func armSlideshow(){
         slideshowTimer?.invalidate();slideshowTimer=nil
@@ -4882,6 +4947,8 @@ final class PlayerState: ObservableObject {
     }
     func stopSlideshow(){
         slideshowTimer?.invalidate();slideshowTimer=nil
+        slideshowEpoch=UUID()
+        slideshowPrefetchPending.removeAll()
         stopSlideshowVideoMusic()
         slideshowSavedMusic=nil
         slideshowTransitionBusy=false;slideshowPendingSteps=0
@@ -4898,7 +4965,7 @@ final class PlayerState: ObservableObject {
         if !slideshowPortraitCache.isEmpty{slideshowPortraitCache=[:]}
         if wasRunning{applyVolume()}
     }
-    private func stepSlideshow(_ delta:Int){
+    private func stepSlideshow(_ delta:Int,skipped:Int=0){
         guard slideshowRunning,!slideshowRows.isEmpty,
               let activeKind=current?.kind,(activeKind == .photos || (slideshowIncludeVideos && activeKind == .video)) else{stopSlideshow();return}
         let direction=delta < 0 ? -1:1
@@ -4930,24 +4997,36 @@ final class PlayerState: ObservableObject {
             loadNow(target,restartFromBeginning:true)
             slideshowStepping=false
             applyVolume()
+            warmSlideshowNeighbors()
+            releaseSlideshowStep(delay:0.08)
         }else{
             let returningFromVideo=current?.kind == .video
-            if returningFromVideo{
-                player.stop();player.media=nil;playing=false
+            if let cached=photoNativeCache.object(forKey:target.id as NSString) ?? photoDecodeCache.object(forKey:target.id as NSString){
+                presentSlideshowPhoto(target,image:cached,returningFromVideo:returningFromVideo)
+                releaseSlideshowStep(delay:0.06)
+                return
             }
-            slideshowStepping=true
-            load(target)
-            slideshowStepping=false
-            if returningFromVideo{restorePhotoMusicAfterVideo()}
-            prepareSlideshowFrame();armSlideshow()
-        }
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.08){[weak self] in
-            guard let self,self.slideshowRunning else{return}
-            self.slideshowTransitionBusy=false
-            guard self.slideshowPendingSteps != 0 else{return}
-            let nextDir=self.slideshowPendingSteps > 0 ? 1:-1
-            self.slideshowPendingSteps -= nextDir
-            self.stepSlideshow(nextDir)
+            let epoch=UUID()
+            slideshowEpoch=epoch
+            let url=target.url,key=target.id
+            photoForegroundQueue.async{[weak self] in
+                let decoded=Self.decodedPhoto(url,maxPixel:2560) ?? NSImage(contentsOf:url)
+                DispatchQueue.main.async{[weak self] in
+                    guard let self,self.slideshowRunning,self.slideshowEpoch==epoch else{return}
+                    if let image=decoded ?? OMPMediaThumbnail.cached(key){
+                        self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))
+                        self.presentSlideshowPhoto(target,image:image,returningFromVideo:returningFromVideo)
+                        self.releaseSlideshowStep(delay:0.06)
+                    }else if skipped+1<count{
+                        self.slideshowTransitionBusy=false
+                        self.stepSlideshow(direction,skipped:skipped+1)
+                    }else{
+                        self.photo=nil;self.current=target;self.status="Cannot open image"
+                        self.slideshowTransitionBusy=false;self.slideshowPendingSteps=0
+                        self.armSlideshow()
+                    }
+                }
+            }
         }
     }
     fileprivate let coverState=OMPCoverState()
@@ -16943,7 +17022,11 @@ struct PlayerView: View {
     }
     private var photoAnimation:Animation?{
         guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil,state.slideshowCurrentEffect != "none" else{return nil}
-        return .easeInOut(duration:LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds))
+        let d=LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds)
+        switch state.slideshowCurrentEffect{
+        case "fade","ken-burns":return .easeInOut(duration:d)
+        default:return .timingCurve(0.22,0.61,0.36,1.0,duration:d)
+        }
     }
     private var slideshowMixedOptions:some View{
         let vi = uiLanguage == "vi"
@@ -19990,12 +20073,15 @@ struct PlayerView: View {
                                     }else{
                                         slideshowImage(photo).frame(maxWidth:.infinity,maxHeight:.infinity)
                                     }
-                                }.padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12)).id(state.current?.id).transition(photoTransition)
+                                }.compositingGroup()
+                                    .padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12))
+                                    .id(state.current?.id)
+                                    .transition(photoTransition)
                             }.frame(width:viewportGeometry.size.width,height:viewportGeometry.size.height)
+                            .animation(photoAnimation,value:state.current?.id)
                             .scaleEffect(photoViewportScale(viewportGeometry.size,viewport:shared.transform))
                             .rotationEffect(.degrees(shared.transform.degrees))
                             .offset(x:CGFloat(shared.transform.x),y:CGFloat(shared.transform.y))
-                            .animation(photoAnimation,value:state.current?.id)
                             }
                             }.clipped()
                             }
