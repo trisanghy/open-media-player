@@ -46,12 +46,15 @@ extension PlayerView{
                                     }else{
                                         slideshowImage(photo).frame(maxWidth:.infinity,maxHeight:.infinity)
                                     }
-                                }.padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12)).id(state.current?.id).transition(photoTransition)
+                                }.compositingGroup()
+                                    .padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12))
+                                    .id(state.current?.id)
+                                    .transition(photoTransition)
                             }.frame(width:viewportGeometry.size.width,height:viewportGeometry.size.height)
+                            .animation(photoAnimation,value:state.current?.id)
                             .scaleEffect(photoViewportScale(viewportGeometry.size,viewport:shared.transform))
                             .rotationEffect(.degrees(shared.transform.degrees))
                             .offset(x:CGFloat(shared.transform.x),y:CGFloat(shared.transform.y))
-                            .animation(photoAnimation,value:state.current?.id)
                             }
                             }.clipped()
                             }
@@ -467,6 +470,8 @@ extension PlayerView{
             Picker(strings.text("Time per photo"),selection:$slideshowSeconds){
                 ForEach([2.0,3,5,8,10,15,30,60],id:\.self){s in Text(strings.text("{0} seconds",String(Int(s)))).tag(s)}
             }
+            Divider()
+            slideshowMixedOptions
             Divider()
             slideshowEffectOptions
             Divider()

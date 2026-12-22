@@ -240,3 +240,34 @@ struct OMPMusicFlip:AnimatableModifier{
             .opacity(visible ? 1:0).accessibilityHidden(!visible)
     }
 }
+struct OMPKenBurnsModifier:ViewModifier{
+    let active:Bool
+    let slideID:String
+    let seed:Int
+    let duration:Double
+    @State private var progressed=false
+    @ViewBuilder func body(content:Content)->some View{
+        if active{
+            let pts=LibraryTools.kenBurnsEndpoints(seed:seed)
+            let scale=progressed ? pts.endScale:pts.startScale
+            let xFrac=progressed ? pts.endX:pts.startX
+            let yFrac=progressed ? pts.endY:pts.startY
+            content
+                .scaleEffect(CGFloat(scale),anchor:.center)
+                .offset(x:CGFloat(xFrac)*280,y:CGFloat(yFrac)*180)
+                .clipped()
+                .onAppear{trigger()}
+                .onChange(of:slideID){_ in trigger()}
+                .onChange(of:active){_ in trigger()}
+        }else{
+            content
+        }
+    }
+    private func trigger(){
+        progressed=false
+        guard active else{return}
+        DispatchQueue.main.async{
+            withAnimation(.linear(duration:max(1.0,duration))){progressed=true}
+        }
+    }
+}

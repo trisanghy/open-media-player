@@ -252,7 +252,7 @@ extension PlayerState{
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
             }
-        }else{cancelPhotoHistory();stopSlideshow();clearPhotoMusic();photoNativeCache.removeAllObjects();if current?.kind == .photos || item.kind == .video{photoDecodeCache.removeAllObjects()}}
+        }else{cancelPhotoHistory();if !slideshowStepping{stopSlideshow();clearPhotoMusic()};photoNativeCache.removeAllObjects();if current?.kind == .photos || item.kind == .video{photoDecodeCache.removeAllObjects()}}
         if item.kind == .playlists && item.url.isFileURL{add([item.url]);return}
         if item.kind == .streams && !sourceAccepted(item){if item.url.isFileURL{add([item.url])}else{addURL(item.url.absoluteString)};return}
         OMPVideoSwipePhases.mark("loadValidateAndCleanup",&phase)

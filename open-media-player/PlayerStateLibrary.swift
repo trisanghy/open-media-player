@@ -358,7 +358,7 @@ extension PlayerState{
             }
         }
     }
-    func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String)->Bool{
+    func restoreStartupSlideshow(source:String,interval:Double,random:Bool,loop:Bool,pairPortraits:Bool,effect:String,includeVideos:Bool=true,videoAudioMode:String="duck")->Bool{
         guard !startupRestored,!OMPLaunchFlags.ci,current==nil else{return false}
         let candidates:[MediaEntry]
         if source=="last"{
@@ -369,13 +369,13 @@ extension PlayerState{
             guard let id=UUID(uuidString:source),let collection=savedPlaylists.first(where:{$0.id==id}) else{return false}
             candidates=collection.entries
         }
-        let photos=OMPPlaylistTools.unique(candidates.filter{
-            $0.kind == .photos && $0.url.isFileURL && isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)
+        let items=OMPPlaylistTools.unique(candidates.filter{
+            ($0.kind == .photos || (includeVideos && $0.kind == .video)) && $0.url.isFileURL && isVisibleInLibrary($0) && FileManager.default.fileExists(atPath:$0.url.path)
         })
-        guard photos.count>1,let first=photos.first(where:{NSImage(contentsOf:$0.url) != nil}) else{return false}
+        guard items.count>1,let first=items.first(where:{$0.kind == .video || NSImage(contentsOf:$0.url) != nil}) else{return false}
         startupRestored=true
-        select(first,context:photos)
-        startSlideshow(interval:interval,random:random,loop:loop,pairPortraits:pairPortraits,effect:effect)
+        select(first,context:items)
+        startSlideshow(interval:interval,random:random,loop:loop,pairPortraits:pairPortraits,effect:effect,includeVideos:includeVideos,videoAudioMode:videoAudioMode)
         return slideshowRunning
     }
     func restoreSession(){

@@ -347,7 +347,8 @@ extension PlayerView{
     var preferredSlideshowEffect:String{slideshowEffect.isEmpty ? (slideshowFade ? "fade":"none"):slideshowEffect}
     var slideshowEffectBinding:Binding<String>{Binding(get:{preferredSlideshowEffect},set:{slideshowEffect=$0})}
     var slideshowEffectLabels:[String:String]{[
-        "none":"No transition","fade":"Crossfade","slide-left":"Slide left","slide-right":"Slide right",
+        "none":"No transition","fade":"Crossfade","ken-burns":"Ken Burns","reflections":"Reflections",
+        "slide-left":"Slide left","slide-right":"Slide right",
         "slide-up":"Slide up","slide-down":"Slide down","zoom-in":"Zoom in","zoom-out":"Zoom out",
         "flip-horizontal":"Horizontal flip","flip-vertical":"Vertical flip","blur":"Blur transition","random":"Random transitions"
     ]}
@@ -355,6 +356,8 @@ extension PlayerView{
         guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil else{return .identity}
         switch state.slideshowCurrentEffect{
         case "none":return .identity
+        case "ken-burns":return .opacity
+        case "reflections":return .asymmetric(insertion:.scale(scale:0.94).combined(with:.move(edge:.bottom)).combined(with:.opacity),removal:.scale(scale:0.96).combined(with:.opacity))
         case "slide-left":return .asymmetric(insertion:.move(edge:.trailing).combined(with:.opacity),removal:.move(edge:.leading).combined(with:.opacity))
         case "slide-right":return .asymmetric(insertion:.move(edge:.leading).combined(with:.opacity),removal:.move(edge:.trailing).combined(with:.opacity))
         case "slide-up":return .asymmetric(insertion:.move(edge:.bottom).combined(with:.opacity),removal:.move(edge:.top).combined(with:.opacity))
@@ -369,7 +372,34 @@ extension PlayerView{
     }
     var photoAnimation:Animation?{
         guard state.slideshowRunning,!reduceMotion,!swipeSession.settling,swipeOutgoingPhoto==nil,state.slideshowCurrentEffect != "none" else{return nil}
-        return .easeInOut(duration:LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds))
+        let d=LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds)
+        switch state.slideshowCurrentEffect{
+        case "fade","ken-burns":return .easeInOut(duration:d)
+        default:return .timingCurve(0.22,0.61,0.36,1.0,duration:d)
+        }
+    }
+    var slideshowMixedOptions:some View{
+        let vi = uiLanguage == "vi"
+        return VStack(alignment:.leading,spacing:9){
+            Toggle(isOn:$slideshowIncludeVideos){
+                VStack(alignment:.leading,spacing:2){
+                    Text(vi ? "Chiếu cả video trong cùng thư mục" : "Include videos in slideshow")
+                    Text(vi ? "Tự phát hết video rồi chuyển sang ảnh tiếp theo." : "Play videos in sequence alongside photos and advance when each clip ends.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }.toggleStyle(.switch)
+            if slideshowIncludeVideos{
+                HStack(spacing:12){
+                    Text(vi ? "Âm thanh video & nhạc nền" : "Video audio & background music")
+                    Spacer(minLength:8)
+                    Picker("",selection:$slideshowVideoAudioMode){
+                        Text(vi ? "Giảm nhỏ nhạc nền (Auto-duck)" : "Duck background music").tag("duck")
+                        Text(vi ? "Tạm dừng nhạc nền" : "Pause background music").tag("pause-music")
+                        Text(vi ? "Tắt tiếng video, giữ nhạc nền" : "Mute video, keep music").tag("mute-video")
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+            }
+        }
     }
     var slideshowStartupOptions:some View{
         VStack(alignment:.leading,spacing:9){
@@ -416,9 +446,29 @@ extension PlayerView{
             }
         }
     }
-    func slideshowImage(_ image:NSImage)->some View{
-        Image(nsImage:image).resizable().scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius:state.slideshowRunning ? CGFloat(slideshowCornerRadius):0,style:.continuous))
+    @ViewBuilder func slideshowImage(_ image:NSImage)->some View{
+        let radius:CGFloat = state.slideshowRunning ? CGFloat(slideshowCornerRadius):0
+        let kenBurnsActive = state.slideshowRunning && state.slideshowCurrentEffect == "ken-burns" && !reduceMotion
+        let slideID = state.current?.id ?? ""
+        let seed = slideID.utf8.reduce(0){($0 &* 31) &+ Int($1)}
+        let base = Image(nsImage:image).resizable().scaledToFit()
+            .modifier(OMPKenBurnsModifier(active:kenBurnsActive,slideID:slideID,seed:seed,duration:slideshowSeconds))
+            .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+        if state.slideshowRunning && state.slideshowCurrentEffect == "reflections"{
+            VStack(spacing:2){
+                base
+                Image(nsImage:image).resizable().scaledToFill()
+                    .frame(maxHeight:52)
+                    .scaleEffect(x:1,y:-1,anchor:.center)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+                    .opacity(0.24)
+                    .mask(LinearGradient(colors:[.white,.clear],startPoint:.top,endPoint:.bottom))
+                    .allowsHitTesting(false)
+            }
+        }else{
+            base
+        }
     }
     func updatePhotoFilmstrip(){
         let previous=photoFilmstripLastID

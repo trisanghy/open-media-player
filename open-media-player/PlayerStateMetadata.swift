@@ -51,7 +51,13 @@ extension PlayerState{
         let baseGain=remote ? castVolume:(systemVolumeActive ? 1.0 : max(0,min(1,volume)))
         // Do not drive renderer volume with transient local fade ramps.
         let lanSilence = lanTVAudioActive && current?.kind == .music
-        let target:Int32=remote ? Int32((baseGain*100).rounded()):((startupPausePending || lanSilence) ? 0:Int32((baseGain*seekGain*trackGain*100).rounded()))
+        let mutedForSlideshow = slideshowRunning && current?.kind == .video && slideshowVideoAudioMode == "mute-video"
+        let target:Int32=remote ? Int32((baseGain*100).rounded()):((startupPausePending || lanSilence || mutedForSlideshow) ? 0:Int32((baseGain*seekGain*trackGain*100).rounded()))
+        if let bg=slideshowVideoMusicPlayer{
+            let bgFactor=slideshowVideoAudioMode == "duck" ? 0.22 : 1.0
+            let bgTarget=Int32(max(0,min(100,(baseGain*bgFactor*100).rounded())))
+            if bg.audio?.volume != bgTarget{bg.audio?.volume=bgTarget}
+        }
         guard let audio=player.audio else{return}
         if lastAppliedAudio === audio && lastAppliedAudioVolume == target{return}
         audio.volume=target

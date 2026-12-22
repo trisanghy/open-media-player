@@ -285,6 +285,62 @@ extension PlayerView{
         }else{changeSection("home")}
         expandedPlayer=false
     }
+    struct TimelineDayGroup:Identifiable{
+        let day:Date
+        let title:String
+        let entries:[MediaEntry]
+        var id:TimeInterval{day.timeIntervalSince1970}
+    }
+    func timelineDayLabel(_ day:Date)->String{
+        let cal=Calendar.current
+        let vi = uiLanguage == "vi"
+        let df=DateFormatter()
+        df.locale=Locale(identifier:vi ? "vi_VN":"en_US_POSIX")
+        if cal.isDateInToday(day){
+            df.dateFormat=vi ? "d 'thg' M, yyyy":"MMM d, yyyy"
+            return (vi ? "Hôm nay, ":"Today, ")+df.string(from:day)
+        }
+        if cal.isDateInYesterday(day){
+            df.dateFormat=vi ? "d 'thg' M, yyyy":"MMM d, yyyy"
+            return (vi ? "Hôm qua, ":"Yesterday, ")+df.string(from:day)
+        }
+        df.dateFormat=vi ? "EEEE, d 'thg' M, yyyy":"EEEE, MMM d, yyyy"
+        let raw=df.string(from:day)
+        return raw.prefix(1).uppercased()+raw.dropFirst()
+    }
+    func timelineDayGroups(_ rows:[MediaEntry])->[TimelineDayGroup]{
+        let cal=Calendar.current
+        var buckets:[Date:[MediaEntry]]=[:]
+        for item in rows{
+            let day=cal.startOfDay(for:mediaFileDate(item))
+            buckets[day,default:[]].append(item)
+        }
+        let ascending = (mediaSort == "Date modified" && !mediaSortDescending)
+        let sortedDays=buckets.keys.sorted{ascending ? ($0 < $1):($0 > $1)}
+        return sortedDays.map{day in
+            TimelineDayGroup(day:day,title:timelineDayLabel(day),entries:buckets[day] ?? [])
+        }
+    }
+    func timelineDisplayedOrder(_ rows:[MediaEntry])->[MediaEntry]{
+        guard gridView && libraryGroupByDate else{return rows}
+        return timelineDayGroups(rows).flatMap(\.entries)
+    }
+    func toggleDayGroupSelection(_ group:TimelineDayGroup){
+        let ids=Set(group.entries.map(\.id))
+        if ids.isSubset(of:selectedMedia){
+            selectedMedia.subtract(ids)
+        }else{
+            selectedMedia.formUnion(ids)
+            if let last=group.entries.last{selectionAnchor=last.id}
+        }
+    }
+    func dragURLsForItem(_ item:MediaEntry)->[URL]{
+        if selectedMedia.contains(item.id){
+            let ordered=timelineDisplayedOrder(visible)
+            return ordered.filter{selectedMedia.contains($0.id) && $0.url.isFileURL}.map(\.url)
+        }
+        return item.url.isFileURL ? [item.url]:[]
+    }
     func clearMediaSelection(){
         if !selectedMedia.isEmpty{selectedMedia=[]}
         if selectionAnchor != nil{selectionAnchor=nil}
@@ -293,12 +349,21 @@ extension PlayerView{
     func selectMedia(_ item:MediaEntry){
         keyboardItemID=item.id
         let flags=NSEvent.modifierFlags
-        if flags.contains(.shift),let anchor=selectionAnchor,let a=visible.firstIndex(where:{$0.id==anchor}),let b=visible.firstIndex(where:{$0.id==item.id}){
-            selectedMedia.formUnion(visible[min(a,b)...max(a,b)].map(\.id))
+        let ordered=timelineDisplayedOrder(visible)
+        if flags.contains(.shift),let anchor=selectionAnchor,let a=ordered.firstIndex(where:{$0.id==anchor}),let b=ordered.firstIndex(where:{$0.id==item.id}){
+            selectedMedia.formUnion(ordered[min(a,b)...max(a,b)].map(\.id))
         }else{
             if selectedMedia.contains(item.id){selectedMedia.remove(item.id)}else{selectedMedia.insert(item.id)}
             selectionAnchor=item.id
         }
+    }
+    func handleLibraryItemClick(_ item:MediaEntry){
+        let flags=NSEvent.modifierFlags
+        if flags.contains(.command) || flags.contains(.control) || flags.contains(.shift){
+            selectMedia(item)
+            return
+        }
+        openMediaSelection(item)
     }
     func revealExternalMedia(){
         guard state.current != nil else{return}
@@ -333,7 +398,7 @@ extension PlayerView{
     }
     func openMediaSelection(_ single:MediaEntry? = nil){
         let openedAt=ProcessInfo.processInfo.systemUptime
-        let list=visible
+        let list=timelineDisplayedOrder(visible)
         let chosen=single.map{[$0]} ?? list.filter{selectedMedia.contains($0.id)}
         guard let first=chosen.first else{return}
         rememberLibraryReturn()

@@ -324,7 +324,7 @@ extension PlayerView{
         slideshowHostWindow=nil
         guard startSlideshowAfterDismiss else{return}
         startSlideshowAfterDismiss=false
-        state.startSlideshow(interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect)
+        state.startSlideshow(interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect,includeVideos:slideshowIncludeVideos,videoAudioMode:slideshowVideoAudioMode)
         guard state.slideshowRunning else{return}
         if slideshowFullscreen && !photoFullscreen{ownsSlideshowFullscreen=true;enterPhotoFullscreen(host)}
     }
@@ -371,7 +371,8 @@ extension PlayerView{
     }
     func togglePhotoFullscreen(){if photoFullscreen{leavePhotoFullscreen()}else{enterPhotoFullscreen()}}
     var slideshowSheet:some View{
-        VStack(alignment:.leading,spacing:14){
+        let slideCount = state.availableSlideshowItems(includeVideos:slideshowIncludeVideos)
+        return VStack(alignment:.leading,spacing:14){
             HStack(spacing:10){
                 Image(systemName:"photo.on.rectangle.angled")
                     .font(.system(size:19,weight:.medium)).foregroundStyle(accent)
@@ -379,7 +380,9 @@ extension PlayerView{
                     .background(accent.opacity(0.13),in:RoundedRectangle(cornerRadius:10))
                 VStack(alignment:.leading,spacing:4){
                     Text(I18n.text("Slideshow")).font(.system(size:18,weight:.semibold))
-                    Text(I18n.text("{0} photos in the current collection",String(state.availableSlideshowPhotos)))
+                    Text(slideshowIncludeVideos
+                         ? (uiLanguage == "vi" ? "\(slideCount) ảnh & video trong bộ sưu tập hiện tại" : "\(slideCount) photos & videos in the current collection")
+                         : I18n.text("{0} photos in the current collection",String(slideCount)))
                         .font(.system(size:12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength:0)
@@ -395,6 +398,8 @@ extension PlayerView{
                     settingsToggle("Shuffle photos",value:$slideshowRandom)
                     settingsToggle("Loop slideshow",value:$slideshowRepeat)
                     settingsToggle("Start in fullscreen",value:$slideshowFullscreen)
+                    Divider().opacity(0.55)
+                    slideshowMixedOptions
                     Divider().opacity(0.55)
                     slideshowEffectOptions
                     Divider().opacity(0.55)
@@ -420,9 +425,9 @@ extension PlayerView{
                         .padding(.horizontal,16).frame(height:34)
                         .foregroundStyle(theme == "Light Minimal" ? Color.white:Color.black)
                         .background(accent,in:RoundedRectangle(cornerRadius:8))
-                        .opacity(state.availableSlideshowPhotos<2 ? 0.4:1)
+                        .opacity(slideCount<2 ? 0.4:1)
                 }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
-                    .disabled(state.availableSlideshowPhotos<2)
+                    .disabled(slideCount<2)
             }
         }.padding(20).frame(width:520)
             .tint(accent)

@@ -260,6 +260,8 @@ struct PlayerView: View {
     @AppStorage("media.slideshow.effectDuration") var slideshowEffectDuration=0.5
     @AppStorage("media.slideshow.autostart") var slideshowAutoStart=false
     @AppStorage("media.slideshow.startupSource") var slideshowStartupSource="last"
+    @AppStorage("media.slideshow.includeVideos") var slideshowIncludeVideos=true
+    @AppStorage("media.slideshow.videoAudioMode") var slideshowVideoAudioMode="duck"
     @AppStorage("media.slideshow.pairPortraits") var slideshowPairPortraits=true
     @AppStorage("media.slideshow.cornerRadius") var slideshowCornerRadius=14.0
     @AppStorage("media.slideshow.background.hue") var slideshowBackgroundHue=0.0
@@ -412,17 +414,24 @@ struct PlayerView: View {
         let selectedRowFill:Color
         var dense:Bool{density<0.60}
     }
+    @AppStorage("media.library.groupByDate") var libraryGroupByDate=true
     struct LibraryGridGeometry{
         let width:CGFloat
         let thumbHeight:CGFloat
         let tileHeight:CGFloat
         let padding:CGFloat
         let thumbWidth:CGFloat
-        init(width:CGFloat,dense:Bool){
+        let square:Bool
+        init(width:CGFloat,dense:Bool,square:Bool=false){
             self.width=width
-            let h=max(32,min(300,width*0.75))
-            let p:CGFloat=dense ? 3:6
-            thumbHeight=h;tileHeight=h+(dense ? 23:54);padding=p;thumbWidth=max(1,width-2*p)
+            self.square=square
+            if square{
+                thumbHeight=width;tileHeight=width;padding=0;thumbWidth=width
+            }else{
+                let h=max(32,min(300,width*0.75))
+                let p:CGFloat=dense ? 3:6
+                thumbHeight=h;tileHeight=h+(dense ? 23:54);padding=p;thumbWidth=max(1,width-2*p)
+            }
         }
     }
     struct ManagedRowStyle{

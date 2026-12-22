@@ -542,6 +542,7 @@ extension PlayerState{
         cancelTrackTransition();cancelSeekFade()
         if resumePositions.removeValue(forKey:item.id) != nil{persistResumePositions()}
         pendingResume=nil
+        if slideshowRunning && item.kind == .video{stepSlideshow(1);return}
         if repeatMode == .one{restartFromBeginning(item);return}
         next(automatic:true)
     }

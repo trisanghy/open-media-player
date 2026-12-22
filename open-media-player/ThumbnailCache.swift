@@ -372,6 +372,9 @@ struct OMPMediaThumbnail:View,Equatable {
     let width:CGFloat
     let height:CGFloat
     let cornerRadius:CGFloat
+    let showPlayIcon:Bool
+    let showDuration:Bool
+    let durationBottomLeading:Bool
     @OMPState private var artworkEvent:UInt64=0
     // One coherent presentation update per completed thumbnail, rather than
     // invalidating the lazy cell separately for identity, image and duration.
@@ -388,6 +391,9 @@ struct OMPMediaThumbnail:View,Equatable {
     // Recreated lazy cells and shared thumbnail subscribers often format the
     // same integer duration. Keep the original text and a bounded RAM cache.
     @MainActor private static var durationLabels:[Int:String]=[:]
+    @MainActor static func cachedDurationLabel(for id:String)->String?{
+        formattedDuration(completedDurations[id])
+    }
     @MainActor private static func formattedDuration(_ duration:Double?)->String?{
         guard let duration,duration.isFinite,duration>0,duration<8640000 else{return nil}
         let seconds=Int(duration)
@@ -406,9 +412,10 @@ struct OMPMediaThumbnail:View,Equatable {
     // A recreated lazy cell often already has a complete RAM result. Seed its
     // State before its first body instead of forcing a second layout pass
     // merely to copy that result into State after the task starts.
-    @MainActor init(item:MediaEntry,accent:Color,online:Bool,revision:Int=0,width:CGFloat,height:CGFloat,cornerRadius:CGFloat=0){
+    @MainActor init(item:MediaEntry,accent:Color,online:Bool,revision:Int=0,width:CGFloat,height:CGFloat,cornerRadius:CGFloat=0,showPlayIcon:Bool=true,showDuration:Bool=true,durationBottomLeading:Bool=false){
         self.item=item;self.accent=accent;self.online=online;self.revision=revision
         self.width=width;self.height=height;self.cornerRadius=cornerRadius
+        self.showPlayIcon=showPlayIcon;self.showDuration=showDuration;self.durationBottomLeading=durationBottomLeading
         let id=item.id
         // A fresh negative cache entry is a completed result too. Avoid a
         // second cell layout just to publish the same placeholder/duration.
@@ -422,7 +429,8 @@ struct OMPMediaThumbnail:View,Equatable {
         lhs.item==rhs.item && lhs.item.url==rhs.item.url &&
         lhs.item.kind==rhs.item.kind && lhs.item.name==rhs.item.name &&
         lhs.accent==rhs.accent && lhs.online==rhs.online &&
-        lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height && lhs.cornerRadius==rhs.cornerRadius
+        lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height && lhs.cornerRadius==rhs.cornerRadius &&
+        lhs.showPlayIcon==rhs.showPlayIcon && lhs.showDuration==rhs.showDuration && lhs.durationBottomLeading==rhs.durationBottomLeading
     }
     private static let cache:NSCache<NSString,NSImage>={
         let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
@@ -582,15 +590,16 @@ struct OMPMediaThumbnail:View,Equatable {
                     Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
                         .frame(width:width,height:height)
                 }
-                if item.kind == .video{
+                if item.kind == .video && showPlayIcon{
                     Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5)
                         .frame(width:width,height:height)
                 }
-                if let durationLabel{
-                    Text(durationLabel).font(.caption2.monospacedDigit()).padding(4)
-                        .background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4))
-                        .foregroundStyle(.white).padding(5)
-                        .frame(width:width,height:height,alignment:.bottomTrailing)
+                if showDuration,item.kind == .video,let durationLabel{
+                    Text(durationLabel).font(.system(size:11,weight:.medium).monospacedDigit())
+                        .padding(.horizontal,6).padding(.vertical,2)
+                        .background(.black.opacity(0.68),in:RoundedRectangle(cornerRadius:5,style:.continuous))
+                        .foregroundStyle(.white).padding(6)
+                        .frame(width:width,height:height,alignment:durationBottomLeading ? .bottomLeading:.bottomTrailing)
                 }
             }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:cornerRadius))
         }else{

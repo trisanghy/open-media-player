@@ -108,6 +108,13 @@ extension PlayerView{
             Divider()
             mediaSortOption("Size",true)
             mediaSortOption("Size",false)
+            Divider()
+            Button{libraryGroupByDate.toggle();clearMediaSelection()}label:{
+                HStack{
+                    Text(uiLanguage == "vi" ? "Hiển thị theo ngày":"Group by date")
+                    if libraryGroupByDate{Image(systemName:"checkmark")}
+                }
+            }
         }label:{
             Image(systemName:"arrow.up.arrow.down").font(.system(size:16,weight:.medium))
                 .frame(width:34,height:34).contentShape(Rectangle())
@@ -176,11 +183,14 @@ extension PlayerView{
     func mediaTile(_ item:MediaEntry,geometry:LibraryGridGeometry,style:LibraryCellStyle)->some View {
         let selected=style.selectedIDs.contains(item.id)
         let favorite=style.favoriteIDs.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense,fixedGridLayout:OMPLibraryCellLayoutEngine.fixed && libraryLayoutDirection == .leftToRight)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense,fixedGridLayout:OMPLibraryCellLayoutEngine.fixed && libraryLayoutDirection == .leftToRight,squareTile:geometry.square)
         return OMPLibraryGridTile(label:label,width:geometry.width,height:geometry.tileHeight,padding:geometry.padding,
             selected:selected,keyboardSelected:style.keyboardID==item.id,favorite:favorite,accent:style.accent,
             fill:selected ? style.selectedFill:style.normalFill,effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
-            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
+            anySelected:!style.selectedIDs.isEmpty,
+            onToggleSelect:{selectMedia(item)},
+            dragURLs:{dragURLsForItem(item)},
+            open:{handleLibraryItemClick(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
     }
     func libraryCellDetail(_ item:MediaEntry,streamTitle:String)->String{
         item.kind == .streams ? (item.group ?? streamTitle):item.url.pathExtension.uppercased()+" • "+fileFacts.sizeLabel(mediaFileSize(item))
@@ -191,7 +201,8 @@ extension PlayerView{
         return OMPLibraryListCell(label:label,favorite:favorite,
             fill:style.selectedIDs.contains(item.id) || style.keyboardID==item.id ? style.selectedRowFill:style.panel,
             effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
-            open:{openMediaSelection(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
+            dragURLs:{dragURLsForItem(item)},
+            open:{handleLibraryItemClick(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
     }
     // Resolve invariant IPTV/collection styling and source lookup once per
     // lazy roster, rather than for every materialized channel row.
@@ -512,20 +523,73 @@ extension PlayerView{
             selectedRowFill:cardAccent.opacity(0.2))
         return VStack(spacing:10){
             mediaToolbar
+            if selectedMedia.count >= 2{
+                HStack(spacing:10){
+                    Image(systemName:"checkmark.circle.fill").foregroundStyle(cardAccent)
+                    Text(uiLanguage == "vi" ? "\(selectedMedia.count) mục đã chọn" : "\(selectedMedia.count) items selected")
+                        .font(.system(size:12,weight:.medium))
+                    Spacer(minLength:0)
+                    Button(uiLanguage == "vi" ? "Bỏ chọn" : "Clear"){clearMediaSelection()}
+                        .buttonStyle(.plain)
+                        .font(.system(size:12,weight:.medium))
+                        .padding(.horizontal,10).padding(.vertical,4)
+                        .background(cardAccent.opacity(0.16),in:RoundedRectangle(cornerRadius:7))
+                }
+                .padding(.horizontal,12).padding(.vertical,6)
+                .background(cardPanel,in:RoundedRectangle(cornerRadius:9))
+            }
             GeometryReader{geo in
             let available=grid ? max(1,geo.size.width-32):1
             let gap:CGFloat=style.dense ? 4:10
             let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
-            let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense)
-            let gridRows=grid && (!nativeFixedGrid || virtualGrid) ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
+            let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense,square:true)
+            let timelineGroups=(grid && libraryGroupByDate && !rows.isEmpty) ? timelineDayGroups(rows):[]
+            let useTimeline = !timelineGroups.isEmpty
+            let gridRows=(grid && !useTimeline && (!nativeFixedGrid || virtualGrid)) ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
                 OMPScrollView{
                     let _=state.recordStartupElapsed("startup_library_roster_elapsed_ms")
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
+                    if useTimeline{
+                        let gridCols=Array(repeating:GridItem(.fixed(width),spacing:gap,alignment:.topLeading),count:columns)
+                        LazyVStack(alignment:.leading,spacing:14){
+                            ForEach(timelineGroups){group in
+                                let allSelected = !group.entries.isEmpty && group.entries.allSatisfy{style.selectedIDs.contains($0.id)}
+                                VStack(alignment:.leading,spacing:8){
+                                    HStack(spacing:8){
+                                        Button{toggleDayGroupSelection(group)}label:{
+                                            ZStack{
+                                                Circle()
+                                                    .fill(allSelected ? cardAccent : Color.clear)
+                                                    .frame(width:18,height:18)
+                                                Circle()
+                                                    .strokeBorder(allSelected ? cardAccent : Color.secondary.opacity(0.65),lineWidth:1.5)
+                                                    .frame(width:18,height:18)
+                                                if allSelected{
+                                                    Image(systemName:"checkmark")
+                                                        .font(.system(size:9,weight:.bold))
+                                                        .foregroundStyle(.white)
+                                                }
+                                            }.frame(width:22,height:22).contentShape(Circle())
+                                        }.buttonStyle(.plain)
+                                        Text(group.title)
+                                            .font(.system(size:13,weight:.semibold))
+                                            .foregroundStyle(.primary)
+                                        Spacer(minLength:0)
+                                        Text(uiLanguage == "vi" ? "• \(group.entries.count) mục" : "• \(group.entries.count) items")
+                                            .font(.system(size:12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    LazyVGrid(columns:gridCols,alignment:.leading,spacing:gap){
+                                        ForEach(group.entries){item in mediaTile(item,geometry:cellGeometry,style:style)}
+                                    }
+                                }
+                            }
+                        }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,12).padding(.vertical,8)
+                    }else if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
                         OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
                             keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
                             tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
@@ -567,7 +631,7 @@ extension PlayerView{
                 .onChange(of:keyboardItemID){id in
                     guard let id,!virtualGrid else{return}
                     let target:String
-                    if grid && !nativeFixedGrid,let index=rows.firstIndex(where:{$0.id==id}){
+                    if grid && !useTimeline && !nativeFixedGrid,let index=rows.firstIndex(where:{$0.id==id}){
                         target=OMPLibraryGridRow.identity(rows[(index/columns)*columns])
                     }else{target=id}
                     var tx=Transaction(animation:nil);tx.disablesAnimations=true

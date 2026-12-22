@@ -233,6 +233,13 @@ final class PlayerState: ObservableObject {
     @Published var slideshowCurrentEffect="fade"
     var slideshowEffectPreference="fade"
     var slideshowPairPortraits=false
+    var slideshowIncludeVideos=true
+    var slideshowVideoAudioMode="duck"
+    var slideshowStepping=false
+    var slideshowEpoch=UUID()
+    var slideshowPrefetchPending=Set<String>()
+    var slideshowVideoMusicPlayer:VLCMediaPlayer?
+    var slideshowSavedMusic:(entry:MediaEntry,position:Double,wasPlaying:Bool)?
     var slideshowPortraitCache:[String:Bool]=[:]
     var slideshowFrameStarts:[Int]=[]
     var slideshowFrameSpan=1
@@ -550,7 +557,7 @@ final class PlayerState: ObservableObject {
     }
     // Never change the host volume during a scored audit. If the runner
     // leaves this process open after finishing, normal controls resume.
-    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();slideshowVideoMusicPlayer?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?

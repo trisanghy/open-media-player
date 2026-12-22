@@ -223,7 +223,7 @@ extension PlayerView{
             if state.externalOpenRevision != 0{revealExternalMedia();return}
             guard !state.startupRestoreReserved,state.current==nil else{return}
             if state.restorePinnedStartupVideo(){expandedPlayer=true;section="queue";return}
-            if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect){
+            if slideshowAutoStart,state.restoreStartupSlideshow(source:slideshowStartupSource,interval:slideshowSeconds,random:slideshowRandom,loop:slideshowRepeat,pairPortraits:slideshowPairPortraits,effect:preferredSlideshowEffect,includeVideos:slideshowIncludeVideos,videoAudioMode:slideshowVideoAudioMode){
                 expandedPlayer=true;section="queue"
                 if slideshowFullscreen{
                     // Wait for the main window, not an optional settings sheet.

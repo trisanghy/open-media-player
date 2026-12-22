@@ -160,11 +160,35 @@ struct OMPLibraryCellLabel:View,Equatable{
     // Keep synthesized Equatable and let environment changes invalidate the
     // parent; the new value then participates in the cell comparison.
     let fixedGridLayout:Bool
+    var squareTile:Bool=false
+    var hovered:Bool=false
+    private var isSquareMedia:Bool{grid && squareTile && (item.kind == .photos || item.kind == .video)}
     private var thumbnail:some View{
-        OMPMediaThumbnail(item:item,accent:accent,online:online,revision:revision,width:thumbWidth,height:thumbHeight,cornerRadius:grid ? (dense ? 4:9):6).equatable()
+        OMPMediaThumbnail(
+            item:item,accent:accent,online:online,revision:revision,
+            width:thumbWidth,height:thumbHeight,
+            cornerRadius:grid ? (dense ? 5:10):6,
+            showPlayIcon:!(grid && squareTile && item.kind == .video),
+            showDuration:!(grid && squareTile && hovered),
+            durationBottomLeading:grid && squareTile
+        ).equatable()
     }
     var body:some View{
-        if grid{
+        if isSquareMedia{
+            thumbnail
+        }else if grid && squareTile{
+            ZStack(alignment:.bottomLeading){
+                thumbnail
+                LinearGradient(colors:[.clear,.black.opacity(0.78)],startPoint:.center,endPoint:.bottom)
+                    .allowsHitTesting(false)
+                VStack(alignment:.leading,spacing:2){
+                    Text(title).font(.system(size:dense ? 10:12,weight:.semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.tail)
+                    if !dense && !detail.isEmpty{
+                        Text(detail).font(.system(size:10)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).truncationMode(.tail)
+                    }
+                }.padding(.horizontal,8).padding(.vertical,7).allowsHitTesting(false)
+            }.frame(width:thumbWidth,height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 5:10,style:.continuous))
+        }else if grid{
             if #available(macOS 13.0,*),fixedGridLayout{
                 OMPFixedGridCellLabelLayout(width:thumbWidth,thumbHeight:thumbHeight,gap:dense ? 2:6){
                     thumbnail
@@ -188,6 +212,108 @@ struct OMPLibraryCellLabel:View,Equatable{
                 Spacer(minLength:0)
             }
         }
+    }
+}
+// Native macOS AppKit file drag-out (strictly COPY, never Move) with 6pt threshold.
+private struct OMPNativeFileDragProbe:NSViewRepresentable{
+    let itemID:String
+    let dragURLs:()->[URL]
+    final class DragView:NSView,NSDraggingSource{
+        var itemID:String=""
+        var dragURLs:(()->[URL])?
+        private var downPoint:NSPoint?
+        private var didStartDrag=false
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        override func mouseDown(with event:NSEvent){
+            downPoint=convert(event.locationInWindow,from:nil)
+            didStartDrag=false
+            super.mouseDown(with:event)
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            installMonitorIfNeeded()
+        }
+        private var localMonitor:Any?
+        deinit{if let m=localMonitor{NSEvent.removeMonitor(m)}}
+        private func installMonitorIfNeeded(){
+            if let m=localMonitor{NSEvent.removeMonitor(m);localMonitor=nil}
+            guard window != nil else{return}
+            localMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){[weak self] event in
+                guard let self,let win=self.window,event.window === win else{return event}
+                let pt=self.convert(event.locationInWindow,from:nil)
+                switch event.type{
+                case .leftMouseDown:
+                    if self.bounds.contains(pt){
+                        self.downPoint=pt;self.didStartDrag=false
+                    }else{
+                        self.downPoint=nil
+                    }
+                case .leftMouseDragged:
+                    guard let start=self.downPoint,!self.didStartDrag else{return event}
+                    if hypot(pt.x-start.x,pt.y-start.y)>=6{
+                        let urls=(self.dragURLs?() ?? []).filter{$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}
+                        guard !urls.isEmpty else{self.downPoint=nil;return event}
+                        self.didStartDrag=true
+                        self.downPoint=nil
+                        self.beginCopyDrag(urls:urls,at:pt,event:event)
+                        return nil
+                    }
+                case .leftMouseUp:
+                    self.downPoint=nil;self.didStartDrag=false
+                default:break
+                }
+                return event
+            }
+        }
+        private func beginCopyDrag(urls:[URL],at point:NSPoint,event:NSEvent){
+            let preview=Self.makeDragPreview(itemID:itemID,count:urls.count)
+            let size=NSSize(width:56,height:56)
+            let frame=NSRect(x:point.x-size.width/2,y:point.y-size.height/2,width:size.width,height:size.height)
+            let items:[NSDraggingItem]=urls.enumerated().map{idx,url in
+                let di=NSDraggingItem(pasteboardWriter:url as NSURL)
+                let offset=CGFloat(min(idx,3))*3
+                di.setDraggingFrame(frame.offsetBy(dx:offset,dy:-offset),contents:idx==0 ? preview:nil)
+                return di
+            }
+            let session=beginDraggingSession(with:items,event:event,source:self)
+            session.animatesToStartingPositionsOnCancelOrFail=true
+        }
+        func draggingSession(_ session:NSDraggingSession,sourceOperationMaskFor context:NSDraggingContext)->NSDragOperation{
+            .copy
+        }
+        private static func makeDragPreview(itemID:String,count:Int)->NSImage{
+            let size=NSSize(width:56,height:56)
+            let img=NSImage(size:size)
+            img.lockFocus()
+            let rect=NSRect(origin:.zero,size:size)
+            NSBezierPath(roundedRect:rect,xRadius:10,yRadius:10).addClip()
+            if let thumb=OMPMediaThumbnail.cached(itemID){
+                thumb.draw(in:rect,from:.zero,operation:.sourceOver,fraction:0.95)
+            }else{
+                NSColor.controlAccentColor.withAlphaComponent(0.35).setFill()
+                rect.fill()
+            }
+            if count>1{
+                let badge=NSRect(x:size.width-24,y:size.height-22,width:20,height:18)
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(roundedRect:badge,xRadius:9,yRadius:9).fill()
+                let attrs:[NSAttributedString.Key:Any]=[
+                    .font:NSFont.systemFont(ofSize:10,weight:.bold),
+                    .foregroundColor:NSColor.white
+                ]
+                let s=NSAttributedString(string:count>99 ? "99+":"\(count)",attributes:attrs)
+                let sz=s.size()
+                s.draw(at:NSPoint(x:badge.midX-sz.width/2,y:badge.midY-sz.height/2))
+            }
+            img.unlockFocus()
+            return img
+        }
+    }
+    func makeNSView(context:Context)->DragView{
+        let v=DragView(frame:.zero);v.itemID=itemID;v.dragURLs=dragURLs;return v
+    }
+    func updateNSView(_ v:DragView,context:Context){
+        v.itemID=itemID;v.dragURLs=dragURLs
     }
 }
 // Keep hover-driven cell layout independent of PlayerView. Only action and
@@ -225,27 +351,93 @@ struct OMPLibraryGridTile:View{
     let fill:LinearGradient
     let effectsEnabled:Bool
     let favoriteTitle:String
+    var anySelected:Bool=false
+    var onToggleSelect:(()->Void)?=nil
+    var dragURLs:(()->[URL])?=nil
     let open:()->Void
     let toggleFavorite:()->Void
     let menu:()->AnyView
     @OMPState private var hovered=false
+    private var isSquareMedia:Bool{label.squareTile && (label.item.kind == .photos || label.item.kind == .video)}
+    private var hoverDetailText:String{
+        if label.item.kind == .video,let dur=OMPMediaThumbnail.cachedDurationLabel(for:label.item.id){
+            return label.detail.isEmpty ? dur : (label.detail+" · "+dur)
+        }
+        return label.detail
+    }
     var body:some View{
         let dense=label.dense
-        let radius:CGFloat=dense ? 5:12
-        ZStack(alignment:.topTrailing){
-            OMPLibraryOpenButton(label:label,width:width,height:height,padding:padding,effectsEnabled:effectsEnabled,open:open)
+        let radius:CGFloat=dense ? 5:10
+        var activeLabel=label
+        activeLabel.hovered=hovered
+        return ZStack{
+            OMPLibraryOpenButton(label:activeLabel,width:width,height:height,padding:padding,effectsEnabled:effectsEnabled,open:open)
+            if isSquareMedia{
+                ZStack(alignment:.bottomLeading){
+                    LinearGradient(colors:[.clear,.black.opacity(0.82)],startPoint:.center,endPoint:.bottom)
+                    if label.item.kind == .video{
+                        Image(systemName:"play.fill")
+                            .font(.system(size:dense ? 14:20,weight:.semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .frame(width:dense ? 28:40,height:dense ? 28:40)
+                            .background(.black.opacity(0.45),in:Circle())
+                            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center)
+                    }
+                    VStack(alignment:.leading,spacing:2){
+                        Text(label.title)
+                            .font(.system(size:dense ? 10:12,weight:.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1).truncationMode(.tail)
+                        if !dense && !hoverDetailText.isEmpty{
+                            Text(hoverDetailText)
+                                .font(.system(size:10))
+                                .foregroundStyle(.white.opacity(0.82))
+                                .lineLimit(1).truncationMode(.tail)
+                        }
+                    }.padding(.horizontal,8).padding(.vertical,7)
+                }
+                .opacity(hovered ? 1:0)
+                .animation(.easeInOut(duration:0.2),value:hovered)
+                .allowsHitTesting(false)
+            }
+            if let onToggleSelect,(selected || hovered || anySelected){
+                Button(action:onToggleSelect){
+                    ZStack{
+                        Circle()
+                            .fill(selected ? accent : Color.black.opacity(0.45))
+                            .frame(width:dense ? 18:22,height:dense ? 18:22)
+                        Circle()
+                            .strokeBorder(selected ? Color.white : Color.white.opacity(0.82),lineWidth:1.5)
+                            .frame(width:dense ? 18:22,height:dense ? 18:22)
+                        if selected{
+                            Image(systemName:"checkmark")
+                                .font(.system(size:dense ? 9:11,weight:.bold))
+                                .foregroundStyle(.white)
+                        }
+                    }.frame(width:dense ? 24:28,height:dense ? 24:28).contentShape(Circle())
+                }.buttonStyle(.plain)
+                    .padding(dense ? 4:6)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            }
             if hovered || favorite{
                 Button(action:toggleFavorite){
                     Image(systemName:favorite ? "heart.fill":"heart")
-                        .font(.system(size:dense ? 11:20)).foregroundStyle(favorite ? accent:Color.white)
-                        .frame(width:dense ? 20:34,height:dense ? 20:34)
-                        .background(.black.opacity(0.42),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
-                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled)).padding(dense ? 4:10).help(favoriteTitle)
+                        .font(.system(size:dense ? 11:16)).foregroundStyle(favorite ? accent:Color.white)
+                        .frame(width:dense ? 20:30,height:dense ? 20:30)
+                        .background(.black.opacity(0.45),in:RoundedRectangle(cornerRadius:8)).contentShape(Rectangle())
+                }.buttonStyle(OMPLibraryPressFadeStyle(effectsEnabled:effectsEnabled))
+                    .padding(dense ? 4:7)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing)
+                    .help(favoriteTitle)
             }
         }.frame(width:width,height:height)
-            .background(fill,in:RoundedRectangle(cornerRadius:radius))
-            .overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(selected || keyboardSelected ? accent:accent.opacity(0.15),lineWidth:selected ? 2:1).allowsHitTesting(false))
-            .clipped().help(label.item.name)
+            .background(fill,in:RoundedRectangle(cornerRadius:radius,style:.continuous))
+            .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
+            .overlay(RoundedRectangle(cornerRadius:radius,style:.continuous).strokeBorder(selected || keyboardSelected ? accent:accent.opacity(0.15),lineWidth:selected ? 2.5:1).allowsHitTesting(false))
+            .background{
+                if let dragURLs{OMPNativeFileDragProbe(itemID:label.item.id,dragURLs:dragURLs)}
+            }
+            .help(label.item.name)
             .contextMenu{menu()}
             .onHover{inside in
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
@@ -259,6 +451,7 @@ struct OMPLibraryListCell:View{
     let fill:Color
     let effectsEnabled:Bool
     let favoriteTitle:String
+    var dragURLs:(()->[URL])?=nil
     let open:()->Void
     let toggleFavorite:()->Void
     let menu:()->AnyView
@@ -293,6 +486,9 @@ struct OMPLibraryListCell:View{
     }
     var body:some View{
         rowContent.padding(5).frame(maxWidth:.infinity).background(fill,in:RoundedRectangle(cornerRadius:8)).clipped()
+            .background{
+                if let dragURLs{OMPNativeFileDragProbe(itemID:label.item.id,dragURLs:dragURLs)}
+            }
             .contextMenu{menu()}
             .onHover{inside in
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
