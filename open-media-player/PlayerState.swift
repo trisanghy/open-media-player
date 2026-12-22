@@ -231,6 +231,7 @@ final class PlayerState: ObservableObject {
     @Published var slideshowCount=0
     @Published var slideshowCompanion:NSImage?
     @Published var slideshowCurrentEffect="fade"
+    @Published var slideshowStepSerial:UInt64=0
     var slideshowEffectPreference="fade"
     var slideshowPairPortraits=false
     var slideshowIncludeVideos=true

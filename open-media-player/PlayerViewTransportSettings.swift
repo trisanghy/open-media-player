@@ -33,25 +33,25 @@ extension PlayerView{
                             GeometryReader{viewportGeometry in
                             OMPMediaViewportReader(model:state.viewportState){shared in
                             ZStack{
-                                Group{
-                                    if state.slideshowRunning,let companion=state.slideshowCompanion{
-                                        GeometryReader{geo in
-                                            let gap:CGFloat=8
-                                            let w=max(1,(geo.size.width-gap)/2)
-                                            HStack(spacing:gap){
-                                                slideshowImage(photo).frame(width:w,height:geo.size.height,alignment:.trailing)
-                                                slideshowImage(companion).frame(width:w,height:geo.size.height,alignment:.leading)
-                                            }
-                                        }
-                                    }else{
-                                        slideshowImage(photo).frame(maxWidth:.infinity,maxHeight:.infinity)
-                                    }
-                                }.compositingGroup()
-                                    .padding(state.slideshowRunning ? 12:(photoFullscreen ? 0:12))
-                                    .id(state.current?.id)
-                                    .transition(photoTransition)
+                                if state.slideshowRunning{
+                                    OMPNativeSlideshowStage(
+                                        stepSerial:state.slideshowStepSerial,
+                                        slideID:state.current?.id ?? "",
+                                        primary:photo,
+                                        companion:state.slideshowCompanion,
+                                        effect:state.slideshowCurrentEffect,
+                                        transitionDuration:LibraryTools.slideshowTransitionDuration(slideshowEffectDuration,interval:slideshowSeconds),
+                                        slideInterval:slideshowSeconds,
+                                        cornerRadius:CGFloat(slideshowCornerRadius),
+                                        inset:12,
+                                        animate:!systemReduceMotion && !swipeSession.active && !swipeHasOutgoing
+                                    )
+                                }else{
+                                    Image(nsImage:photo).resizable().scaledToFit()
+                                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center)
+                                        .padding(photoFullscreen ? 0:12)
+                                }
                             }.frame(width:viewportGeometry.size.width,height:viewportGeometry.size.height)
-                            .animation(photoAnimation,value:state.current?.id)
                             .scaleEffect(photoViewportScale(viewportGeometry.size,viewport:shared.transform))
                             .rotationEffect(.degrees(shared.transform.degrees))
                             .offset(x:CGFloat(shared.transform.x),y:CGFloat(shared.transform.y))

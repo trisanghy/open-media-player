@@ -314,11 +314,12 @@ extension PlayerView{
                 snapshot.background
                 Group{
                     if let companion=snapshot.companion{
-                        let w=max(1,(size.width-2*snapshot.inset-8)/2)
+                        let box=CGSize(width:max(1,size.width-2*snapshot.inset),height:max(1,size.height-2*snapshot.inset))
+                        let fit=OMPSlideshowPairLayout.sizes(OMPSlideshowPairLayout.pixelSize(snapshot.photo),OMPSlideshowPairLayout.pixelSize(companion),in:box,gap:8)
                         HStack(spacing:8){
-                            Image(nsImage:snapshot.photo).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(width:w,height:max(1,size.height-2*snapshot.inset),alignment:.trailing)
-                            Image(nsImage:companion).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(width:w,height:max(1,size.height-2*snapshot.inset),alignment:.leading)
-                        }
+                            Image(nsImage:snapshot.photo).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(width:fit.0.width,height:fit.0.height)
+                            Image(nsImage:companion).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(width:fit.1.width,height:fit.1.height)
+                        }.frame(width:box.width,height:box.height,alignment:.center)
                     }else{
                         Image(nsImage:snapshot.photo).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius:snapshot.radius)).frame(maxWidth:.infinity,maxHeight:.infinity)
                     }

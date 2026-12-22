@@ -150,10 +150,11 @@ struct OMPTVPresentation:View{
                         let scale=CGFloat(viewport.zoom*viewport.rotationFit(width:fit.0,height:fit.1,viewportWidth:Double(geo.size.width),viewportHeight:Double(geo.size.height)))
                         ZStack{
                             if paired,let companion=state.slideshowCompanion{
+                                let fit=OMPSlideshowPairLayout.sizes(OMPSlideshowPairLayout.pixelSize(photo),OMPSlideshowPairLayout.pixelSize(companion),in:geo.size,gap:8)
                                 HStack(spacing:8){
-                                    Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.trailing)
-                                    Image(nsImage:companion).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
-                                }
+                                    Image(nsImage:photo).resizable().scaledToFit().frame(width:fit.0.width,height:fit.0.height)
+                                    Image(nsImage:companion).resizable().scaledToFit().frame(width:fit.1.width,height:fit.1.height)
+                                }.frame(width:geo.size.width,height:geo.size.height,alignment:.center)
                             }else{Image(nsImage:photo).resizable().scaledToFit().frame(maxWidth:.infinity,maxHeight:.infinity)}
                         }.frame(width:geo.size.width,height:geo.size.height)
                             .scaleEffect(scale).rotationEffect(.degrees(viewport.degrees))

@@ -408,6 +408,7 @@ extension PlayerState{
         slideshowPairPortraits=pairPortraits;slideshowFrameStarts=[]
         slideshowTransitionBusy=false;slideshowPendingSteps=0
         slideshowEpoch=UUID()
+        slideshowStepSerial &+= 1
         slideshowRunning=true
         if current.kind == .video{
             applySlideshowAudioForVideo()
@@ -518,7 +519,24 @@ extension PlayerState{
             if slideshowCompanion != nil{slideshowCompanion=nil}
             if slideshowFrameSpan != 1{slideshowFrameSpan=1}
             slideshowPairedStartIndex=nil
-            requestPhotoDecode(companionEntry)
+            let expectedIndex=slideshowIndex,expectedEpoch=slideshowEpoch
+            let url=companionEntry.url,key=companionEntry.id
+            if url.isFileURL,!url.ompIsAndroidStream,!slideshowPrefetchPending.contains(key){
+                slideshowPrefetchPending.insert(key)
+                photoDecodeQueue.async{[weak self] in
+                    let img=Self.decodedPhoto(url,maxPixel:2560)
+                    DispatchQueue.main.async{[weak self] in
+                        guard let self else{return}
+                        self.slideshowPrefetchPending.remove(key)
+                        if let img{self.photoDecodeCache.setObject(img,forKey:key as NSString,cost:self.photoPreviewCost(img))}
+                        if self.slideshowRunning,self.slideshowPairPortraits,self.slideshowEpoch==expectedEpoch,self.slideshowIndex==expectedIndex{
+                            self.prepareSlideshowFrame()
+                        }
+                    }
+                }
+            }else{
+                requestPhotoDecode(companionEntry)
+            }
             warmPhotoNeighbors(a)
             return
         }
@@ -533,12 +551,24 @@ extension PlayerState{
     private func warmSlideshowNeighbors(){
         guard slideshowRunning,!slideshowRows.isEmpty else{return}
         let count=slideshowRows.count
-        for off in [1,2,3,-1]{
+        var indices:[Int]=[]
+        for off in [1,2,3,4,-1]{
             var idx=slideshowIndex+off
             if !slideshowRows.indices.contains(idx){
                 guard slideshowLoop else{continue}
                 idx=(idx%count+count)%count
             }
+            if !indices.contains(idx){indices.append(idx)}
+        }
+        if slideshowPairPortraits{
+            let probeStart=min(count-1,slideshowIndex+slideshowFrameSpan)
+            if slideshowRows.indices.contains(probeStart),
+               let pMatch=LibraryTools.nextPortraitIndex(after:probeStart,count:count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}),
+               !indices.contains(pMatch){
+                indices.append(pMatch)
+            }
+        }
+        for idx in indices{
             let item=slideshowRows[idx]
             guard item.kind == .photos,item.url.isFileURL,!item.url.ompIsAndroidStream,
                   photoDecodeCache.object(forKey:item.id as NSString)==nil,
@@ -556,18 +586,35 @@ extension PlayerState{
             }
         }
     }
-    private func presentSlideshowPhoto(_ target:MediaEntry,image:NSImage,returningFromVideo:Bool){
+    private func presentSlideshowPhoto(index:Int,target:MediaEntry,image:NSImage,companion:(match:Int,image:NSImage)?,effect:String,returningFromVideo:Bool){
         if returningFromVideo{
             player.stop();player.media=nil;playing=false
         }
         enrichmentTask?.cancel();subtitleTask?.cancel()
         playing=false;elapsed=0;duration=0;pendingResume=nil
+        slideshowIndex=index
+        if let companion{
+            let next=index+1
+            if companion.match != next,slideshowRows.indices.contains(companion.match),next<=slideshowRows.count{
+                let entry=slideshowRows.remove(at:companion.match)
+                slideshowRows.insert(entry,at:min(next,slideshowRows.count))
+            }
+            slideshowPairedStartIndex=index
+            slideshowCompanion=companion.image
+            slideshowFrameSpan=2
+        }else{
+            slideshowPairedStartIndex=nil
+            slideshowCompanion=nil
+            slideshowFrameSpan=1
+        }
+        slideshowCurrentEffect=effect
         photo=image
         current=target
+        slideshowStepSerial &+= 1
         status="Photo"
         notePhotoInteraction()
         if returningFromVideo{restorePhotoMusicAfterVideo()}
-        prepareSlideshowFrame()
+        if castPhotoMode{sendCastPhoto()}
         warmSlideshowNeighbors()
         armSlideshow()
     }
@@ -631,11 +678,13 @@ extension PlayerState{
             slideshowFrameStarts.append(slideshowIndex)
             if slideshowFrameStarts.count>count{slideshowFrameStarts.removeFirst()}
         }
-        slideshowIndex=i;slideshowPairedStartIndex=nil;slideshowCompanion=nil;slideshowFrameSpan=1
-        slideshowCurrentEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
+        let nextEffect=LibraryTools.slideshowEffect(slideshowEffectPreference,previous:slideshowCurrentEffect)
         let target=slideshowRows[i]
         slideshowTimer?.invalidate();slideshowTimer=nil
         if target.kind == .video{
+            slideshowIndex=i;slideshowPairedStartIndex=nil;slideshowCompanion=nil;slideshowFrameSpan=1
+            slideshowCurrentEffect=nextEffect
+            slideshowStepSerial &+= 1
             if current?.kind == .photos{applySlideshowAudioForVideo()}
             slideshowStepping=true
             loadNow(target,restartFromBeginning:true)
@@ -644,37 +693,69 @@ extension PlayerState{
             warmSlideshowNeighbors()
             releaseSlideshowStep(delay:0.08)
         }else if target.url.ompIsAndroidStream{
+            slideshowIndex=i;slideshowPairedStartIndex=nil;slideshowCompanion=nil;slideshowFrameSpan=1
+            slideshowCurrentEffect=nextEffect
             let returningFromVideo=current?.kind == .video
             if returningFromVideo{player.stop();player.media=nil;playing=false}
             warmPhotoNeighbors(target)
             slideshowStepping=true
             load(target)
             slideshowStepping=false
+            slideshowStepSerial &+= 1
             if returningFromVideo{restorePhotoMusicAfterVideo()}
             prepareSlideshowFrame();armSlideshow()
             releaseSlideshowStep(delay:0.08)
         }else{
             let returningFromVideo=current?.kind == .video
-            if let cached=cachedPhotoImage(target){
-                presentSlideshowPhoto(target,image:cached,returningFromVideo:returningFromVideo)
+            var companionSpec:(match:Int,entry:MediaEntry)?=nil
+            if slideshowPairPortraits,isPortrait(target),
+               let match=LibraryTools.nextPortraitIndex(after:i,count:count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}),
+               slideshowRows[match].url.isFileURL,!slideshowRows[match].url.ompIsAndroidStream{
+                companionSpec=(match,slideshowRows[match])
+            }
+            let cachedPrimary=cachedPhotoImage(target)
+            let cachedCompanion=companionSpec.flatMap{cachedPhotoImage($0.entry)}
+            if let primary=cachedPrimary,(companionSpec==nil || cachedCompanion != nil){
+                let pair=companionSpec.flatMap{spec in cachedCompanion.map{(spec.match,$0)}}
+                presentSlideshowPhoto(index:i,target:target,image:primary,companion:pair,effect:nextEffect,returningFromVideo:returningFromVideo)
                 releaseSlideshowStep(delay:0.06)
                 return
             }
             let epoch=UUID()
             slideshowEpoch=epoch
             let url=target.url,key=target.id
+            let compMatch=companionSpec?.match
+            let compURL=companionSpec?.entry.url
+            let compKey=companionSpec?.entry.id
             photoForegroundQueue.async{[weak self] in
-                let decoded=Self.decodedPhoto(url,maxPixel:2560) ?? NSImage(contentsOf:url)
+                let decodedPrimary=cachedPrimary ?? Self.decodedPhoto(url,maxPixel:2560) ?? NSImage(contentsOf:url)
+                let decodedCompanion:NSImage?
+                if let cachedCompanion{
+                    decodedCompanion=cachedCompanion
+                }else if let compURL{
+                    decodedCompanion=Self.decodedPhoto(compURL,maxPixel:2560) ?? NSImage(contentsOf:compURL)
+                }else{
+                    decodedCompanion=nil
+                }
                 DispatchQueue.main.async{[weak self] in
                     guard let self,self.slideshowRunning,self.slideshowEpoch==epoch else{return}
-                    if let image=decoded ?? OMPMediaThumbnail.cached(key){
-                        self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))
-                        self.presentSlideshowPhoto(target,image:image,returningFromVideo:returningFromVideo)
+                    if let image=decodedPrimary ?? OMPMediaThumbnail.cached(key){
+                        if cachedPrimary==nil{
+                            self.photoDecodeCache.setObject(image,forKey:key as NSString,cost:self.photoPreviewCost(image))
+                        }
+                        if cachedCompanion==nil,let compKey,let compImg=decodedCompanion{
+                            self.photoDecodeCache.setObject(compImg,forKey:compKey as NSString,cost:self.photoPreviewCost(compImg))
+                        }
+                        let portraitPrimary=self.isPortrait(target) || OMPSlideshowPairLayout.pixelSize(image).height>OMPSlideshowPairLayout.pixelSize(image).width
+                        let pair:(Int,NSImage)?=(self.slideshowPairPortraits && portraitPrimary) ? compMatch.flatMap{m in decodedCompanion.map{(m,$0)}}:nil
+                        self.presentSlideshowPhoto(index:i,target:target,image:image,companion:pair,effect:nextEffect,returningFromVideo:returningFromVideo)
                         self.releaseSlideshowStep(delay:0.06)
                     }else if skipped+1<count{
+                        self.slideshowIndex=i;self.slideshowPairedStartIndex=nil;self.slideshowCompanion=nil;self.slideshowFrameSpan=1
                         self.slideshowTransitionBusy=false
                         self.stepSlideshow(direction,skipped:skipped+1)
                     }else{
+                        self.slideshowIndex=i;self.slideshowPairedStartIndex=nil;self.slideshowCompanion=nil;self.slideshowFrameSpan=1
                         self.photo=nil;self.current=target;self.status="Cannot open image"
                         self.slideshowTransitionBusy=false;self.slideshowPendingSteps=0
                         self.armSlideshow()
