@@ -168,7 +168,7 @@ extension PlayerState{
     @MainActor func purgeInactiveImageCaches(aggressive:Bool=false){
         photoNativeCache.removeAllObjects()
         if aggressive || current?.kind != .photos{photoDecodeCache.removeAllObjects()}
-        OMPMediaThumbnail.purgeRAMCache()
+        OMPMediaThumbnail.trimRAMCache(aggressive:aggressive)
         OMPCoverLookup.purgeCaches()
         OMPCoverBackdropTexture.purgeCaches()
         NotificationCenter.default.post(name:Notification.Name("OMPTrimRecycledViews"),object:nil)

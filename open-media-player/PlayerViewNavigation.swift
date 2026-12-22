@@ -291,21 +291,24 @@ extension PlayerView{
         let entries:[MediaEntry]
         var id:TimeInterval{day.timeIntervalSince1970}
     }
+    private enum TimelineFormatters{
+        static let viShort:DateFormatter={let f=DateFormatter();f.locale=Locale(identifier:"vi_VN");f.dateFormat="d 'thg' M, yyyy";return f}()
+        static let enShort:DateFormatter={let f=DateFormatter();f.locale=Locale(identifier:"en_US_POSIX");f.dateFormat="MMM d, yyyy";return f}()
+        static let viFull:DateFormatter={let f=DateFormatter();f.locale=Locale(identifier:"vi_VN");f.dateFormat="EEEE, d 'thg' M, yyyy";return f}()
+        static let enFull:DateFormatter={let f=DateFormatter();f.locale=Locale(identifier:"en_US_POSIX");f.dateFormat="EEEE, MMM d, yyyy";return f}()
+    }
     func timelineDayLabel(_ day:Date)->String{
         let cal=Calendar.current
         let vi = uiLanguage == "vi"
-        let df=DateFormatter()
-        df.locale=Locale(identifier:vi ? "vi_VN":"en_US_POSIX")
+        let shortDF = vi ? TimelineFormatters.viShort : TimelineFormatters.enShort
         if cal.isDateInToday(day){
-            df.dateFormat=vi ? "d 'thg' M, yyyy":"MMM d, yyyy"
-            return (vi ? "Hôm nay, ":"Today, ")+df.string(from:day)
+            return (vi ? "Hôm nay, ":"Today, ")+shortDF.string(from:day)
         }
         if cal.isDateInYesterday(day){
-            df.dateFormat=vi ? "d 'thg' M, yyyy":"MMM d, yyyy"
-            return (vi ? "Hôm qua, ":"Yesterday, ")+df.string(from:day)
+            return (vi ? "Hôm qua, ":"Yesterday, ")+shortDF.string(from:day)
         }
-        df.dateFormat=vi ? "EEEE, d 'thg' M, yyyy":"EEEE, MMM d, yyyy"
-        let raw=df.string(from:day)
+        let fullDF = vi ? TimelineFormatters.viFull : TimelineFormatters.enFull
+        let raw=fullDF.string(from:day)
         return raw.prefix(1).uppercased()+raw.dropFirst()
     }
     func timelineDayGroups(_ rows:[MediaEntry])->[TimelineDayGroup]{

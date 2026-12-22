@@ -169,7 +169,7 @@ struct OMPLibraryCellLabel:View,Equatable{
             width:thumbWidth,height:thumbHeight,
             cornerRadius:grid ? (dense ? 5:10):6,
             showPlayIcon:!(grid && squareTile && item.kind == .video),
-            showDuration:!(grid && squareTile && hovered),
+            showDuration:item.kind == .video && !(grid && squareTile && hovered),
             durationBottomLeading:grid && squareTile
         ).equatable()
     }
@@ -215,57 +215,66 @@ struct OMPLibraryCellLabel:View,Equatable{
     }
 }
 // Native macOS AppKit file drag-out (strictly COPY, never Move) with 6pt threshold.
+// Uses ONE shared event monitor across the app instead of per-cell monitors during scroll recycling.
 private struct OMPNativeFileDragProbe:NSViewRepresentable{
     let itemID:String
     let dragURLs:()->[URL]
     final class DragView:NSView,NSDraggingSource{
-        var itemID:String=""
-        var dragURLs:(()->[URL])?
-        private var downPoint:NSPoint?
-        private var didStartDrag=false
-        override func hitTest(_ point:NSPoint)->NSView?{nil}
-        override func mouseDown(with event:NSEvent){
-            downPoint=convert(event.locationInWindow,from:nil)
-            didStartDrag=false
-            super.mouseDown(with:event)
-        }
-        override func viewDidMoveToWindow(){
-            super.viewDidMoveToWindow()
-            installMonitorIfNeeded()
-        }
-        private var localMonitor:Any?
-        deinit{if let m=localMonitor{NSEvent.removeMonitor(m)}}
-        private func installMonitorIfNeeded(){
-            if let m=localMonitor{NSEvent.removeMonitor(m);localMonitor=nil}
-            guard window != nil else{return}
-            localMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){[weak self] event in
-                guard let self,let win=self.window,event.window === win else{return event}
-                let pt=self.convert(event.locationInWindow,from:nil)
+        private static let mountedViews=NSHashTable<DragView>.weakObjects()
+        private static var sharedMonitor:Any?
+        private static weak var activeCandidate:DragView?
+        private static var downPointInCandidate:NSPoint = .zero
+        private static var didStartDrag=false
+
+        private static func ensureSharedMonitor(){
+            guard sharedMonitor==nil else{return}
+            sharedMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){event in
                 switch event.type{
                 case .leftMouseDown:
-                    if self.bounds.contains(pt){
-                        self.downPoint=pt;self.didStartDrag=false
-                    }else{
-                        self.downPoint=nil
+                    activeCandidate=nil;didStartDrag=false
+                    guard let win=event.window else{return event}
+                    let loc=event.locationInWindow
+                    for view in mountedViews.allObjects where view.window === win && !view.isHiddenOrHasHiddenAncestor{
+                        let pt=view.convert(loc,from:nil)
+                        if view.bounds.contains(pt){
+                            activeCandidate=view
+                            downPointInCandidate=pt
+                            break
+                        }
                     }
                 case .leftMouseDragged:
-                    guard let start=self.downPoint,!self.didStartDrag else{return event}
-                    if hypot(pt.x-start.x,pt.y-start.y)>=6{
-                        let urls=(self.dragURLs?() ?? []).filter{$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}
-                        guard !urls.isEmpty else{self.downPoint=nil;return event}
-                        self.didStartDrag=true
-                        self.downPoint=nil
-                        self.beginCopyDrag(urls:urls,at:pt,event:event)
+                    guard let view=activeCandidate,!didStartDrag,let win=view.window,event.window === win else{return event}
+                    let pt=view.convert(event.locationInWindow,from:nil)
+                    if hypot(pt.x-downPointInCandidate.x,pt.y-downPointInCandidate.y)>=6{
+                        let urls=(view.dragURLs?() ?? []).filter{$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}
+                        activeCandidate=nil
+                        guard !urls.isEmpty else{return event}
+                        didStartDrag=true
+                        view.beginCopyDrag(urls:urls,at:pt,event:event)
                         return nil
                     }
                 case .leftMouseUp:
-                    self.downPoint=nil;self.didStartDrag=false
+                    activeCandidate=nil;didStartDrag=false
                 default:break
                 }
                 return event
             }
         }
-        private func beginCopyDrag(urls:[URL],at point:NSPoint,event:NSEvent){
+
+        var itemID:String=""
+        var dragURLs:(()->[URL])?
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window != nil{
+                Self.mountedViews.add(self)
+                Self.ensureSharedMonitor()
+            }else{
+                Self.mountedViews.remove(self)
+                if Self.activeCandidate === self{Self.activeCandidate=nil}
+            }
+        }
+        fileprivate func beginCopyDrag(urls:[URL],at point:NSPoint,event:NSEvent){
             let preview=Self.makeDragPreview(itemID:itemID,count:urls.count)
             let size=NSSize(width:56,height:56)
             let frame=NSRect(x:point.x-size.width/2,y:point.y-size.height/2,width:size.width,height:size.height)
@@ -1239,13 +1248,67 @@ final class OMPFileFacts {
     private var cachedRevision:UInt64?
     // Reuse stable grid slices across tab changes as well as repeated layout.
     // Keep a small bounded LRU of immutable rosters, cleared on revision change.
+    struct TimelineHeader:Equatable{
+        let id:String
+        let day:Date
+        let title:String
+        let entries:[MediaEntry]
+    }
+    enum TimelineRow:Identifiable{
+        case header(TimelineHeader)
+        case tiles(OMPLibraryGridRow)
+        var id:String{
+            switch self{
+            case .header(let h):return h.id
+            case .tiles(let r):return r.id
+            }
+        }
+    }
     private struct GridKey:Hashable{
         let roster:OMPVisibleLibraryKey
         let columns:Int
     }
+    private struct TimelineKey:Hashable{
+        let roster:OMPVisibleLibraryKey
+        let columns:Int
+        let language:String
+        let dayBucket:Int
+    }
     private var gridViews:[GridKey:[OMPLibraryGridRow]]=[:]
     private var gridOrder:[GridKey]=[]
-    private func clearGridViews(){gridViews.removeAll();gridOrder.removeAll()}
+    private var timelineViews:[TimelineKey:[TimelineRow]]=[:]
+    private var timelineOrder:[TimelineKey]=[]
+    private func clearGridViews(){
+        gridViews.removeAll();gridOrder.removeAll()
+        timelineViews.removeAll();timelineOrder.removeAll()
+    }
+    func rowsForTimeline(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int,language:String,buildGroups:([MediaEntry])->[(day:Date,title:String,entries:[MediaEntry])])->[TimelineRow]{
+        let todayStamp=Int(Calendar.current.startOfDay(for:Date()).timeIntervalSince1970/86400)
+        if let key{
+            let index=TimelineKey(roster:key,columns:columns,language:language,dayBucket:todayStamp)
+            if let cached=timelineViews[index]{
+                if timelineOrder.last != index{timelineOrder.removeAll{$0==index};timelineOrder.append(index)}
+                return cached
+            }
+            let built=Self.makeTimelineRows(buildGroups(entries),columns:columns)
+            timelineViews[index]=built;timelineOrder.append(index)
+            while timelineOrder.count>6{timelineViews.removeValue(forKey:timelineOrder.removeFirst())}
+            return built
+        }
+        return Self.makeTimelineRows(buildGroups(entries),columns:columns)
+    }
+    private static func makeTimelineRows(_ groups:[(day:Date,title:String,entries:[MediaEntry])],columns:Int)->[TimelineRow]{
+        var out:[TimelineRow]=[]
+        out.reserveCapacity(groups.count*3)
+        for g in groups{
+            let hID="day-\(Int64(g.day.timeIntervalSince1970))"
+            out.append(.header(TimelineHeader(id:hID,day:g.day,title:g.title,entries:g.entries)))
+            for r in OMPLibraryGridRow.make(g.entries,columns:columns){
+                out.append(.tiles(r))
+            }
+        }
+        return out
+    }
     func rowsForGrid(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int)->[OMPLibraryGridRow]{
         guard let key else{return OMPLibraryGridRow.make(entries,columns:columns)}
         let index=GridKey(roster:key,columns:columns)

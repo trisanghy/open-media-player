@@ -194,12 +194,21 @@ enum OMPSongArt {
 private enum OMPLocalThumb {
     // Decode directly at display resolution on a utility thread.
     static func decode(_ source:CGImageSource)->CGImage?{
-        let options:[CFString:Any]=[
+        var options:[CFString:Any]=[
             kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true,
             kCGImageSourceThumbnailMaxPixelSize:320,
+            kCGImageSourceShouldCache:true,
             kCGImageSourceShouldCacheImmediately:true
         ]
+        if let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any]{
+            let w=props[kCGImagePropertyPixelWidth as String] as? Int ?? 0
+            let h=props[kCGImagePropertyPixelHeight as String] as? Int ?? 0
+            let largest=max(w,h)
+            if largest>=2560{options[kCGImageSourceSubsampleFactor]=8}
+            else if largest>=1280{options[kCGImageSourceSubsampleFactor]=4}
+            else if largest>=640{options[kCGImageSourceSubsampleFactor]=2}
+        }
         return CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
     }
     static func fromFile(_ url:URL)->CGImage?{
@@ -267,9 +276,145 @@ private enum OMPLocalThumb {
 struct OMPCachedFile:Codable,Equatable {
     let size:Int64
     let modified:Date
+    // Foundation JSONEncoder/JSONDecoder round-trips APFS nanosecond Dates with ~1e-7s ULP drift;
+    // exact IEEE-754 Date equality falsely rejected valid disk-cache records and triggered scan invalidations.
+    static func ==(lhs:Self,rhs:Self)->Bool{
+        lhs.size==rhs.size && abs(lhs.modified.timeIntervalSinceReferenceDate-rhs.modified.timeIntervalSinceReferenceDate)<0.001
+    }
+    private static let factsLock=NSLock()
+    private static var recentFacts:[String:(uptime:Double,facts:OMPCachedFile)]=[:]
+    static func cachedRead(_ item:MediaEntry)->Self{
+        let now=ProcessInfo.processInfo.systemUptime
+        let id=item.id
+        factsLock.lock()
+        if let hit=recentFacts[id],now-hit.uptime<45{
+            factsLock.unlock()
+            return hit.facts
+        }
+        factsLock.unlock()
+        let fresh=read(item)
+        factsLock.lock()
+        if recentFacts.count>=16384{recentFacts.removeAll(keepingCapacity:true)}
+        recentFacts[id]=(now,fresh)
+        factsLock.unlock()
+        return fresh
+    }
+    static func rememberFacts(_ facts:Self,for id:String){
+        let now=ProcessInfo.processInfo.systemUptime
+        factsLock.lock()
+        if recentFacts.count>=16384{recentFacts.removeAll(keepingCapacity:true)}
+        recentFacts[id]=(now,facts)
+        factsLock.unlock()
+    }
+    static func invalidateCached(_ id:String){
+        factsLock.lock();recentFacts.removeValue(forKey:id);factsLock.unlock()
+    }
+    static func clearCached(){
+        factsLock.lock();recentFacts.removeAll(keepingCapacity:true);factsLock.unlock()
+    }
     static func read(_ item:MediaEntry)->Self{
         let v=try? item.url.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
         return Self(size:Int64(v?.fileSize ?? 0),modified:v?.contentModificationDate ?? .distantPast)
+    }
+}
+
+/// Deterministic O(1) doubly-linked LRU cache immune to macOS NSCache/libcache auto-purges.
+private final class OMPThumbnailLRUCache<Value>:@unchecked Sendable{
+    private final class Node{
+        let key:String
+        var value:Value
+        var cost:Int
+        weak var prev:Node?
+        var next:Node?
+        init(key:String,value:Value,cost:Int){
+            self.key=key;self.value=value;self.cost=cost
+        }
+    }
+    private let lock=NSLock()
+    private let countLimit:Int
+    private let costLimit:Int
+    private var map:[String:Node]=[:]
+    private var head:Node?
+    private var tail:Node?
+    private var totalCost=0
+
+    init(countLimit:Int,costLimit:Int){
+        self.countLimit=max(32,countLimit)
+        self.costLimit=max(1024*1024,costLimit)
+        map.reserveCapacity(min(countLimit,2048))
+    }
+    private func unlink(_ node:Node){
+        let p=node.prev,n=node.next
+        if let p{p.next=n}else{head=n}
+        if let n{n.prev=p}else{tail=p}
+        node.prev=nil;node.next=nil
+    }
+    private func insertAtHead(_ node:Node){
+        node.prev=nil
+        node.next=head
+        if let h=head{h.prev=node}else{tail=node}
+        head=node
+    }
+    func get(_ key:String)->Value?{
+        lock.lock();defer{lock.unlock()}
+        guard let node=map[key] else{return nil}
+        if head !== node{unlink(node);insertAtHead(node)}
+        return node.value
+    }
+    func peek(_ key:String)->Value?{
+        lock.lock();defer{lock.unlock()}
+        return map[key]?.value
+    }
+    func set(_ value:Value,forKey key:String,cost:Int){
+        let safeCost=max(1,cost)
+        lock.lock();defer{lock.unlock()}
+        if let existing=map[key]{
+            totalCost += safeCost-existing.cost
+            existing.value=value
+            existing.cost=safeCost
+            if head !== existing{unlink(existing);insertAtHead(existing)}
+        }else{
+            let node=Node(key:key,value:value,cost:safeCost)
+            map[key]=node
+            totalCost += safeCost
+            insertAtHead(node)
+        }
+        while map.count>countLimit || (totalCost>costLimit && map.count>1){
+            guard let lru=tail else{break}
+            unlink(lru)
+            map.removeValue(forKey:lru.key)
+            totalCost=max(0,totalCost-lru.cost)
+        }
+    }
+    func remove(_ key:String){
+        lock.lock();defer{lock.unlock()}
+        guard let node=map.removeValue(forKey:key) else{return}
+        unlink(node)
+        totalCost=max(0,totalCost-node.cost)
+    }
+    func trim(toFraction fraction:Double){
+        let f=max(0,min(1,fraction))
+        let targetCount=Int(Double(countLimit)*f)
+        let targetCost=Int(Double(costLimit)*f)
+        lock.lock();defer{lock.unlock()}
+        while map.count>targetCount || (totalCost>targetCost && !map.isEmpty){
+            guard let lru=tail else{break}
+            unlink(lru)
+            map.removeValue(forKey:lru.key)
+            totalCost=max(0,totalCost-lru.cost)
+        }
+    }
+    func removeAll(){
+        lock.lock()
+        var cur=head
+        head=nil;tail=nil;totalCost=0
+        map.removeAll(keepingCapacity:true)
+        lock.unlock()
+        while let n=cur{
+            let nxt=n.next
+            n.next=nil;n.prev=nil
+            cur=nxt
+        }
     }
 }
 struct OMPLibrarySnapshot:Codable,Equatable {
@@ -293,22 +438,53 @@ enum OMPThumbnailDisk {
         let jpeg:Data?
         let created:Date
         var decoderRevision:Int?=nil
+        var sidecarJPEG:Bool?=nil
     }
     static let decoderRevision=3
-    static var directory:URL{FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/Thumbnails-v1",isDirectory:true)}
-    static func file(_ id:String)->URL{directory.appendingPathComponent(SHA256.hash(data:Data(id.utf8)).map{String(format:"%02x",$0)}.joined()+".json")}
+    private static let hexDigits=Array("0123456789abcdef".utf8)
+    private static func stem(_ id:String)->String{
+        var bytes=[UInt8]();bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data:Data(id.utf8)){
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 15)])
+        }
+        return String(decoding:bytes,as:UTF8.self)
+    }
+    static let directory:URL=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("OpenMediaPlayer/Thumbnails-v1",isDirectory:true)
+    static func file(_ id:String)->URL{directory.appendingPathComponent(stem(id)+".json")}
+    static func jpegFile(_ id:String)->URL{directory.appendingPathComponent(stem(id)+".jpg")}
     static func read(_ id:String,facts:OMPCachedFile,retryVisual:Bool)->Record?{
-        guard let data=try? Data(contentsOf:file(id)),data.count<2*1024*1024,
-              let record=try? JSONDecoder().decode(Record.self,from:data),record.facts==facts,
-              Date().timeIntervalSince(record.created)<(record.jpeg==nil ? (retryVisual ? 300:86400):30*86400) else{return nil}
+        let stemName=stem(id)
+        let metaURL=directory.appendingPathComponent(stemName+".json")
+        guard let data=try? Data(contentsOf:metaURL,options:.mappedIfSafe),data.count<2*1024*1024,
+              let record=try? JSONDecoder().decode(Record.self,from:data),record.facts==facts else{return nil}
+        let age=Date().timeIntervalSince(record.created)
+        if record.sidecarJPEG==true{
+            guard age<30*86400 else{return nil}
+            let rawURL=directory.appendingPathComponent(stemName+".jpg")
+            guard let jpg=try? Data(contentsOf:rawURL,options:.mappedIfSafe),!jpg.isEmpty,jpg.count<2*1024*1024 else{return nil}
+            return Record(facts:record.facts,duration:record.duration,jpeg:jpg,created:record.created,decoderRevision:record.decoderRevision,sidecarJPEG:true)
+        }
+        guard age<(record.jpeg==nil ? (retryVisual ? 300:86400):30*86400) else{return nil}
         // Keep successful v1 records, but immediately retry old visual misses.
         if retryVisual,record.jpeg==nil,record.decoderRevision != decoderRevision{return nil}
         return record
     }
     static func save(_ id:String,record:Record){
-        guard let data=try? JSONEncoder().encode(record),data.count<2*1024*1024 else{return}
+        let stemName=stem(id)
         try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        try? data.write(to:file(id),options:.atomic)
+        let metaURL=directory.appendingPathComponent(stemName+".json")
+        let rawURL=directory.appendingPathComponent(stemName+".jpg")
+        if let bytes=record.jpeg,!bytes.isEmpty,bytes.count<2*1024*1024{
+            guard (try? bytes.write(to:rawURL,options:.atomic)) != nil else{return}
+            let slim=Record(facts:record.facts,duration:record.duration,jpeg:nil,created:record.created,decoderRevision:record.decoderRevision,sidecarJPEG:true)
+            guard let meta=try? JSONEncoder().encode(slim) else{return}
+            try? meta.write(to:metaURL,options:.atomic)
+            return
+        }
+        try? FileManager.default.removeItem(at:rawURL)
+        guard let data=try? JSONEncoder().encode(record),data.count<2*1024*1024 else{return}
+        try? data.write(to:metaURL,options:.atomic)
     }
     static func prune(){
         let keys:Set<URLResourceKey>=[.fileSizeKey,.contentModificationDateKey]
@@ -361,6 +537,20 @@ struct OMPArtworkRevisionReader<Content:View>:View{
         let _=revision
         content().onReceive(OMPArtworkChanges.publisher(for:id)){_ in revision &+= 1}
     }
+}
+private enum OMPThumbnailRAM{
+    struct CompressedThumb:@unchecked Sendable{
+        let jpeg:Data
+        let duration:Double
+    }
+    static let bitmap:OMPThumbnailLRUCache<NSImage>={
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        return OMPThumbnailLRUCache<NSImage>(countLimit:low ? 3000:6000,costLimit:(low ? 220:480)*1024*1024)
+    }()
+    static let compressed:OMPThumbnailLRUCache<CompressedThumb>={
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        return OMPThumbnailLRUCache<CompressedThumb>(countLimit:low ? 4500:9000,costLimit:(low ? 56:112)*1024*1024)
+    }()
 }
 struct OMPMediaThumbnail:View,Equatable {
     let item:MediaEntry
@@ -432,19 +622,53 @@ struct OMPMediaThumbnail:View,Equatable {
         lhs.revision==rhs.revision && lhs.width==rhs.width && lhs.height==rhs.height && lhs.cornerRadius==rhs.cornerRadius &&
         lhs.showPlayIcon==rhs.showPlayIcon && lhs.showDuration==rhs.showDuration && lhs.durationBottomLeading==rhs.durationBottomLeading
     }
-    private static let cache:NSCache<NSString,NSImage>={
-        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
-        let c=NSCache<NSString,NSImage>()
-        c.countLimit=low ? 800:1600
-        c.totalCostLimit=(low ? 64:128)*1024*1024
-        return c
-    }()
+
+    @MainActor static func trimRAMCache(aggressive:Bool){
+        if aggressive{
+            purgeRAMCache()
+        }else{
+            OMPThumbnailRAM.bitmap.trim(toFraction:0.5)
+        }
+    }
     @MainActor static func purgeRAMCache(){
-        cache.removeAllObjects()
+        OMPThumbnailRAM.bitmap.removeAll()
+        OMPThumbnailRAM.compressed.removeAll()
+        OMPCachedFile.clearCached()
         localMisses.removeAll(keepingCapacity:true)
         coverStamps.removeAll(keepingCapacity:true)
     }
+    private static let maxForegroundLoads=12
+    private static let maxHeavyVideoLoads=3
     @MainActor private static var activeLoads=0
+    @MainActor private static var heavyVideoLoads=0
+    @MainActor private static var heavyVideoWaiters:[(token:UUID,continuation:AsyncStream<Void>.Continuation)]=[]
+    @MainActor private static func acquireHeavyVideoSlot() async {
+        while !Task.isCancelled{
+            if heavyVideoLoads<maxHeavyVideoLoads{
+                heavyVideoLoads+=1
+                return
+            }
+            let token=UUID()
+            let (stream,cont)=AsyncStream<Void>.makeStream(bufferingPolicy:.bufferingNewest(1))
+            heavyVideoWaiters.append((token,cont))
+            var woke=false
+            defer{
+                if !woke,let idx=heavyVideoWaiters.firstIndex(where:{$0.token==token}){
+                    heavyVideoWaiters.remove(at:idx)
+                }
+                cont.finish()
+            }
+            for await _ in stream{woke=true;break}
+        }
+    }
+    @MainActor private static func releaseHeavyVideoSlot(){
+        heavyVideoLoads=max(0,heavyVideoLoads-1)
+        if heavyVideoLoads<maxHeavyVideoLoads,!heavyVideoWaiters.isEmpty{
+            // LIFO: decode most recently scrolled-to visible videos first.
+            let next=heavyVideoWaiters.removeLast()
+            next.continuation.yield(())
+        }
+    }
     @MainActor private final class LoadResult{
         let value:(NSImage?,Double?)
         init(_ value:(NSImage?,Double?)){self.value=value}
@@ -494,15 +718,10 @@ struct OMPMediaThumbnail:View,Equatable {
         for waiter in ready{waiter.continuation.yield(())}
     }
     @MainActor private static func notifyLoadSlotReleased(){
-        // Completed/coalesced IDs do not need a decode slot. Wake their
-        // subscribers directly, then admit only as many other waiters as
-        // the actual free slots permit, preferring foreground cells.
         var ready:[SlotWaiter]=[]
-        // Multiple cells may subscribe to the same media ID. Resolve its
-        // readiness only once per synchronous release pass, including misses.
         var readiness:[String:Bool]=[:]
-        let free=max(0,4-activeLoads)
-        var foreground:[SlotWaiter]=[]
+        let free=max(0,maxForegroundLoads-activeLoads)
+        // First wake all waiters whose media ID has already finished or coalesced.
         slotWaiters.removeAll{waiter in
             let resolved:Bool
             if let known=readiness[waiter.id]{resolved=known}
@@ -511,14 +730,22 @@ struct OMPMediaThumbnail:View,Equatable {
                 readiness[waiter.id]=resolved
             }
             if resolved{ready.append(waiter);return true}
-            // Reserve foreground slots during the same stable compaction.
-            // Keep their yields after all resolved IDs, as before.
-            if foreground.count<free,!waiter.background{foreground.append(waiter);return true}
             return false
         }
-        let admitted=foreground.count
-        ready.append(contentsOf:foreground)
-        if admitted<free,backgroundLoads==0,activeLoads+admitted<2,
+        // Admit foreground waiters in LIFO order so currently visible cells load immediately
+        // instead of waiting behind hundreds of cells scrolled past earlier.
+        var admitted=0
+        if free>0,!slotWaiters.isEmpty{
+            var idx=slotWaiters.count-1
+            while idx>=0 && admitted<free{
+                if !slotWaiters[idx].background{
+                    ready.append(slotWaiters.remove(at:idx))
+                    admitted+=1
+                }
+                idx-=1
+            }
+        }
+        if admitted<free,backgroundLoads<2,activeLoads+admitted<6,
            let index=slotWaiters.firstIndex(where:{$0.background}){
             ready.append(slotWaiters.remove(at:index))
         }
@@ -530,17 +757,15 @@ struct OMPMediaThumbnail:View,Equatable {
         if let miss=localMisses[id],ProcessInfo.processInfo.systemUptime<miss{return(nil,duration)}
         return nil
     }
-    static func cached(_ id:String)->NSImage?{cache.object(forKey:id as NSString)}
+    static func cached(_ id:String)->NSImage?{OMPThumbnailRAM.bitmap.get(id)}
     static func remember(_ image:NSImage,id:String,decoded:CGImage?=nil){
-        // Images just created from a CGImage have known pixel dimensions.
-        // Avoid querying AppKit representations again on the main actor.
         if let decoded{
-            cache.setObject(image,forKey:id as NSString,cost:max(1,decoded.width*decoded.height)*4)
+            OMPThumbnailRAM.bitmap.set(image,forKey:id,cost:max(1,decoded.width*decoded.height)*4)
             return
         }
         let repPixels=image.representations.map{max(0,$0.pixelsWide)*max(0,$0.pixelsHigh)}.max() ?? 0
         let pixels=repPixels>0 ? repPixels:(image.cgImage(forProposedRect:nil,context:nil,hints:nil).map{max(1,$0.width*$0.height)} ?? max(1024,Int(max(1,image.size.width*2)*max(1,image.size.height*2))))
-        cache.setObject(image,forKey:id as NSString,cost:pixels*4)
+        OMPThumbnailRAM.bitmap.set(image,forKey:id,cost:pixels*4)
     }
     @MainActor static func rememberSongArtwork(_ image:NSImage,id:String){
         remember(image,id:id)
@@ -656,7 +881,8 @@ struct OMPMediaThumbnail:View,Equatable {
     @MainActor static func invalidate(_ id:String){
         generations[id]=UUID()
         pending.removeValue(forKey:id)?.cancel()
-        cache.removeObject(forKey:id as NSString);completedDurations.removeValue(forKey:id);localMisses.removeValue(forKey:id);coverStamps.removeValue(forKey:id)
+        OMPThumbnailRAM.bitmap.remove(id);OMPThumbnailRAM.compressed.remove(id);OMPCachedFile.invalidateCached(id)
+        completedDurations.removeValue(forKey:id);localMisses.removeValue(forKey:id);coverStamps.removeValue(forKey:id)
     }
     // The lazy cell is only a subscriber. Once a decode starts, its bounded
     // shared task owns the result, so scrolling away never discards completed work.
@@ -665,11 +891,11 @@ struct OMPMediaThumbnail:View,Equatable {
         if item.url.ompIsAndroidStream{
             if let existing=cached(id){return(existing,nil)}
             if let img=OMPAndroidThumbnailCache.shared.cachedImage(forObjectURL:item.url){
-                cache.setObject(img,forKey:id as NSString)
+                remember(img,id:id)
                 return(img,nil)
             }
             if let img=await OMPAndroidThumbnailCache.shared.loadAsync(forObjectURL:item.url,kind:item.kind){
-                cache.setObject(img,forKey:id as NSString)
+                remember(img,id:id)
                 return(img,nil)
             }
             return(nil,nil)
@@ -687,7 +913,7 @@ struct OMPMediaThumbnail:View,Equatable {
                 if let task=pending[id]{return (await task.value).value}
                 // Idle indexing never occupies all of the visible-cell slots.
             }
-            if activeLoads<4 && (!background || (backgroundLoads<1 && activeLoads<2)){
+            if activeLoads<maxForegroundLoads && (!background || (backgroundLoads<2 && activeLoads<6)){
                 let generation=generations[id]
                 activeLoads+=1
                 if background{backgroundLoads+=1}
@@ -723,9 +949,23 @@ struct OMPMediaThumbnail:View,Equatable {
         // Cache validation and its JPEG decode use the same worker. A
         // complete disk hit no longer resumes the main actor twice for each
         // lazy cell. Decode at the same resolution and preserve RAM priority.
+        // Tier-2 in-memory compressed JPEG hit: ~0.15ms pure RAM decode, zero SSD stat/open.
+        if item.kind != .music,cached(id)==nil,let mem=OMPThumbnailRAM.compressed.get(id){
+            let cg=await Task.detached(priority:priority){OMPLocalThumb.fromData(mem.jpeg)}.value
+            guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
+            if let cg{
+                let img=NSImage(cgImage:cg,size:.zero)
+                completedDurations[id]=mem.duration
+                remember(img,id:id,decoded:cg)
+                localMisses.removeValue(forKey:id)
+                return(img,mem.duration)
+            }
+        }
         let needsImage=cached(id)==nil
         let (facts,disk,decoded)=await Task.detached(priority:priority){
-            let facts=knownFacts ?? OMPCachedFile.read(item)
+            let facts:OMPCachedFile
+            if let knownFacts{OMPCachedFile.rememberFacts(knownFacts,for:id);facts=knownFacts}
+            else{facts=OMPCachedFile.cachedRead(item)}
             let disk=OMPThumbnailDisk.read(id,facts:facts,retryVisual:item.kind == .video || item.kind == .photos)
             let decoded=needsImage ? disk?.jpeg.flatMap{OMPLocalThumb.fromData($0)}:nil
             return (facts,disk,decoded)
@@ -743,6 +983,9 @@ struct OMPMediaThumbnail:View,Equatable {
         var length=completedDurations[id]
         if let disk{
             length=disk.duration
+            if let bytes=disk.jpeg,!bytes.isEmpty{
+                OMPThumbnailRAM.compressed.set(OMPThumbnailRAM.CompressedThumb(jpeg:bytes,duration:disk.duration),forKey:id,cost:bytes.count)
+            }
             if found==nil{
                 if let decoded{useDecoded(decoded)}
                 else if !needsImage,let bytes=disk.jpeg,
@@ -777,6 +1020,9 @@ struct OMPMediaThumbnail:View,Equatable {
             // Unsupported containers use the bundled VLC decoder rather than
             // depending on a Homebrew installation or a Quick Look plugin.
             if item.kind == .video{
+                await acquireHeavyVideoSlot()
+                defer{releaseHeavyVideoSlot()}
+                guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
                 let url=item.url
                 let nativeContainer=["mov","mp4","m4v","3gp","3g2"].contains(url.pathExtension.lowercased())
                 if nativeContainer{
@@ -838,8 +1084,13 @@ struct OMPMediaThumbnail:View,Equatable {
                         bytes=CGImageDestinationFinalize(destination) ? data as Data:nil
                     }else{bytes=nil}
                 }else{bytes=nil}
+                if let bytes,!bytes.isEmpty{
+                    OMPThumbnailRAM.compressed.set(OMPThumbnailRAM.CompressedThumb(jpeg:bytes,duration:safeLength),forKey:id,cost:bytes.count)
+                }
                 // A changed file must never acquire an old thumbnail record.
-                guard OMPCachedFile.read(item)==facts else{return}
+                let latestFacts=OMPCachedFile.read(item)
+                OMPCachedFile.rememberFacts(latestFacts,for:id)
+                guard latestFacts==facts else{return}
                 OMPThumbnailDisk.save(id,record:.init(facts:facts,duration:safeLength,jpeg:bytes,created:Date(),decoderRevision:OMPThumbnailDisk.decoderRevision))
             }
         }
