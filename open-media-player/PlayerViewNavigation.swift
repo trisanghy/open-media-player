@@ -325,8 +325,11 @@ extension PlayerView{
         }
     }
     func timelineDisplayedOrder(_ rows:[MediaEntry])->[MediaEntry]{
-        guard gridView && libraryGroupByDate else{return rows}
-        return timelineDayGroups(rows).flatMap(\.entries)
+        guard gridView && libraryGroupByDate,!rows.isEmpty else{return rows}
+        let key=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
+        return fileFacts.cachedTimelineOrder(rows,key:key){entries in
+            timelineDayGroups(entries).map{(day:$0.day,title:$0.title,entries:$0.entries)}
+        }
     }
     func toggleDayGroupSelection(_ group:TimelineDayGroup){
         let ids=Set(group.entries.map(\.id))

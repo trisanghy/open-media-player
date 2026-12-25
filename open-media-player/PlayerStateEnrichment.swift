@@ -177,16 +177,23 @@ extension PlayerState{
         return Array(rows[max(0,i-5)...min(rows.count-1,i+5)])
     }
     func navigationList(_ item:MediaEntry)->[MediaEntry] {
-        let key=NavigationCacheKey(revision:libraryRevision,playbackRevision:playbackRevision,item:item)
-        if let cache=navigationCache,cache.0==key{return cache.1}
-        let rows:[MediaEntry]
-        if explicitPlaybackList{rows=playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}}
-        else{
-            var seen=Set<String>()
-            let candidates=(library+items).filter{$0.kind==item.kind && isVisibleInLibrary($0) && seen.insert($0.id).inserted}
-            rows=candidates.contains(where:{$0.id==item.id}) ? candidates : [item]+candidates
+        let kindKey:MediaKind?=(explicitPlaybackList && mixedPlaylist) ? nil:item.kind
+        let key=NavigationCacheKey(revision:libraryRevision,playbackRevision:playbackRevision,kind:kindKey,explicit:explicitPlaybackList)
+        if let cache=navigationCache,cache.key==key{
+            if explicitPlaybackList || cache.ids.contains(item.id){return cache.rows}
+            return [item]+cache.rows
         }
-        navigationCache=(key,rows)
+        let rows:[MediaEntry]
+        var idSet=Set<String>()
+        if explicitPlaybackList{
+            rows=playbackList.filter{(mixedPlaylist || $0.kind==item.kind) && isVisibleInLibrary($0)}
+            idSet.reserveCapacity(rows.count)
+            for r in rows{idSet.insert(r.id)}
+        }else{
+            rows=(library+items).filter{$0.kind==item.kind && isVisibleInLibrary($0) && idSet.insert($0.id).inserted}
+        }
+        navigationCache=(key:key,rows:rows,ids:idSet)
+        if !explicitPlaybackList,!idSet.contains(item.id){return [item]+rows}
         return rows
     }
     // Resolve the actual neighbor once per direction, including shuffle history.
@@ -445,11 +452,15 @@ extension PlayerState{
         photoRequestedAt=ProcessInfo.processInfo.systemUptime
         if let native=photoNativeCache.object(forKey:target.id as NSString){
             displayKeyboardPhoto(target,image:native,native:true)
-        }else if let image=photoDecodeCache.object(forKey:target.id as NSString) ?? OMPMediaThumbnail.cached(target.id){
+        }else if let image=photoDecodeCache.object(forKey:target.id as NSString){
             displayKeyboardPhoto(target,image:image)
-        }else if Self.isHEICPhoto(target.url),!photoKeyHeld{
-            photoFullPending=target;runFullKeyboardPhoto()
         }else{
+            if let thumb=OMPMediaThumbnail.cached(target.id){
+                photoKeyboardPresentedID=target.id
+                photo=thumb
+                if self.current?.id != target.id{self.current=target}
+                if status != "Photo"{status="Photo"}
+            }
             photoKeyboardPending=target;runKeyboardPhotoDecode()
         }
         warmPhotoNeighbors(target,direction:direction<0 ? -1:1)
@@ -477,7 +488,9 @@ extension PlayerState{
             return
         }
         if let target=LibraryTools.nextEntry(list,current:current,repeatMode:repeatMode,automatic:automatic,mixed:mixedPlaylist){
-            enqueue([target]);if automatic{if target.id==current.id{restartFromBeginning(target)}else{load(target)}}else{transitionTrack(target)}
+            // Avoid mutating @Published items (which bumps libraryRevision and wipes caches) when stepping photos.
+            if !(target.kind == .photos && explicitPlaybackList){enqueue([target])}
+            if automatic{if target.id==current.id{restartFromBeginning(target)}else{load(target)}}else{transitionTrack(target)}
         }
     }
     func previous() {
@@ -485,8 +498,14 @@ extension PlayerState{
         guard let current=streamSwitchTarget ?? pendingTrack ?? self.current else{return}
         let list=navigationList(current)
         if shuffle,let prior=playedBack.popLast(){playedForward.append(current);transitionTrack(prior);return}
-        if let i=list.firstIndex(where:{$0.id==current.id}),i>0{enqueue([list[i-1]]);transitionTrack(list[i-1])}
-        else if repeatMode == .all,let last=list.last{enqueue([last]);transitionTrack(last)}
+        if let i=list.firstIndex(where:{$0.id==current.id}),i>0{
+            let target=list[i-1]
+            if !(target.kind == .photos && explicitPlaybackList){enqueue([target])}
+            transitionTrack(target)
+        }else if repeatMode == .all,let last=list.last{
+            if !(last.kind == .photos && explicitPlaybackList){enqueue([last])}
+            transitionTrack(last)
+        }
     }
     func stop() { defer{restoreRegularPollingAfterAction()};clearBackgroundVideoState();cancelStreamSwitch();streamOpeningDeadline=nil;streamStartupTimedOut=false;streamStartupRetries=0;cancelKeyboardPhotos();cancelPhotoHistory();disconnectCast(resumeLocal:false);resetEndDetection();stopSlideshow();clearPhotoMusic();cancelTrackTransition();cancelSeekFade();saveProgress();seekTarget=nil;pausedLocalSeek=nil;pendingResume=nil;startupPausePending=false;startupPauseIssued=false;playbackGeneration = UUID(); pendingVideo = false; videoOutputDeadline=nil;videoOutputRetryPosition=nil; musicNeighborTask?.cancel();enrichmentTask?.cancel();subtitleTask?.cancel();cover=nil;lyrics=[];plainLyrics="";subtitleChoices=[];localSubtitles=[];photo=nil; player.stop(); frameOutput.detach(player); useFrameOutput=false; player.drawable=nativeDrawable; player.media = nil; current = nil; playing = false; elapsed = 0; duration = 0; status = "Ready to play";updateDisplayPower(forceRelease:true);photoNativeCache.removeAllObjects();photoDecodeCache.removeAllObjects();NotificationCenter.default.post(name:Notification.Name("OMPTrimRecycledViews"),object:nil) }
 }

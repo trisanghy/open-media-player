@@ -433,8 +433,10 @@ extension PlayerState{
     func removeFolder(_ path:String){folderPaths.removeAll{$0==path};hiddenFolders.remove(path);UserDefaults.standard.set(folderPaths,forKey:"media.scanFolders");UserDefaults.standard.set(Array(hiddenFolders),forKey:"media.hiddenFolders");rescan()}
     func isVisibleInLibrary(_ item:MediaEntry)->Bool{
         if item.kind == .streams && !sourceVisibility.allows(item){return false}
-        guard item.url.isFileURL,!hiddenFolders.isEmpty else{return true}
-        let path=item.url.standardizedFileURL.path
-        return !hiddenFolders.contains{root in path.hasPrefix(root.hasSuffix("/") ? root:root+"/")}
+        guard item.url.isFileURL,!hiddenFolderPrefixes.isEmpty else{return true}
+        let raw=item.url.path
+        let path=(raw.contains("/.") || raw.contains("//")) ? item.url.standardizedFileURL.path:raw
+        for prefix in hiddenFolderPrefixes where path.hasPrefix(prefix){return false}
+        return true
     }
 }

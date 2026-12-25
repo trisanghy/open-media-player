@@ -173,7 +173,13 @@ final class PlayerState: ObservableObject {
     var externalFolderScan:Task<Void,Never>?
     let legacyEagerExternalFolderScan=UserDefaults.standard.bool(forKey:"media.startup.legacyEagerExternalFolderScan")
     var sessionEntryData:Data?
-    @Published var hiddenFolders=Set(UserDefaults.standard.stringArray(forKey:"media.hiddenFolders") ?? []) {didSet{libraryRevision &+= 1}}
+    @Published var hiddenFolders=Set(UserDefaults.standard.stringArray(forKey:"media.hiddenFolders") ?? []) {
+        didSet{
+            hiddenFolderPrefixes=hiddenFolders.map{$0.hasSuffix("/") ? $0:$0+"/"}
+            libraryRevision &+= 1
+        }
+    }
+    var hiddenFolderPrefixes:[String]=(UserDefaults.standard.stringArray(forKey:"media.hiddenFolders") ?? []).map{$0.hasSuffix("/") ? $0:$0+"/"}
     @Published var folderPaths: [String] = UserDefaults.standard.stringArray(forKey:"media.scanFolders") ?? []
     @Published var repeatMode=OMPRepeatMode(rawValue:UserDefaults.standard.integer(forKey:"media.repeatMode")) ?? .off {
         didSet{UserDefaults.standard.set(repeatMode.rawValue,forKey:"media.repeatMode")}
@@ -196,8 +202,19 @@ final class PlayerState: ObservableObject {
     var lastRecordedPhotoID:String?
     let photoDecodeCache:NSCache<NSString,NSImage> = {
         let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
-        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=(low ? 48:96)*1024*1024;cache.countLimit=low ? 4:6;return cache
+        let cache=NSCache<NSString,NSImage>();cache.totalCostLimit=(low ? 160:320)*1024*1024;cache.countLimit=low ? 10:18;return cache
     }()
+    private let photoNeighborEpochLock=NSLock()
+    private var photoNeighborEpochValue:UInt64=0
+    func bumpPhotoNeighborEpoch()->UInt64{
+        photoNeighborEpochLock.lock();defer{photoNeighborEpochLock.unlock()}
+        photoNeighborEpochValue &+= 1
+        return photoNeighborEpochValue
+    }
+    func currentPhotoNeighborEpoch()->UInt64{
+        photoNeighborEpochLock.lock();defer{photoNeighborEpochLock.unlock()}
+        return photoNeighborEpochValue
+    }
     let photoDecodeQueue=DispatchQueue(label:"omp.photo.neighbors",qos:.utility)
     let photoNativeCache:NSCache<NSString,NSImage> = {
         let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
@@ -569,9 +586,10 @@ final class PlayerState: ObservableObject {
     struct NavigationCacheKey:Equatable{
         let revision:UInt64
         let playbackRevision:UInt64
-        let item:MediaEntry
+        let kind:MediaKind?
+        let explicit:Bool
     }
-    var navigationCache:(NavigationCacheKey,[MediaEntry])?
+    var navigationCache:(key:NavigationCacheKey,rows:[MediaEntry],ids:Set<String>)?
     var musicListCache:(revision:UInt64,playbackRevision:UInt64,current:MediaEntry?,rows:[MediaEntry])?
     var fileSharePicker:NSSharingServicePicker?
     var fallbackSongTitles:[String:String]=[:]

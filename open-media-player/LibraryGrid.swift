@@ -214,115 +214,145 @@ struct OMPLibraryCellLabel:View,Equatable{
         }
     }
 }
-// Native macOS AppKit file drag-out (strictly COPY, never Move) with 6pt threshold.
-// Uses ONE shared event monitor across the app instead of per-cell monitors during scroll recycling.
-private struct OMPNativeFileDragProbe:NSViewRepresentable{
-    let itemID:String
-    let dragURLs:()->[URL]
-    final class DragView:NSView,NSDraggingSource{
-        private static let mountedViews=NSHashTable<DragView>.weakObjects()
-        private static var sharedMonitor:Any?
-        private static weak var activeCandidate:DragView?
-        private static var downPointInCandidate:NSPoint = .zero
-        private static var didStartDrag=false
+// Zero-NSView-per-cell native AppKit COPY drag-out coordinator.
+// Eliminates all 200+ nested NSViewRepresentable hosts from grid/list cells while preserving
+// instant O(1)/O(log N) drag hit-testing across Recycled Grid, Recycled Timeline, and List View.
+final class OMPNativeLibraryDragCoordinator:NSObject,NSDraggingSource{
+    static let shared=OMPNativeLibraryDragCoordinator()
+    private struct SurfaceEntry{
+        weak var view:NSView?
+        let hit:(NSPoint)->(itemID:String,urls:[URL])?
+    }
+    private var surfaces:[ObjectIdentifier:SurfaceEntry]=[:]
+    private var hoveredItemID:String?
+    private var hoveredURLs:(()->[URL])?
+    private weak var hoveredWindow:NSWindow?
+    private var monitor:Any?
+    private weak var dragAnchorView:NSView?
+    private var candidateItemID:String?
+    private var candidateURLs:(()->[URL])?
+    private var downWindowPoint:NSPoint = .zero
+    private var didStartDrag=false
 
-        private static func ensureSharedMonitor(){
-            guard sharedMonitor==nil else{return}
-            sharedMonitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){event in
-                switch event.type{
-                case .leftMouseDown:
-                    activeCandidate=nil;didStartDrag=false
-                    guard let win=event.window else{return event}
-                    let loc=event.locationInWindow
-                    for view in mountedViews.allObjects where view.window === win && !view.isHiddenOrHasHiddenAncestor{
-                        let pt=view.convert(loc,from:nil)
-                        if view.bounds.contains(pt){
-                            activeCandidate=view
-                            downPointInCandidate=pt
-                            break
-                        }
-                    }
-                case .leftMouseDragged:
-                    guard let view=activeCandidate,!didStartDrag,let win=view.window,event.window === win else{return event}
-                    let pt=view.convert(event.locationInWindow,from:nil)
-                    if hypot(pt.x-downPointInCandidate.x,pt.y-downPointInCandidate.y)>=6{
-                        let urls=(view.dragURLs?() ?? []).filter{$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}
-                        activeCandidate=nil
-                        guard !urls.isEmpty else{return event}
-                        didStartDrag=true
-                        view.beginCopyDrag(urls:urls,at:pt,event:event)
-                        return nil
-                    }
-                case .leftMouseUp:
-                    activeCandidate=nil;didStartDrag=false
-                default:break
+    func registerSurface(_ view:NSView,hit:@escaping (NSPoint)->(itemID:String,urls:[URL])?){
+        surfaces[ObjectIdentifier(view)]=SurfaceEntry(view:view,hit:hit)
+        ensureMonitor()
+    }
+    func unregisterSurface(_ view:NSView){
+        surfaces.removeValue(forKey:ObjectIdentifier(view))
+    }
+    func noteHover(inside:Bool,itemID:String,urls:(()->[URL])?){
+        ensureMonitor()
+        if inside{
+            hoveredItemID=itemID
+            hoveredURLs=urls
+            hoveredWindow=NSApp.keyWindow ?? NSApp.mainWindow
+        }else if hoveredItemID==itemID{
+            hoveredItemID=nil
+            hoveredURLs=nil
+            hoveredWindow=nil
+        }
+    }
+    private func ensureMonitor(){
+        guard monitor==nil else{return}
+        monitor=NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp]){[weak self] event in
+            guard let self else{return event}
+            return self.handleEvent(event)
+        }
+    }
+    private func handleEvent(_ event:NSEvent)->NSEvent?{
+        switch event.type{
+        case .leftMouseDown:
+            candidateItemID=nil;candidateURLs=nil;dragAnchorView=nil;didStartDrag=false
+            guard let win=event.window else{return event}
+            let loc=event.locationInWindow
+            // 1. Registered recycled grid / timeline surfaces: exact geometric hit-test.
+            for (key,entry) in surfaces{
+                guard let view=entry.view else{surfaces.removeValue(forKey:key);continue}
+                guard view.window === win,!view.isHiddenOrHasHiddenAncestor else{continue}
+                if let clip=view.enclosingScrollView?.contentView{
+                    let clipPt=clip.convert(loc,from:nil)
+                    guard clip.bounds.contains(clipPt) else{continue}
                 }
-                return event
+                let pt=view.convert(loc,from:nil)
+                if view.bounds.contains(pt),let matched=entry.hit(pt){
+                    dragAnchorView=view
+                    candidateItemID=matched.itemID
+                    let fixed=matched.urls
+                    candidateURLs={fixed}
+                    downWindowPoint=loc
+                    return event
+                }
             }
-        }
-
-        var itemID:String=""
-        var dragURLs:(()->[URL])?
-        override func hitTest(_ point:NSPoint)->NSView?{nil}
-        override func viewDidMoveToWindow(){
-            super.viewDidMoveToWindow()
-            if window != nil{
-                Self.mountedViews.add(self)
-                Self.ensureSharedMonitor()
-            }else{
-                Self.mountedViews.remove(self)
-                if Self.activeCandidate === self{Self.activeCandidate=nil}
+            // 2. Fallback to hovered cell (List View / small non-virtualized grid) in the same window.
+            if hoveredWindow === win,!OMPScrollActivity.busy,
+               let itemID=hoveredItemID,let urls=hoveredURLs,let content=win.contentView{
+                dragAnchorView=content
+                candidateItemID=itemID
+                candidateURLs=urls
+                downWindowPoint=loc
             }
-        }
-        fileprivate func beginCopyDrag(urls:[URL],at point:NSPoint,event:NSEvent){
-            let preview=Self.makeDragPreview(itemID:itemID,count:urls.count)
-            let size=NSSize(width:56,height:56)
-            let frame=NSRect(x:point.x-size.width/2,y:point.y-size.height/2,width:size.width,height:size.height)
-            let items:[NSDraggingItem]=urls.enumerated().map{idx,url in
-                let di=NSDraggingItem(pasteboardWriter:url as NSURL)
-                let offset=CGFloat(min(idx,3))*3
-                di.setDraggingFrame(frame.offsetBy(dx:offset,dy:-offset),contents:idx==0 ? preview:nil)
-                return di
+        case .leftMouseDragged:
+            guard let anchor=dragAnchorView,let itemID=candidateItemID,let provider=candidateURLs,
+                  !didStartDrag,let win=anchor.window,event.window === win else{return event}
+            let loc=event.locationInWindow
+            if hypot(loc.x-downWindowPoint.x,loc.y-downWindowPoint.y)>=8{
+                let urls=provider().filter{$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}
+                candidateItemID=nil;candidateURLs=nil;dragAnchorView=nil
+                guard !urls.isEmpty else{return event}
+                didStartDrag=true
+                let pt=anchor.convert(loc,from:nil)
+                beginCopyDrag(from:anchor,itemID:itemID,urls:urls,at:pt,event:event)
+                return nil
             }
-            let session=beginDraggingSession(with:items,event:event,source:self)
-            session.animatesToStartingPositionsOnCancelOrFail=true
+        case .leftMouseUp:
+            candidateItemID=nil;candidateURLs=nil;dragAnchorView=nil;didStartDrag=false
+        default:break
         }
-        func draggingSession(_ session:NSDraggingSession,sourceOperationMaskFor context:NSDraggingContext)->NSDragOperation{
-            .copy
-        }
-        private static func makeDragPreview(itemID:String,count:Int)->NSImage{
-            let size=NSSize(width:56,height:56)
-            let img=NSImage(size:size)
-            img.lockFocus()
-            let rect=NSRect(origin:.zero,size:size)
-            NSBezierPath(roundedRect:rect,xRadius:10,yRadius:10).addClip()
-            if let thumb=OMPMediaThumbnail.cached(itemID){
-                thumb.draw(in:rect,from:.zero,operation:.sourceOver,fraction:0.95)
-            }else{
-                NSColor.controlAccentColor.withAlphaComponent(0.35).setFill()
-                rect.fill()
-            }
-            if count>1{
-                let badge=NSRect(x:size.width-24,y:size.height-22,width:20,height:18)
-                NSColor.controlAccentColor.setFill()
-                NSBezierPath(roundedRect:badge,xRadius:9,yRadius:9).fill()
-                let attrs:[NSAttributedString.Key:Any]=[
-                    .font:NSFont.systemFont(ofSize:10,weight:.bold),
-                    .foregroundColor:NSColor.white
-                ]
-                let s=NSAttributedString(string:count>99 ? "99+":"\(count)",attributes:attrs)
-                let sz=s.size()
-                s.draw(at:NSPoint(x:badge.midX-sz.width/2,y:badge.midY-sz.height/2))
-            }
-            img.unlockFocus()
-            return img
-        }
+        return event
     }
-    func makeNSView(context:Context)->DragView{
-        let v=DragView(frame:.zero);v.itemID=itemID;v.dragURLs=dragURLs;return v
+    private func beginCopyDrag(from view:NSView,itemID:String,urls:[URL],at point:NSPoint,event:NSEvent){
+        let preview=Self.makeDragPreview(itemID:itemID,count:urls.count)
+        let size=NSSize(width:56,height:56)
+        let frame=NSRect(x:point.x-size.width/2,y:point.y-size.height/2,width:size.width,height:size.height)
+        let items:[NSDraggingItem]=urls.enumerated().map{idx,url in
+            let di=NSDraggingItem(pasteboardWriter:url as NSURL)
+            let offset=CGFloat(min(idx,3))*3
+            di.setDraggingFrame(frame.offsetBy(dx:offset,dy:-offset),contents:idx==0 ? preview:nil)
+            return di
+        }
+        let session=view.beginDraggingSession(with:items,event:event,source:self)
+        session.animatesToStartingPositionsOnCancelOrFail=true
     }
-    func updateNSView(_ v:DragView,context:Context){
-        v.itemID=itemID;v.dragURLs=dragURLs
+    func draggingSession(_ session:NSDraggingSession,sourceOperationMaskFor context:NSDraggingContext)->NSDragOperation{
+        .copy
+    }
+    private static func makeDragPreview(itemID:String,count:Int)->NSImage{
+        let size=NSSize(width:56,height:56)
+        let img=NSImage(size:size)
+        img.lockFocus()
+        let rect=NSRect(origin:.zero,size:size)
+        NSBezierPath(roundedRect:rect,xRadius:10,yRadius:10).addClip()
+        if let thumb=OMPMediaThumbnail.cached(itemID){
+            thumb.draw(in:rect,from:.zero,operation:.sourceOver,fraction:0.95)
+        }else{
+            NSColor.controlAccentColor.withAlphaComponent(0.35).setFill()
+            rect.fill()
+        }
+        if count>1{
+            let badge=NSRect(x:size.width-24,y:size.height-22,width:20,height:18)
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect:badge,xRadius:9,yRadius:9).fill()
+            let attrs:[NSAttributedString.Key:Any]=[
+                .font:NSFont.systemFont(ofSize:10,weight:.bold),
+                .foregroundColor:NSColor.white
+            ]
+            let s=NSAttributedString(string:count>99 ? "99+":"\(count)",attributes:attrs)
+            let sz=s.size()
+            s.draw(at:NSPoint(x:badge.midX-sz.width/2,y:badge.midY-sz.height/2))
+        }
+        img.unlockFocus()
+        return img
     }
 }
 // Keep hover-driven cell layout independent of PlayerView. Only action and
@@ -361,6 +391,7 @@ struct OMPLibraryGridTile:View{
     let effectsEnabled:Bool
     let favoriteTitle:String
     var anySelected:Bool=false
+    var hoverDetail:(()->String)?=nil
     var onToggleSelect:(()->Void)?=nil
     var dragURLs:(()->[URL])?=nil
     let open:()->Void
@@ -369,10 +400,11 @@ struct OMPLibraryGridTile:View{
     @OMPState private var hovered=false
     private var isSquareMedia:Bool{label.squareTile && (label.item.kind == .photos || label.item.kind == .video)}
     private var hoverDetailText:String{
+        let base=hoverDetail?() ?? label.detail
         if label.item.kind == .video,let dur=OMPMediaThumbnail.cachedDurationLabel(for:label.item.id){
-            return label.detail.isEmpty ? dur : (label.detail+" · "+dur)
+            return base.isEmpty ? dur : (base+" · "+dur)
         }
-        return label.detail
+        return base
     }
     var body:some View{
         let dense=label.dense
@@ -381,7 +413,10 @@ struct OMPLibraryGridTile:View{
         activeLabel.hovered=hovered
         return ZStack{
             OMPLibraryOpenButton(label:activeLabel,width:width,height:height,padding:padding,effectsEnabled:effectsEnabled,open:open)
-            if isSquareMedia{
+            // Mount hover text/gradient ONLY on the hovered tile so scrolling rows
+            // never lay out hidden Text subviews or offscreen clip masks.
+            if isSquareMedia && hovered{
+                let sub=dense ? "":hoverDetailText
                 ZStack(alignment:.bottomLeading){
                     LinearGradient(colors:[.clear,.black.opacity(0.82)],startPoint:.center,endPoint:.bottom)
                     if label.item.kind == .video{
@@ -397,16 +432,15 @@ struct OMPLibraryGridTile:View{
                             .font(.system(size:dense ? 10:12,weight:.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1).truncationMode(.tail)
-                        if !dense && !hoverDetailText.isEmpty{
-                            Text(hoverDetailText)
+                        if !sub.isEmpty{
+                            Text(sub)
                                 .font(.system(size:10))
                                 .foregroundStyle(.white.opacity(0.82))
                                 .lineLimit(1).truncationMode(.tail)
                         }
                     }.padding(.horizontal,8).padding(.vertical,7)
                 }
-                .opacity(hovered ? 1:0)
-                .animation(.easeInOut(duration:0.2),value:hovered)
+                .clipShape(RoundedRectangle(cornerRadius:radius))
                 .allowsHitTesting(false)
             }
             if let onToggleSelect,(selected || hovered || anySelected){
@@ -440,15 +474,13 @@ struct OMPLibraryGridTile:View{
                     .help(favoriteTitle)
             }
         }.frame(width:width,height:height)
-            .background(fill,in:RoundedRectangle(cornerRadius:radius,style:.continuous))
-            .clipShape(RoundedRectangle(cornerRadius:radius,style:.continuous))
-            .overlay(RoundedRectangle(cornerRadius:radius,style:.continuous).strokeBorder(selected || keyboardSelected ? accent:accent.opacity(0.15),lineWidth:selected ? 2.5:1).allowsHitTesting(false))
-            .background{
-                if let dragURLs{OMPNativeFileDragProbe(itemID:label.item.id,dragURLs:dragURLs)}
-            }
+            .background(fill,in:RoundedRectangle(cornerRadius:radius))
+            .overlay(RoundedRectangle(cornerRadius:radius).strokeBorder(selected || keyboardSelected ? accent:accent.opacity(0.15),lineWidth:selected ? 2.5:1).allowsHitTesting(false))
+            .clipped()
             .help(label.item.name)
             .contextMenu{menu()}
             .onHover{inside in
+                OMPNativeLibraryDragCoordinator.shared.noteHover(inside:inside,itemID:label.item.id,urls:dragURLs)
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
                 else if hovered{hovered=false}
             }
@@ -495,11 +527,9 @@ struct OMPLibraryListCell:View{
     }
     var body:some View{
         rowContent.padding(5).frame(maxWidth:.infinity).background(fill,in:RoundedRectangle(cornerRadius:8)).clipped()
-            .background{
-                if let dragURLs{OMPNativeFileDragProbe(itemID:label.item.id,dragURLs:dragURLs)}
-            }
             .contextMenu{menu()}
             .onHover{inside in
+                OMPNativeLibraryDragCoordinator.shared.noteHover(inside:inside,itemID:label.item.id,urls:dragURLs)
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
                 else if hovered{hovered=false}
             }
@@ -882,6 +912,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let rowWidth:CGFloat
     let gap:CGFloat
     let viewportHeight:CGFloat
+    var dragURLsForItem:((MediaEntry)->[URL])?=nil
     let tile:(MediaEntry)->Tile
     var total:CGFloat{rows.isEmpty ? 0:CGFloat(rows.count)*(tileHeight+gap)-gap}
     final class Surface:NSView{
@@ -948,6 +979,26 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                     .environment(\.font,font).environment(\.controlSize,control)
                     .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
             }
+            let rowsCopy=value.rows,tW=value.tileWidth,tH=value.tileHeight,g=value.gap,p=nextPitch
+            let dragProvider=value.dragURLsForItem
+            if let dragProvider{
+                OMPNativeLibraryDragCoordinator.shared.registerSurface(self){pt in
+                    let rIdx=Int(floor(pt.y/max(1,p)))
+                    guard rIdx>=0,rIdx<rowsCopy.count else{return nil}
+                    let localY=pt.y-CGFloat(rIdx)*p
+                    guard localY>=0,localY<=tH else{return nil}
+                    let stepX=max(1,tW+g)
+                    let cIdx=Int(floor(pt.x/stepX))
+                    let entries=rowsCopy[rIdx].entries
+                    guard cIdx>=0,cIdx<entries.count else{return nil}
+                    let localX=pt.x-CGFloat(cIdx)*stepX
+                    guard localX>=0,localX<=tW else{return nil}
+                    let item=entries[cIdx]
+                    return (item.id,dragProvider(item))
+                }
+            }else{
+                OMPNativeLibraryDragCoordinator.shared.unregisterSurface(self)
+            }
             installTrimObserverIfNeeded();dirty=true;schedule()
         }
         override func viewDidMoveToWindow(){
@@ -982,6 +1033,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         func stop(){
             let regionPhase=OMPLibraryRegionPhases.clock()
             defer{OMPLibraryRegionPhases.recordSince("grid:recycledStop",regionPhase)}
+            OMPNativeLibraryDragCoordinator.shared.unregisterSurface(self)
             if let trimObserver{NotificationCenter.default.removeObserver(trimObserver);self.trimObserver=nil}
             detach();makeRow=nil;active.values.forEach{$0.removeFromSuperview()};active.removeAll();pool.removeAll()
         }
@@ -1193,6 +1245,287 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     static func dismantleNSView(_ view:Surface,coordinator:()){view.stop()}
     func sizeThatFits(_ proposal:ProposedViewSize,nsView:Surface,context:Context)->CGSize?{CGSize(width:rowWidth,height:total)}
 }
+
+/// AppKit recycled NSHostingView engine for Timeline ("Hiển thị theo ngày") mode.
+/// Keeps header hosts and fixed-layout tile-row hosts in separate active/parked/detached pools
+/// with sizingOptions=[] and deferred CATransaction batching, matching flat OMPRecycledGrid.
+@available(macOS 13.0,*)
+struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
+    let layout:OMPFileFacts.TimelineLayout
+    let contextKey:String
+    let keyboardRow:Int?
+    let tileWidth:CGFloat
+    let tileHeight:CGFloat
+    let rowWidth:CGFloat
+    let gap:CGFloat
+    var dragURLsForItem:((MediaEntry)->[URL])?=nil
+    let headerView:(OMPFileFacts.TimelineHeader)->Header
+    let tileView:(MediaEntry)->Tile
+
+    final class Surface:NSView{
+        override var isFlipped:Bool{true}
+        private var layoutData:OMPFileFacts.TimelineLayout?
+        private var rowWidth:CGFloat=1
+        private var tileWidth:CGFloat=1
+        private var tileHeight:CGFloat=1
+        private var gap:CGFloat=4
+        private var contextKey=""
+        private var keyboardRow:Int?
+        private var pendingKeyboardRow:Int?
+        private var makeHeader:((OMPFileFacts.TimelineHeader)->AnyView)?
+        private var makeTileRow:((OMPLibraryGridRow)->AnyView)?
+        private weak var clip:NSClipView?
+        private var activeTiles:[Int:NSHostingView<AnyView>]=[:]
+        private var activeHeaders:[Int:NSHostingView<AnyView>]=[:]
+        private var parkedTiles:[NSHostingView<AnyView>]=[]
+        private var parkedHeaders:[NSHostingView<AnyView>]=[]
+        private var tilePool:[NSHostingView<AnyView>]=[]
+        private var headerPool:[NSHostingView<AnyView>]=[]
+        private var trimObserver:NSObjectProtocol?
+        private var queued=false
+        private var dirty=true
+        private var lastRange:Range<Int>?
+        private var lastSurfaceSize=CGSize.zero
+        override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
+
+        func configure(_ value:OMPRecycledTimelineGrid,_ context:Context){
+            if contextKey != value.contextKey{
+                contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
+            }else if keyboardRow != value.keyboardRow{
+                keyboardRow=value.keyboardRow;pendingKeyboardRow=value.keyboardRow
+            }
+            let prevCount=layoutData?.rows.count ?? -1
+            let prevTotal=layoutData?.totalHeight ?? -1
+            if prevCount != value.layout.rows.count || prevTotal != value.layout.totalHeight ||
+               rowWidth != value.rowWidth || tileWidth != value.tileWidth || tileHeight != value.tileHeight{
+                lastRange=nil
+            }
+            layoutData=value.layout
+            rowWidth=value.rowWidth;tileWidth=value.tileWidth;tileHeight=value.tileHeight;gap=value.gap
+            let locale=context.environment.locale,scheme=context.environment.colorScheme
+            let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
+            let font=context.environment.font,control=context.environment.controlSize
+            let cKey=value.contextKey
+            let rW=value.rowWidth,tW=value.tileWidth,tH=value.tileHeight,g=value.gap
+            let hHeight=value.layout.headerHeight
+            makeHeader={hdr in
+                AnyView(value.headerView(hdr)
+                    .frame(width:rW,height:hHeight,alignment:.leading)
+                    .id(cKey+"-hdr")
+                    .environment(\.locale,locale).environment(\.colorScheme,scheme)
+                    .environment(\.layoutDirection,direction).environment(\.isEnabled,enabled)
+                    .environment(\.font,font).environment(\.controlSize,control)
+                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
+            }
+            makeTileRow={row in
+                AnyView(OMPFixedLibraryGridRowLayout(tileWidth:tW,tileHeight:tH,rowWidth:rW,spacing:g){
+                    ForEach(row.entries){item in value.tileView(item)}
+                }.frame(width:rW,height:tH,alignment:.topLeading)
+                    .id(cKey)
+                    .environment(\.locale,locale).environment(\.colorScheme,scheme)
+                    .environment(\.layoutDirection,direction).environment(\.isEnabled,enabled)
+                    .environment(\.font,font).environment(\.controlSize,control)
+                    .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
+            }
+            let snap=value.layout
+            if let dragProvider=value.dragURLsForItem{
+                OMPNativeLibraryDragCoordinator.shared.registerSurface(self){pt in
+                    guard !snap.rows.isEmpty else{return nil}
+                    let rIdx=snap.firstRow(at:pt.y)
+                    guard rIdx>=0,rIdx<snap.rows.count else{return nil}
+                    let top=snap.offsets[rIdx],h=snap.heights[rIdx]
+                    guard pt.y>=top,pt.y<=top+h else{return nil}
+                    guard case .tiles(let row)=snap.rows[rIdx] else{return nil}
+                    let stepX=max(1,tW+g)
+                    let cIdx=Int(floor(pt.x/stepX))
+                    guard cIdx>=0,cIdx<row.entries.count else{return nil}
+                    let localX=pt.x-CGFloat(cIdx)*stepX
+                    guard localX>=0,localX<=tW else{return nil}
+                    let item=row.entries[cIdx]
+                    return (item.id,dragProvider(item))
+                }
+            }else{
+                OMPNativeLibraryDragCoordinator.shared.unregisterSurface(self)
+            }
+            installTrimObserverIfNeeded();dirty=true;schedule()
+        }
+        override func viewDidMoveToWindow(){
+            super.viewDidMoveToWindow()
+            if window==nil{detach()}else{schedule()}
+        }
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();schedule()}
+        override func layout(){
+            super.layout()
+            let size=bounds.size
+            if dirty || lastRange==nil || lastSurfaceSize != size{
+                lastSurfaceSize=size;schedule()
+            }
+        }
+        private func installTrimObserverIfNeeded(){
+            guard trimObserver==nil else{return}
+            trimObserver=NotificationCenter.default.addObserver(forName:Notification.Name("OMPTrimRecycledViews"),object:nil,queue:.main){[weak self] _ in
+                self?.clearPools()
+            }
+        }
+        private func clearParked(){
+            for h in parkedTiles{h.removeFromSuperview()};parkedTiles.removeAll()
+            for h in parkedHeaders{h.removeFromSuperview()};parkedHeaders.removeAll()
+        }
+        private func clearPools(){
+            clearParked();tilePool.removeAll();headerPool.removeAll()
+        }
+        private func detach(){
+            NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil
+            clearPools()
+        }
+        func stop(){
+            OMPNativeLibraryDragCoordinator.shared.unregisterSurface(self)
+            if let trimObserver{NotificationCenter.default.removeObserver(trimObserver);self.trimObserver=nil}
+            detach();makeHeader=nil;makeTileRow=nil
+            activeTiles.values.forEach{$0.removeFromSuperview()};activeTiles.removeAll()
+            activeHeaders.values.forEach{$0.removeFromSuperview()};activeHeaders.removeAll()
+        }
+        deinit{
+            if let trimObserver{NotificationCenter.default.removeObserver(trimObserver)}
+            NotificationCenter.default.removeObserver(self)
+        }
+        @objc private func clipChanged(_ notification:Notification){schedule()}
+        @objc private func clipRestored(_ notification:Notification){schedule()}
+        private func schedule(){
+            guard window != nil,!queued else{return};queued=true
+            DispatchQueue.main.async{[weak self] in
+                guard let self else{return};self.queued=false;self.refresh()
+            }
+        }
+        private func refresh(){
+            guard window != nil,let scroll=enclosingScrollView,let snap=layoutData,
+                  let makeHeader,let makeTileRow,bounds.width>0,bounds.height>0 else{return}
+            let rowCount=snap.rows.count
+            if rowCount<=0{
+                clearParked()
+                for h in activeTiles.values{h.removeFromSuperview();if tilePool.count<16{tilePool.append(h)}}
+                for h in activeHeaders.values{h.removeFromSuperview();if headerPool.count<16{headerPool.append(h)}}
+                activeTiles.removeAll();activeHeaders.removeAll();lastRange=nil;dirty=false
+                return
+            }
+            let native=scroll.contentView
+            if clip !== native{
+                detach();clip=native;native.postsBoundsChangedNotifications=true
+                NotificationCenter.default.addObserver(self,selector:#selector(clipChanged(_:)),name:NSView.boundsDidChangeNotification,object:native)
+                NotificationCenter.default.addObserver(self,selector:#selector(clipRestored(_:)),name:OMPScrollActivity.libraryOffsetRestored,object:native)
+            }
+            if let row=pendingKeyboardRow,row>=0,row<rowCount{
+                pendingKeyboardRow=nil
+                let center=convert(NSPoint(x:0,y:snap.offsets[row]+snap.heights[row]*0.5),to:native)
+                var request=native.bounds;request.origin.y=center.y-request.height/2
+                let clamped=native.constrainBoundsRect(request)
+                if clamped.origin != native.bounds.origin{native.scroll(to:clamped.origin);scroll.reflectScrolledClipView(native)}
+            }
+            let visible=convert(native.bounds,from:native)
+            guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
+            let first=snap.firstRow(at:visible.minY)
+            let end=snap.endRow(at:visible.maxY,startingFrom:first)
+            let overscan=OMPScrollActivity.busy ? 2:1
+            let range=max(0,first-overscan)..<min(rowCount,end+overscan)
+            guard dirty || range != lastRange else{return}
+            let updateExisting=dirty
+            let pureScroll = !updateExisting && lastRange != nil
+            dirty=false;lastRange=range
+
+            let prevDisabled=CATransaction.disableActions()
+            CATransaction.setDisableActions(true)
+            defer{CATransaction.setDisableActions(prevDisabled)}
+
+            if !pureScroll{clearParked()}
+            let responder=window?.firstResponder as? NSView
+            var reuseTiles:[NSHostingView<AnyView>]=[]
+            var reuseHeaders:[NSHostingView<AnyView>]=[]
+
+            for idx in Array(activeTiles.keys){
+                let stillTile:Bool
+                if range.contains(idx),case .tiles=snap.rows[idx]{stillTile=true}else{stillTile=false}
+                if !stillTile,let host=activeTiles.removeValue(forKey:idx){
+                    if !updateExisting,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                        reuseTiles.append(host)
+                    }else{
+                        host.removeFromSuperview()
+                        if tilePool.count<16{tilePool.append(host)}
+                    }
+                }
+            }
+            for idx in Array(activeHeaders.keys){
+                let stillHeader:Bool
+                if range.contains(idx),case .header=snap.rows[idx]{stillHeader=true}else{stillHeader=false}
+                if !stillHeader,let host=activeHeaders.removeValue(forKey:idx){
+                    if !updateExisting,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                        reuseHeaders.append(host)
+                    }else{
+                        host.removeFromSuperview()
+                        if headerPool.count<16{headerPool.append(host)}
+                    }
+                }
+            }
+
+            for idx in range{
+                let target=NSRect(x:0,y:snap.offsets[idx],width:rowWidth,height:snap.heights[idx])
+                switch snap.rows[idx]{
+                case .header(let hdr):
+                    if let host=activeHeaders[idx]{
+                        if updateExisting{host.rootView=makeHeader(hdr)}
+                        if host.frame != target{host.frame=target}
+                    }else{
+                        let host:NSHostingView<AnyView>
+                        var wasParked=false
+                        if let reused=reuseHeaders.popLast(){host=reused;host.rootView=makeHeader(hdr)}
+                        else if let reused=parkedHeaders.popLast(){host=reused;wasParked=true;host.rootView=makeHeader(hdr)}
+                        else if let reused=headerPool.popLast(){host=reused;host.rootView=makeHeader(hdr)}
+                        else{let v=NSHostingView(rootView:makeHeader(hdr));v.sizingOptions=[];host=v}
+                        host.frame=target
+                        if host.superview !== self{addSubview(host)}
+                        if wasParked{host.isHidden=false}
+                        activeHeaders[idx]=host
+                    }
+                case .tiles(let row):
+                    if let host=activeTiles[idx]{
+                        if updateExisting{host.rootView=makeTileRow(row)}
+                        if host.frame != target{host.frame=target}
+                    }else{
+                        let host:NSHostingView<AnyView>
+                        var wasParked=false
+                        if let reused=reuseTiles.popLast(){host=reused;host.rootView=makeTileRow(row)}
+                        else if let reused=parkedTiles.popLast(){host=reused;wasParked=true;host.rootView=makeTileRow(row)}
+                        else if let reused=tilePool.popLast(){host=reused;host.rootView=makeTileRow(row)}
+                        else{let v=NSHostingView(rootView:makeTileRow(row));v.sizingOptions=[];host=v}
+                        host.frame=target
+                        if host.superview !== self{addSubview(host)}
+                        if wasParked{host.isHidden=false}
+                        activeTiles[idx]=host
+                    }
+                }
+            }
+            for host in reuseTiles{
+                if pureScroll,parkedTiles.count<2,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                    host.isHidden=true;parkedTiles.append(host)
+                }else{
+                    host.removeFromSuperview();if tilePool.count<16{tilePool.append(host)}
+                }
+            }
+            for host in reuseHeaders{
+                if pureScroll,parkedHeaders.count<2,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                    host.isHidden=true;parkedHeaders.append(host)
+                }else{
+                    host.removeFromSuperview();if headerPool.count<16{headerPool.append(host)}
+                }
+            }
+        }
+    }
+    func makeNSView(context:Context)->Surface{let v=Surface(frame:.zero);v.configure(self,context);return v}
+    func updateNSView(_ v:Surface,context:Context){v.configure(self,context)}
+    static func dismantleNSView(_ v:Surface,coordinator:()){v.stop()}
+    func sizeThatFits(_ proposal:ProposedViewSize,nsView:Surface,context:Context)->CGSize?{
+        CGSize(width:rowWidth,height:layout.totalHeight)
+    }
+}
 enum OMPLibraryGridEngine{
     // The launch-only override is invariant; avoid rebuilding the process
     // environment dictionary during repeated SwiftUI grid evaluations.
@@ -1268,46 +1601,116 @@ final class OMPFileFacts {
         let roster:OMPVisibleLibraryKey
         let columns:Int
     }
+    struct TimelineLayout{
+        let rows:[TimelineRow]
+        let orderedEntries:[MediaEntry]
+        let headerHeight:CGFloat
+        let tileHeight:CGFloat
+        let gap:CGFloat
+        let offsets:[CGFloat]
+        let heights:[CGFloat]
+        let totalHeight:CGFloat
+        let entryRowIndex:[String:Int]
+        func firstRow(at minY:CGFloat)->Int{
+            guard !rows.isEmpty else{return 0}
+            var lo=0,hi=rows.count-1,ans=rows.count-1
+            while lo<=hi{
+                let mid=(lo+hi)>>1
+                if offsets[mid]+heights[mid]>minY{ans=mid;hi=mid-1}
+                else{lo=mid+1}
+            }
+            return max(0,ans)
+        }
+        func endRow(at maxY:CGFloat,startingFrom first:Int)->Int{
+            guard !rows.isEmpty else{return 0}
+            var lo=max(0,first),hi=rows.count-1,ans=first
+            while lo<=hi{
+                let mid=(lo+hi)>>1
+                if offsets[mid]<maxY{ans=mid;lo=mid+1}
+                else{hi=mid-1}
+            }
+            return min(rows.count,max(first+1,ans+1))
+        }
+    }
     private struct TimelineKey:Hashable{
         let roster:OMPVisibleLibraryKey
         let columns:Int
         let language:String
         let dayBucket:Int
+        let tileHeightMilli:Int
+        let gapMilli:Int
+    }
+    private struct TimelineOrderKey:Hashable{
+        let roster:OMPVisibleLibraryKey
+        let dayBucket:Int
     }
     private var gridViews:[GridKey:[OMPLibraryGridRow]]=[:]
     private var gridOrder:[GridKey]=[]
-    private var timelineViews:[TimelineKey:[TimelineRow]]=[:]
+    private var timelineViews:[TimelineKey:TimelineLayout]=[:]
     private var timelineOrder:[TimelineKey]=[]
+    private var timelineOrders:[TimelineOrderKey:[MediaEntry]]=[:]
     private func clearGridViews(){
         gridViews.removeAll();gridOrder.removeAll()
         timelineViews.removeAll();timelineOrder.removeAll()
+        timelineOrders.removeAll()
     }
-    func rowsForTimeline(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int,language:String,buildGroups:([MediaEntry])->[(day:Date,title:String,entries:[MediaEntry])])->[TimelineRow]{
+    func cachedTimelineOrder(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,buildGroups:([MediaEntry])->[(day:Date,title:String,entries:[MediaEntry])])->[MediaEntry]{
         let todayStamp=Int(Calendar.current.startOfDay(for:Date()).timeIntervalSince1970/86400)
         if let key{
-            let index=TimelineKey(roster:key,columns:columns,language:language,dayBucket:todayStamp)
+            let oKey=TimelineOrderKey(roster:key,dayBucket:todayStamp)
+            if let hit=timelineOrders[oKey]{return hit}
+            let flat=buildGroups(entries).flatMap(\.entries)
+            if timelineOrders.count>=8{timelineOrders.removeAll(keepingCapacity:true)}
+            timelineOrders[oKey]=flat
+            return flat
+        }
+        return buildGroups(entries).flatMap(\.entries)
+    }
+    func layoutForTimeline(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int,tileHeight:CGFloat,gap:CGFloat,language:String,buildGroups:([MediaEntry])->[(day:Date,title:String,entries:[MediaEntry])])->TimelineLayout{
+        let todayStamp=Int(Calendar.current.startOfDay(for:Date()).timeIntervalSince1970/86400)
+        let headerH:CGFloat=32
+        if let key{
+            let index=TimelineKey(roster:key,columns:columns,language:language,dayBucket:todayStamp,
+                                  tileHeightMilli:Int((tileHeight*1000).rounded()),gapMilli:Int((gap*1000).rounded()))
             if let cached=timelineViews[index]{
                 if timelineOrder.last != index{timelineOrder.removeAll{$0==index};timelineOrder.append(index)}
                 return cached
             }
-            let built=Self.makeTimelineRows(buildGroups(entries),columns:columns)
+            let built=Self.makeTimelineLayout(buildGroups(entries),columns:columns,headerHeight:headerH,tileHeight:tileHeight,gap:gap)
             timelineViews[index]=built;timelineOrder.append(index)
             while timelineOrder.count>6{timelineViews.removeValue(forKey:timelineOrder.removeFirst())}
+            timelineOrders[TimelineOrderKey(roster:key,dayBucket:todayStamp)]=built.orderedEntries
             return built
         }
-        return Self.makeTimelineRows(buildGroups(entries),columns:columns)
+        return Self.makeTimelineLayout(buildGroups(entries),columns:columns,headerHeight:headerH,tileHeight:tileHeight,gap:gap)
     }
-    private static func makeTimelineRows(_ groups:[(day:Date,title:String,entries:[MediaEntry])],columns:Int)->[TimelineRow]{
-        var out:[TimelineRow]=[]
-        out.reserveCapacity(groups.count*3)
-        for g in groups{
+    private static func makeTimelineLayout(_ groups:[(day:Date,title:String,entries:[MediaEntry])],columns:Int,headerHeight:CGFloat,tileHeight:CGFloat,gap:CGFloat)->TimelineLayout{
+        var rows:[TimelineRow]=[]
+        var ordered:[MediaEntry]=[]
+        var offsets:[CGFloat]=[]
+        var heights:[CGFloat]=[]
+        var rowMap:[String:Int]=[:]
+        let approxRows=groups.count*3
+        rows.reserveCapacity(approxRows);offsets.reserveCapacity(approxRows);heights.reserveCapacity(approxRows)
+        var y:CGFloat=0
+        for (gIdx,g) in groups.enumerated(){
+            if gIdx>0{y += max(8,gap+4)}
             let hID="day-\(Int64(g.day.timeIntervalSince1970))"
-            out.append(.header(TimelineHeader(id:hID,day:g.day,title:g.title,entries:g.entries)))
-            for r in OMPLibraryGridRow.make(g.entries,columns:columns){
-                out.append(.tiles(r))
+            rows.append(.header(TimelineHeader(id:hID,day:g.day,title:g.title,entries:g.entries)))
+            offsets.append(y);heights.append(headerHeight)
+            y += headerHeight+max(4,gap)
+            ordered.append(contentsOf:g.entries)
+            let tileRows=OMPLibraryGridRow.make(g.entries,columns:columns)
+            for (rIdx,r) in tileRows.enumerated(){
+                let idx=rows.count
+                rows.append(.tiles(r))
+                offsets.append(y);heights.append(tileHeight)
+                for item in r.entries{rowMap[item.id]=idx}
+                y += tileHeight + (rIdx+1<tileRows.count ? gap:0)
             }
         }
-        return out
+        return TimelineLayout(rows:rows,orderedEntries:ordered,headerHeight:headerHeight,tileHeight:tileHeight,gap:gap,
+                              offsets:offsets,heights:heights,totalHeight:max(0,y),entryRowIndex:rowMap)
     }
     func rowsForGrid(_ entries:[MediaEntry],key:OMPVisibleLibraryKey?,columns:Int)->[OMPLibraryGridRow]{
         guard let key else{return OMPLibraryGridRow.make(entries,columns:columns)}

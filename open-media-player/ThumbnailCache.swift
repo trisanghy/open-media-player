@@ -489,9 +489,28 @@ enum OMPThumbnailDisk {
     static func prune(){
         let keys:Set<URLResourceKey>=[.fileSizeKey,.contentModificationDateKey]
         let rows=(try? FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles])) ?? []
-        let sorted=rows.compactMap{u -> (URL,Int,Date)? in guard let v=try? u.resourceValues(forKeys:keys) else{return nil};return(u,v.fileSize ?? 0,v.contentModificationDate ?? .distantPast)}.sorted{$0.2>$1.2}
+        var groups:[String:(urls:[URL],size:Int,date:Date)]=[:]
+        for u in rows{
+            guard let v=try? u.resourceValues(forKeys:keys) else{continue}
+            let stem=u.deletingPathExtension().lastPathComponent
+            let sz=v.fileSize ?? 0
+            let dt=v.contentModificationDate ?? .distantPast
+            if var cur=groups[stem]{
+                cur.urls.append(u);cur.size+=sz;if dt>cur.date{cur.date=dt}
+                groups[stem]=cur
+            }else{
+                groups[stem]=([u],sz,dt)
+            }
+        }
+        let sorted=groups.values.sorted{$0.date>$1.date}
         var bytes=0
-        for (url,size,date) in sorted{bytes+=size;if bytes>512*1024*1024 || Date().timeIntervalSince(date)>45*86400{try? FileManager.default.removeItem(at:url)}}
+        let now=Date()
+        for entry in sorted{
+            bytes+=entry.size
+            if bytes>512*1024*1024 || now.timeIntervalSince(entry.date)>45*86400{
+                for u in entry.urls{try? FileManager.default.removeItem(at:u)}
+            }
+        }
     }
 }
 // Hover changes only the card under the pointer, not the whole library.
@@ -637,8 +656,8 @@ struct OMPMediaThumbnail:View,Equatable {
         localMisses.removeAll(keepingCapacity:true)
         coverStamps.removeAll(keepingCapacity:true)
     }
-    private static let maxForegroundLoads=12
-    private static let maxHeavyVideoLoads=3
+    private static let maxForegroundLoads=4
+    private static let maxHeavyVideoLoads=2
     @MainActor private static var activeLoads=0
     @MainActor private static var heavyVideoLoads=0
     @MainActor private static var heavyVideoWaiters:[(token:UUID,continuation:AsyncStream<Void>.Continuation)]=[]
@@ -745,7 +764,7 @@ struct OMPMediaThumbnail:View,Equatable {
                 idx-=1
             }
         }
-        if admitted<free,backgroundLoads<2,activeLoads+admitted<6,
+        if admitted<free,backgroundLoads==0,activeLoads+admitted<2,
            let index=slotWaiters.firstIndex(where:{$0.background}){
             ready.append(slotWaiters.remove(at:index))
         }
@@ -805,13 +824,13 @@ struct OMPMediaThumbnail:View,Equatable {
     @ViewBuilder private func thumbnailLayers(_ shown:NSImage?,durationLabel:String?)->some View{
         if Self.flatLayers{
             ZStack{
-                LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
-                    .frame(width:width,height:height)
                 if let image=shown{
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:width,height:height)
                         .id(ObjectIdentifier(image))
                 }else{
+                    LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                        .frame(width:width,height:height)
                     Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
                         .frame(width:width,height:height)
                 }
@@ -913,7 +932,7 @@ struct OMPMediaThumbnail:View,Equatable {
                 if let task=pending[id]{return (await task.value).value}
                 // Idle indexing never occupies all of the visible-cell slots.
             }
-            if activeLoads<maxForegroundLoads && (!background || (backgroundLoads<2 && activeLoads<6)){
+            if activeLoads<maxForegroundLoads && (!background || (backgroundLoads<1 && activeLoads<2)){
                 let generation=generations[id]
                 activeLoads+=1
                 if background{backgroundLoads+=1}
@@ -997,6 +1016,11 @@ struct OMPMediaThumbnail:View,Equatable {
         }
         // A corrupt cached JPEG must not become a permanent placeholder.
         let retryDecode=disk==nil || (disk?.jpeg != nil && found==nil)
+        // Tier-1/Tier-2/Disk cache hits display immediately during scroll; defer ONLY expensive
+        // cold source decodes (raw HEIC/48MP/AVAsset/VLC/QL) until trackpad scrolling settles.
+        if retryDecode,!background,OMPScrollActivity.busy{
+            guard await OMPScrollActivity.idle(),!Task.isCancelled,generations[id]==generation else{return(nil,nil)}
+        }
         if retryDecode,item.kind == .music {
             let url=item.url
             if found==nil,let cg=await Task.detached(priority:priority,operation:{

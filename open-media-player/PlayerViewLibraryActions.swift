@@ -479,7 +479,9 @@ extension PlayerView{
             photoFilmstripVisible=false
             return
         }
-        withAnimation(reduceMotion ? nil:.easeOut(duration:0.12)){photoFilmstripVisible=true}
+        if !photoFilmstripVisible{
+            withAnimation(reduceMotion ? nil:.easeOut(duration:0.12)){photoFilmstripVisible=true}
+        }
         photoFilmstripHide=Task{
             try? await Task.sleep(nanoseconds:650_000_000)
             guard !Task.isCancelled else{return}

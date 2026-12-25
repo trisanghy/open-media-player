@@ -99,7 +99,8 @@ extension PlayerState{
             if let cg=CGImageSourceCreateImageAtIndex(source,index,native as CFDictionary){return NSImage(cgImage:cg,size:.zero)}
         }
         var options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:limit,kCGImageSourceShouldCache:true,kCGImageSourceShouldCacheImmediately:true]
-        if heic,maxPixel != nil,largest>0{
+        // Hardware/DCT subsampling accelerates both HEIC and high-MP JPEG/PNG decodes 3-4x.
+        if maxPixel != nil,largest>0{
             if largest/8>=limit{options[kCGImageSourceSubsampleFactor]=8}
             else if largest/4>=limit{options[kCGImageSourceSubsampleFactor]=4}
             else if largest/2>=limit{options[kCGImageSourceSubsampleFactor]=2}
@@ -108,19 +109,33 @@ extension PlayerState{
         if heic{return nil}
         return fallbackData.flatMap{NSImage(data:$0)} ?? NSImage(contentsOf:url)
     }
-    func immediateHEICPreview(_ item:MediaEntry)->NSImage?{
-        guard Self.isHEICPhoto(item.url) else{return nil}
-        return photoDecodeCache.object(forKey:item.id as NSString) ?? OMPMediaThumbnail.cached(item.id)
-    }
     func openHEICPhotoProgressively(_ item:MediaEntry)->Bool{
-        guard item.url.isFileURL,Self.isHEICPhoto(item.url),!slideshowRunning,!castPhotoMode else{return false}
-        photoKeyboardTarget=item;photoRequestedAt=ProcessInfo.processInfo.systemUptime
-        if let native=photoNativeCache.object(forKey:item.id as NSString){
+        // Progressive zero-jank open for ALL local photos (JPEG, PNG, WebP, HEIC, TIFF):
+        // never call synchronous NSImage(contentsOf:) on the main thread.
+        guard item.url.isFileURL,!item.url.ompIsAndroidStream,!slideshowRunning,!castPhotoMode else{return false}
+        photoKeyboardEpoch=UUID()
+        photoKeyboardTarget=item;photoKeyboardPending=nil
+        photoFullTimer?.invalidate();photoFullTimer=nil;photoFullPending=nil
+        photoRequestedAt=ProcessInfo.processInfo.systemUptime
+        let key=item.id as NSString
+        if let native=photoNativeCache.object(forKey:key){
             displayKeyboardPhoto(item,image:native,native:true)
-        }else if let preview=immediateHEICPreview(item){
-            displayKeyboardPhoto(item,image:preview)
+            warmPhotoNeighbors(item)
+        }else if let decoded=photoDecodeCache.object(forKey:key){
+            displayKeyboardPhoto(item,image:decoded,native:false)
+            warmPhotoNeighbors(item)
         }else{
-            photo=nil;photoFullPending=item;runFullKeyboardPhoto()
+            if let thumb=OMPMediaThumbnail.cached(item.id){
+                photoKeyboardPresentedID=item.id
+                photo=thumb
+                if current?.id != item.id{current=item}
+                if status != "Photo"{status="Photo"}
+            }else{
+                photo=nil
+            }
+            photoKeyboardPending=item
+            runKeyboardPhotoDecode()
+            warmPhotoNeighbors(item)
         }
         return true
     }
@@ -152,7 +167,7 @@ extension PlayerState{
         let epoch=photoKeyboardEpoch
         photoForegroundQueue.async{[weak self] in
             let start=ProcessInfo.processInfo.systemUptime
-            let image=Self.decodedPhoto(item.url,maxPixel:1600)
+            let image=Self.decodedPhoto(item.url,maxPixel:2048)
             let ms=Int((ProcessInfo.processInfo.systemUptime-start)*1000)
             DispatchQueue.main.async{[weak self] in
                 guard let self else{return}
@@ -160,7 +175,10 @@ extension PlayerState{
                 self.debugEvent("photo-decode ext="+item.url.pathExtension.lowercased()+" stage=preview ms="+String(ms))
                 if let image{
                     self.photoDecodeCache.setObject(image,forKey:item.id as NSString,cost:self.photoPreviewCost(image))
-                    if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id,self.photoNativeCache.object(forKey:item.id as NSString)==nil{self.displayKeyboardPhoto(item,image:image)}
+                    if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id,self.photoNativeCache.object(forKey:item.id as NSString)==nil{
+                        self.displayKeyboardPhoto(item,image:image)
+                        self.warmPhotoNeighbors(item)
+                    }
                 }else if self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id{
                     self.photoKeyboardTarget=nil;self.status="Cannot open image";self.notePhotoInteraction()
                 }
@@ -173,7 +191,16 @@ extension PlayerState{
         guard !photoKeyHeld else{return}
         guard photoNativeCache.object(forKey:item.id as NSString)==nil else{return}
         if photoFullInFlightID==item.id,photoFullInFlightEpoch==photoKeyboardEpoch{return}
-        photoFullPending=item;runFullKeyboardPhoto()
+        // Settle 0.55s before decoding unscaled 48MP so clicking Next/arrows stays silky-smooth.
+        let epoch=photoKeyboardEpoch
+        let timer=Timer(timeInterval:0.55,repeats:false){[weak self] _ in
+            guard let self,self.photoKeyboardEpoch==epoch,self.photoKeyboardTarget?.id==item.id,!self.photoKeyHeld else{return}
+            self.photoFullTimer=nil
+            self.photoFullPending=item
+            self.runFullKeyboardPhoto()
+        }
+        photoFullTimer=timer
+        RunLoop.main.add(timer,forMode:.common)
     }
     func runFullKeyboardPhoto(){
         guard !photoFullBusy,let item=photoFullPending else{return}
@@ -246,13 +273,17 @@ extension PlayerState{
     func photoPreviewCost(_ image:NSImage)->Int{
         image.representations.map{max(1,$0.pixelsWide)*max(1,$0.pixelsHigh)*4}.max() ?? 4*1024*1024
     }
-    private func requestPhotoDecode(_ item:MediaEntry,maxPixel:Int=1600){
+    private func requestPhotoDecode(_ item:MediaEntry,maxPixel:Int=2048,neighborEpoch:UInt64?=nil){
         guard item.kind == .photos,item.url.isFileURL || item.url.ompIsAndroidStream else{return}
         let key=item.id
         let maxPending=slideshowRunning ? 8:6
         guard cachedPhotoImage(item)==nil,photoDecodePending.count<maxPending,photoDecodePending.insert(key).inserted else{return}
         let url=item.url
         photoDecodeQueue.async{[weak self] in
+            if let expected=neighborEpoch,self?.currentPhotoNeighborEpoch() != expected{
+                DispatchQueue.main.async{[weak self] in self?.photoDecodePending.remove(key)}
+                return
+            }
             let decoded=Self.decodedPhoto(url,maxPixel:maxPixel)
             DispatchQueue.main.async{[weak self] in
                 guard let self else{return}
@@ -277,16 +308,17 @@ extension PlayerState{
         }
     }
     func warmPhotoNeighbors(_ item:MediaEntry,direction:Int=1){
-        guard item.kind == .photos,!photoFullBusy,!photoKeyboardBusy else{return}
+        guard item.kind == .photos else{return}
+        let epoch=bumpPhotoNeighborEpoch()
         let rows=(slideshowRunning && !slideshowRows.isEmpty) ? slideshowRows : navigationList(item).filter{$0.kind == .photos}
         guard let index=rows.firstIndex(where:{$0.id==item.id}) else{return}
-        let offsets=slideshowRunning ? [direction,direction*2,direction*3,direction*4,direction*5,-direction] : [direction,-direction,direction*2]
+        let offsets=slideshowRunning ? [direction,direction*2,direction*3,direction*4,-direction] : [direction,direction*2,-direction,direction*3]
         for offset in offsets{
             var i=index+offset
             if !rows.indices.contains(i){guard (slideshowRunning ? slideshowLoop : repeatMode == .all),!rows.isEmpty else{continue};i=(i%rows.count+rows.count)%rows.count}
             let target=rows[i]
             guard target.id != item.id else{continue}
-            requestPhotoDecode(target)
+            requestPhotoDecode(target,neighborEpoch:epoch)
         }
     }
     func preserveMusicForPhotos(){
@@ -416,7 +448,47 @@ extension PlayerState{
             warmSlideshowNeighbors()
         }else{
             warmPhotoNeighbors(current)
+            prewarmSlideshowPortraitFlags()
             prepareSlideshowFrame();warmSlideshowNeighbors();armSlideshow()
+        }
+    }
+    private func prewarmSlideshowPortraitFlags(){
+        let snapshot=slideshowRows
+        let epoch=slideshowEpoch
+        let known=Set(slideshowPortraitCache.keys)
+        // Run on a detached background task so EXIF probes never block photoDecodeQueue.
+        Task.detached(priority:.background){[weak self] in
+            var discovered:[String:Bool]=[:]
+            discovered.reserveCapacity(min(snapshot.count,512))
+            for entry in snapshot where entry.kind == .photos && entry.url.isFileURL && !entry.url.ompIsAndroidStream && !known.contains(entry.id){
+                if let source=CGImageSourceCreateWithURL(entry.url as CFURL,nil),
+                   let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [String:Any],
+                   let w=props[kCGImagePropertyPixelWidth as String] as? NSNumber,
+                   let h=props[kCGImagePropertyPixelHeight as String] as? NSNumber{
+                    let ori=(props[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
+                    discovered[entry.id]=LibraryTools.portraitPhoto(width:w.doubleValue,height:h.doubleValue,orientation:ori)
+                }
+            }
+            guard !discovered.isEmpty else{return}
+            let batch=discovered
+            await MainActor.run{
+                guard let self,self.slideshowRunning,self.slideshowEpoch==epoch else{return}
+                for (k,v) in batch where self.slideshowPortraitCache[k]==nil{
+                    self.slideshowPortraitCache[k]=v
+                }
+            }
+        }
+    }
+    func boundedNextPortraitIndex(after index:Int)->Int?{
+        let count=slideshowRows.count
+        var uncachedProbes=0
+        return LibraryTools.nextPortraitIndex(after:index,count:count){idx in
+            let row=slideshowRows[idx]
+            guard row.kind == .photos else{return false}
+            if let cached=slideshowPortraitCache[row.id]{return cached}
+            guard uncachedProbes<16 else{return false}
+            uncachedProbes+=1
+            return isPortrait(row)
         }
     }
     func isPortrait(_ entry:MediaEntry)->Bool{
@@ -508,7 +580,7 @@ extension PlayerState{
             return
         }
         let next=slideshowIndex+1
-        guard let match=LibraryTools.nextPortraitIndex(after:slideshowIndex,count:slideshowRows.count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}) else{
+        guard let match=boundedNextPortraitIndex(after:slideshowIndex) else{
             if slideshowCompanion != nil{slideshowCompanion=nil}
             if slideshowFrameSpan != 1{slideshowFrameSpan=1}
             slideshowPairedStartIndex=nil
@@ -524,7 +596,7 @@ extension PlayerState{
             if url.isFileURL,!url.ompIsAndroidStream,!slideshowPrefetchPending.contains(key){
                 slideshowPrefetchPending.insert(key)
                 photoDecodeQueue.async{[weak self] in
-                    let img=Self.decodedPhoto(url,maxPixel:2560)
+                    let img=Self.decodedPhoto(url,maxPixel:2048)
                     DispatchQueue.main.async{[weak self] in
                         guard let self else{return}
                         self.slideshowPrefetchPending.remove(key)
@@ -563,7 +635,7 @@ extension PlayerState{
         if slideshowPairPortraits{
             let probeStart=min(count-1,slideshowIndex+slideshowFrameSpan)
             if slideshowRows.indices.contains(probeStart),
-               let pMatch=LibraryTools.nextPortraitIndex(after:probeStart,count:count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}),
+               let pMatch=boundedNextPortraitIndex(after:probeStart),
                !indices.contains(pMatch){
                 indices.append(pMatch)
             }
@@ -577,7 +649,7 @@ extension PlayerState{
                   slideshowPrefetchPending.insert(item.id).inserted else{continue}
             let url=item.url,key=item.id
             photoDecodeQueue.async{[weak self] in
-                let img=Self.decodedPhoto(url,maxPixel:2560)
+                let img=Self.decodedPhoto(url,maxPixel:2048)
                 DispatchQueue.main.async{[weak self] in
                     guard let self else{return}
                     self.slideshowPrefetchPending.remove(key)
@@ -709,7 +781,7 @@ extension PlayerState{
             let returningFromVideo=current?.kind == .video
             var companionSpec:(match:Int,entry:MediaEntry)?=nil
             if slideshowPairPortraits,isPortrait(target),
-               let match=LibraryTools.nextPortraitIndex(after:i,count:count,isPortrait:{slideshowRows[$0].kind == .photos && isPortrait(slideshowRows[$0])}),
+               let match=boundedNextPortraitIndex(after:i),
                slideshowRows[match].url.isFileURL,!slideshowRows[match].url.ompIsAndroidStream{
                 companionSpec=(match,slideshowRows[match])
             }
@@ -728,12 +800,12 @@ extension PlayerState{
             let compURL=companionSpec?.entry.url
             let compKey=companionSpec?.entry.id
             photoForegroundQueue.async{[weak self] in
-                let decodedPrimary=cachedPrimary ?? Self.decodedPhoto(url,maxPixel:2560) ?? NSImage(contentsOf:url)
+                let decodedPrimary=cachedPrimary ?? Self.decodedPhoto(url,maxPixel:2048) ?? NSImage(contentsOf:url)
                 let decodedCompanion:NSImage?
                 if let cachedCompanion{
                     decodedCompanion=cachedCompanion
                 }else if let compURL{
-                    decodedCompanion=Self.decodedPhoto(compURL,maxPixel:2560) ?? NSImage(contentsOf:compURL)
+                    decodedCompanion=Self.decodedPhoto(compURL,maxPixel:2048) ?? NSImage(contentsOf:compURL)
                 }else{
                     decodedCompanion=nil
                 }

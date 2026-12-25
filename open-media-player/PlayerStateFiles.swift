@@ -297,6 +297,11 @@ extension PlayerState{
             for item in entries where item.kind == .music || item.kind == .video || item.kind == .photos {
                 guard !Task.isCancelled,let self,self.localPresentationVisible,
                       self.current?.kind != .video,self.current?.kind != .streams else{return}
+                // Yield completely while viewing photos or running a slideshow so full-photo decodes have zero contention.
+                while !Task.isCancelled && (self.slideshowRunning || self.current?.kind == .photos || self.photoKeyboardBusy || self.photoFullBusy){
+                    try? await Task.sleep(nanoseconds:350_000_000)
+                }
+                guard !Task.isCancelled else{return}
                 _=await OMPMediaThumbnail.prepare(item,knownFacts:facts[item.id],background:true)
                 try? await Task.sleep(nanoseconds:15_000_000)
             }

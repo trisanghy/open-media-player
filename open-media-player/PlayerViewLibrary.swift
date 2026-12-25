@@ -183,11 +183,14 @@ extension PlayerView{
     func mediaTile(_ item:MediaEntry,geometry:LibraryGridGeometry,style:LibraryCellStyle)->some View {
         let selected=style.selectedIDs.contains(item.id)
         let favorite=style.favoriteIDs.contains(item.id)
-        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:style.dense ? "":libraryCellDetail(item,streamTitle:style.streamTitle),accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense,fixedGridLayout:OMPLibraryCellLayoutEngine.fixed && libraryLayoutDirection == .leftToRight,squareTile:geometry.square)
+        let isSquareMedia=geometry.square && (item.kind == .photos || item.kind == .video)
+        let eagerDetail=(style.dense || isSquareMedia) ? "":libraryCellDetail(item,streamTitle:style.streamTitle)
+        let label=OMPLibraryCellLabel(item:item,title:state.mediaDisplay(item),detail:eagerDetail,accent:style.accent,online:style.online,revision:state.artworkRevision(item.id),thumbWidth:geometry.thumbWidth,thumbHeight:geometry.thumbHeight,grid:true,dense:style.dense,fixedGridLayout:OMPLibraryCellLayoutEngine.fixed && libraryLayoutDirection == .leftToRight,squareTile:geometry.square)
         return OMPLibraryGridTile(label:label,width:geometry.width,height:geometry.tileHeight,padding:geometry.padding,
             selected:selected,keyboardSelected:style.keyboardID==item.id,favorite:favorite,accent:style.accent,
             fill:selected ? style.selectedFill:style.normalFill,effectsEnabled:style.effects,favoriteTitle:style.favoriteTitle,
             anySelected:!style.selectedIDs.isEmpty,
+            hoverDetail:(!style.dense && isSquareMedia) ? {libraryCellDetail(item,streamTitle:style.streamTitle)}:nil,
             onToggleSelect:{selectMedia(item)},
             dragURLs:{dragURLsForItem(item)},
             open:{handleLibraryItemClick(item)},toggleFavorite:{state.toggleFavorite(item)},menu:{AnyView(songMenu(item))})
@@ -497,6 +500,33 @@ extension PlayerView{
             }.buttonStyle(OMPSidebarActionStyle(prominent:true)).disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
         }.padding(22).frame(width:440)
     }
+    func timelineHeaderBar(_ group:OMPFileFacts.TimelineHeader,accent cardAccent:Color,selectedIDs:Set<String>)->some View{
+        let allSelected = !group.entries.isEmpty && group.entries.allSatisfy{selectedIDs.contains($0.id)}
+        return HStack(spacing:8){
+            Button{toggleDayGroupSelection(TimelineDayGroup(day:group.day,title:group.title,entries:group.entries))}label:{
+                ZStack{
+                    Circle()
+                        .fill(allSelected ? cardAccent : Color.clear)
+                        .frame(width:18,height:18)
+                    Circle()
+                        .strokeBorder(allSelected ? cardAccent : Color.secondary.opacity(0.65),lineWidth:1.5)
+                        .frame(width:18,height:18)
+                    if allSelected{
+                        Image(systemName:"checkmark")
+                            .font(.system(size:9,weight:.bold))
+                            .foregroundStyle(.white)
+                    }
+                }.frame(width:22,height:22).contentShape(Circle())
+            }.buttonStyle(.plain)
+            Text(group.title)
+                .font(.system(size:13,weight:.semibold))
+                .foregroundStyle(.primary)
+            Spacer(minLength:0)
+            Text(uiLanguage == "vi" ? "• \(group.entries.count) mục" : "• \(group.entries.count) items")
+                .font(.system(size:12))
+                .foregroundStyle(.secondary)
+        }
+    }
     var homePanel:some View {
         let _=state.recordStartupElapsed("startup_library_panel_elapsed_ms")
         let rows=visible
@@ -544,10 +574,11 @@ extension PlayerView{
             let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense,square:true)
-            let timelineRows=(grid && libraryGroupByDate && !rows.isEmpty) ? fileFacts.rowsForTimeline(rows,key:capturedGridKey,columns:columns,language:uiLanguage){entries in
+            let timelineLayout:(OMPFileFacts.TimelineLayout)?=(grid && libraryGroupByDate && !rows.isEmpty) ? fileFacts.layoutForTimeline(rows,key:capturedGridKey,columns:columns,tileHeight:cellGeometry.tileHeight,gap:gap,language:uiLanguage){entries in
                 timelineDayGroups(entries).map{(day:$0.day,title:$0.title,entries:$0.entries)}
-            }:[]
-            let useTimeline = !timelineRows.isEmpty
+            }:nil
+            let useTimeline = !(timelineLayout?.rows.isEmpty ?? true)
+            let recycledTimeline = useTimeline && nativeFixedGrid && OMPLibraryGridEngine.recycledEnabled
             let gridRows=(grid && !useTimeline && (!nativeFixedGrid || virtualGrid)) ? fileFacts.rowsForGrid(rows,key:capturedGridKey,columns:columns):[]
             let rowWidth=CGFloat(columns)*width+CGFloat(columns-1)*gap
             ScrollViewReader{proxy in
@@ -555,38 +586,23 @@ extension PlayerView{
                     let _=state.recordStartupElapsed("startup_library_roster_elapsed_ms")
                     // List items retain their original identity. Grid rows have
                     // their own stable scroll target; each cell retains MediaEntry.id.
-                    if useTimeline{
+                    if let tLayout=timelineLayout,recycledTimeline{
+                        OMPRecycledTimelineGrid(layout:tLayout,contextKey:scrollKey+"|tl",
+                            keyboardRow:keyboardItemID.flatMap{tLayout.entryRowIndex[$0]},
+                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,
+                            dragURLsForItem:{dragURLsForItem($0)},
+                            headerView:{hdr in timelineHeaderBar(hdr,accent:cardAccent,selectedIDs:style.selectedIDs)},
+                            tileView:{item in mediaTile(item,geometry:cellGeometry,style:style)})
+                            .frame(width:rowWidth,height:tLayout.totalHeight)
+                            .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
+                    }else if let tLayout=timelineLayout,useTimeline{
                         LazyVStack(alignment:.leading,spacing:gap){
-                            ForEach(timelineRows){tRow in
+                            ForEach(tLayout.rows){tRow in
                                 switch tRow{
                                 case .header(let group):
-                                    let allSelected = !group.entries.isEmpty && group.entries.allSatisfy{style.selectedIDs.contains($0.id)}
-                                    HStack(spacing:8){
-                                        Button{toggleDayGroupSelection(TimelineDayGroup(day:group.day,title:group.title,entries:group.entries))}label:{
-                                            ZStack{
-                                                Circle()
-                                                    .fill(allSelected ? cardAccent : Color.clear)
-                                                    .frame(width:18,height:18)
-                                                Circle()
-                                                    .strokeBorder(allSelected ? cardAccent : Color.secondary.opacity(0.65),lineWidth:1.5)
-                                                    .frame(width:18,height:18)
-                                                if allSelected{
-                                                    Image(systemName:"checkmark")
-                                                        .font(.system(size:9,weight:.bold))
-                                                        .foregroundStyle(.white)
-                                                }
-                                            }.frame(width:22,height:22).contentShape(Circle())
-                                        }.buttonStyle(.plain)
-                                        Text(group.title)
-                                            .font(.system(size:13,weight:.semibold))
-                                            .foregroundStyle(.primary)
-                                        Spacer(minLength:0)
-                                        Text(uiLanguage == "vi" ? "• \(group.entries.count) mục" : "• \(group.entries.count) items")
-                                            .font(.system(size:12))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .padding(.top,6).padding(.bottom,2)
-                                    .frame(width:rowWidth,alignment:.leading)
+                                    timelineHeaderBar(group,accent:cardAccent,selectedIDs:style.selectedIDs)
+                                        .padding(.top,6).padding(.bottom,2)
+                                        .frame(width:rowWidth,alignment:.leading)
                                 case .tiles(let row):
                                     if #available(macOS 13.0,*),libraryLayoutDirection == .leftToRight{
                                         OMPFixedLibraryGridRowLayout(tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,spacing:gap){
@@ -603,7 +619,8 @@ extension PlayerView{
                     }else if virtualGrid && OMPLibraryGridEngine.recycledEnabled{
                         OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
                             keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
-                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height){item in
+                            tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height,
+                            dragURLsForItem:{dragURLsForItem($0)}){item in
                             mediaTile(item,geometry:cellGeometry,style:style)
                         }.frame(width:rowWidth,height:max(0,CGFloat(gridRows.count)*(cellGeometry.tileHeight+gap)-gap))
                             .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
@@ -640,13 +657,11 @@ extension PlayerView{
                         .background(OMPLibraryScrollMemory(key:scrollKey,ready:!rows.isEmpty).frame(width:0,height:0).allowsHitTesting(false))
                 }
                 .onChange(of:keyboardItemID){id in
-                    guard let id,(!virtualGrid || useTimeline) else{return}
+                    guard let id,!recycledTimeline,(!virtualGrid || useTimeline) else{return}
                     let target:String
-                    if useTimeline{
-                        target=timelineRows.compactMap{tRow -> String? in
-                            if case .tiles(let r)=tRow,r.entries.contains(where:{$0.id==id}){return r.id}
-                            return nil
-                        }.first ?? id
+                    if let tLayout=timelineLayout,useTimeline{
+                        if let rIdx=tLayout.entryRowIndex[id],rIdx<tLayout.rows.count{target=tLayout.rows[rIdx].id}
+                        else{target=id}
                     }else if grid && !nativeFixedGrid,let index=rows.firstIndex(where:{$0.id==id}){
                         target=OMPLibraryGridRow.identity(rows[(index/columns)*columns])
                     }else{target=id}

@@ -238,8 +238,8 @@ extension PlayerState{
         if casting,castPhotoMode != (item.kind == .photos){disconnectCast(resumeLocal:item.kind == .photos)}
         if item.kind == .photos{
             preserveMusicForPhotos()
-            if current?.kind == .photos || photoMusic != nil{
-                // Viewing and advancing photos must never reset the audio decoder.
+            if current?.kind == .photos || photoMusic != nil || (current==nil && !player.isPlaying && player.media==nil){
+                // Viewing and advancing photos must never reset or spin up VLC.
                 enrichmentTask?.cancel();subtitleTask?.cancel()
                 current=item
                 playing=false;elapsed=0;duration=0;pendingResume=nil
@@ -247,7 +247,7 @@ extension PlayerState{
                     photo=photoImage(item)
                     status=photo == nil ? (item.url.ompIsAndroidStream ? "Opening media…":"Cannot open image"):"Photo"
                     notePhotoInteraction()
-                    if item.url.ompIsAndroidStream{warmPhotoNeighbors(item)}
+                    warmPhotoNeighbors(item)
                 }
                 if castPhotoMode && !slideshowRunning{sendCastPhoto()}
                 return
