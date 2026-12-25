@@ -1,0 +1,1 @@
+b18699a4c0f70ee0278413e57a3bae613997cff16ff097634fb0400a9655e1b6  OpenMediaPlayer-mac-arm64.dmg
