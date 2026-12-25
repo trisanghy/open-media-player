@@ -125,7 +125,7 @@ extension PlayerView{
         OMPViewportGestureProbe(enabled:true,handle:{event,_,_ in handleLibraryDensity(event)}).allowsHitTesting(false)
     }
     var libraryScrollKey:String{
-        String(describing:[section,mediaFilter,folderFilter,gridView ? "grid":"list",mediaSort,mediaSortDescending ? "desc":"asc",query])
+        String(describing:[section,mediaFilter,folderFilter,gridView ? "grid":"list",libraryGroupByDate ? "days":"flat",mediaSort,mediaSortDescending ? "desc":"asc",query])
     }
     var iptvLocalFiles:[MediaEntry]{
         let scanned=state.library.filter{$0.kind == .playlists && state.isVisibleInLibrary($0)}
@@ -345,7 +345,7 @@ extension PlayerView{
         }
     }
     var preferredSlideshowEffect:String{slideshowEffect.isEmpty ? (slideshowFade ? "fade":"none"):slideshowEffect}
-    var slideshowEffectBinding:Binding<String>{Binding(get:{preferredSlideshowEffect},set:{slideshowEffect=$0})}
+    var slideshowEffectBinding:Binding<String>{Binding(get:{preferredSlideshowEffect},set:{slideshowEffect=$0;if state.slideshowRunning{state.slideshowEffectPreference=$0}})}
     var slideshowEffectLabels:[String:String]{[
         "none":"No transition","fade":"Crossfade","ken-burns":"Ken Burns","reflections":"Reflections",
         "slide-left":"Slide left","slide-right":"Slide right",

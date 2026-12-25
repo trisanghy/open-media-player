@@ -298,8 +298,9 @@ extension PlayerView{
         static let enFull:DateFormatter={let f=DateFormatter();f.locale=Locale(identifier:"en_US_POSIX");f.dateFormat="EEEE, MMM d, yyyy";return f}()
     }
     func timelineDayLabel(_ day:Date)->String{
-        let cal=Calendar.current
         let vi = uiLanguage == "vi"
+        if day <= Date(timeIntervalSince1970:-2_208_988_800){return vi ? "Khác":"Other"}
+        let cal=Calendar.current
         let shortDF = vi ? TimelineFormatters.viShort : TimelineFormatters.enShort
         if cal.isDateInToday(day){
             return (vi ? "Hôm nay, ":"Today, ")+shortDF.string(from:day)
@@ -315,17 +316,22 @@ extension PlayerView{
         let cal=Calendar.current
         var buckets:[Date:[MediaEntry]]=[:]
         for item in rows{
-            let day=cal.startOfDay(for:mediaFileDate(item))
+            let rawDate=mediaFileDate(item)
+            let day=rawDate == .distantPast ? Date.distantPast : cal.startOfDay(for:rawDate)
             buckets[day,default:[]].append(item)
         }
         let ascending = (mediaSort == "Date modified" && !mediaSortDescending)
-        let sortedDays=buckets.keys.sorted{ascending ? ($0 < $1):($0 > $1)}
+        let sortedDays=buckets.keys.sorted{a,b in
+            if a == .distantPast{return false}
+            if b == .distantPast{return true}
+            return ascending ? (a < b):(a > b)
+        }
         return sortedDays.map{day in
             TimelineDayGroup(day:day,title:timelineDayLabel(day),entries:buckets[day] ?? [])
         }
     }
     func timelineDisplayedOrder(_ rows:[MediaEntry])->[MediaEntry]{
-        guard gridView && libraryGroupByDate,!rows.isEmpty else{return rows}
+        guard gridView && libraryGroupByDate && section != "streams",!rows.isEmpty,rows.contains(where:{$0.url.isFileURL}) else{return rows}
         let key=(section=="playlists" || section=="streams") ? nil:fileFacts.visibleKey
         return fileFacts.cachedTimelineOrder(rows,key:key){entries in
             timelineDayGroups(entries).map{(day:$0.day,title:$0.title,entries:$0.entries)}
@@ -457,7 +463,7 @@ extension PlayerView{
         changeSection(list[max(0,min(list.count-1,index+direction))])
     }
     func moveItem(_ direction:Int) {
-        let list=visible
+        let list=timelineDisplayedOrder(visible)
         guard !list.isEmpty else{return}
         let index=list.firstIndex(where:{$0.id==keyboardItemID}) ?? list.firstIndex(where:{$0.id==state.current?.id})
         let target=index.map{max(0,min(list.count-1,$0+direction))} ?? (direction>0 ? 0:list.count-1)
@@ -465,9 +471,10 @@ extension PlayerView{
         keyboardItemID=list[target].id
     }
     func playSelected() {
-        if let item=visible.first(where:{$0.id==keyboardItemID}) ?? visible.first {
+        let list=timelineDisplayedOrder(visible)
+        if let item=list.first(where:{$0.id==keyboardItemID}) ?? list.first {
             keyboardItemID=item.id
-            if isListManager{managePlay(item)}else if browsing{openMediaSelection(item)}else{state.select(item,context:visible)}
+            if isListManager{managePlay(item)}else if browsing{openMediaSelection(item)}else{state.select(item,context:list)}
         }else if state.current != nil { state.toggle() }
     }
     func exitContentFullscreenWithEscape()->Bool {
@@ -544,6 +551,10 @@ extension PlayerView{
     // Fullscreen exit and return to the library are separate key presses.
     func navigateEscape()->Bool{
         guard !viewportModalOpen,!showIPTVFolders else{return false}
+        if browsing,!selectedMedia.isEmpty{
+            clearMediaSelection()
+            return true
+        }
         if exitContentFullscreenWithEscape(){
             arrowPlayback.cancel()
             return true
@@ -628,6 +639,15 @@ extension PlayerView{
             return true
         }
         let modifiers=event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if browsing,!viewportModalOpen,!showIPTVFolders,!showRecommendationsPanel,
+           modifiers == .command,event.keyCode == 0{
+            let ordered=timelineDisplayedOrder(visible)
+            if !ordered.isEmpty{
+                selectedMedia=Set(ordered.map(\.id))
+                selectionAnchor=ordered.last?.id
+                return true
+            }
+        }
         guard !modifiers.contains(.command),!modifiers.contains(.control),!modifiers.contains(.shift) else{return false}
         if videoFullscreen{wakeFullscreen()}
         if musicFullscreen{wakeMusicControls()}

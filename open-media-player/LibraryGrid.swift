@@ -222,6 +222,7 @@ final class OMPNativeLibraryDragCoordinator:NSObject,NSDraggingSource{
     private struct SurfaceEntry{
         weak var view:NSView?
         let hit:(NSPoint)->(itemID:String,urls:[URL])?
+        let onEmptyClick:(()->Void)?
     }
     private var surfaces:[ObjectIdentifier:SurfaceEntry]=[:]
     private var hoveredItemID:String?
@@ -234,8 +235,8 @@ final class OMPNativeLibraryDragCoordinator:NSObject,NSDraggingSource{
     private var downWindowPoint:NSPoint = .zero
     private var didStartDrag=false
 
-    func registerSurface(_ view:NSView,hit:@escaping (NSPoint)->(itemID:String,urls:[URL])?){
-        surfaces[ObjectIdentifier(view)]=SurfaceEntry(view:view,hit:hit)
+    func registerSurface(_ view:NSView,onEmptyClick:(()->Void)?=nil,hit:@escaping (NSPoint)->(itemID:String,urls:[URL])?){
+        surfaces[ObjectIdentifier(view)]=SurfaceEntry(view:view,hit:hit,onEmptyClick:onEmptyClick)
         ensureMonitor()
     }
     func unregisterSurface(_ view:NSView){
@@ -266,7 +267,13 @@ final class OMPNativeLibraryDragCoordinator:NSObject,NSDraggingSource{
             candidateItemID=nil;candidateURLs=nil;dragAnchorView=nil;didStartDrag=false
             guard let win=event.window else{return event}
             let loc=event.locationInWindow
+            // Never hijack dragging the scrollbar thumb, sliders, or text selection.
+            if let hitView=win.contentView?.hitTest(loc),
+               hitView is NSScroller || hitView is NSSlider || hitView is NSTextView || hitView is NSTextField{
+                return event
+            }
             // 1. Registered recycled grid / timeline surfaces: exact geometric hit-test.
+            var emptyClickHandler:(()->Void)?=nil
             for (key,entry) in surfaces{
                 guard let view=entry.view else{surfaces.removeValue(forKey:key);continue}
                 guard view.window === win,!view.isHiddenOrHasHiddenAncestor else{continue}
@@ -275,14 +282,24 @@ final class OMPNativeLibraryDragCoordinator:NSObject,NSDraggingSource{
                     guard clip.bounds.contains(clipPt) else{continue}
                 }
                 let pt=view.convert(loc,from:nil)
-                if view.bounds.contains(pt),let matched=entry.hit(pt){
-                    dragAnchorView=view
-                    candidateItemID=matched.itemID
-                    let fixed=matched.urls
-                    candidateURLs={fixed}
-                    downWindowPoint=loc
-                    return event
+                if view.bounds.contains(pt){
+                    if let matched=entry.hit(pt){
+                        dragAnchorView=view
+                        candidateItemID=matched.itemID
+                        let fixed=matched.urls
+                        candidateURLs={fixed}
+                        downWindowPoint=loc
+                        return event
+                    }
+                    emptyClickHandler=entry.onEmptyClick
+                }else if let clip=view.enclosingScrollView?.contentView,clip.bounds.contains(clip.convert(loc,from:nil)){
+                    emptyClickHandler=entry.onEmptyClick
                 }
+            }
+            if let emptyClickHandler,
+               event.modifierFlags.intersection([.command,.control,.shift]).isEmpty{
+                DispatchQueue.main.async{emptyClickHandler()}
+                return event
             }
             // 2. Fallback to hovered cell (List View / small non-virtualized grid) in the same window.
             if hoveredWindow === win,!OMPScrollActivity.busy,
@@ -484,6 +501,9 @@ struct OMPLibraryGridTile:View{
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
                 else if hovered{hovered=false}
             }
+            .onDisappear{
+                OMPNativeLibraryDragCoordinator.shared.noteHover(inside:false,itemID:label.item.id,urls:nil)
+            }
     }
 }
 struct OMPLibraryListCell:View{
@@ -532,6 +552,9 @@ struct OMPLibraryListCell:View{
                 OMPNativeLibraryDragCoordinator.shared.noteHover(inside:inside,itemID:label.item.id,urls:dragURLs)
                 if inside{if !hovered,!OMPScrollActivity.busy{hovered=true}}
                 else if hovered{hovered=false}
+            }
+            .onDisappear{
+                OMPNativeLibraryDragCoordinator.shared.noteHover(inside:false,itemID:label.item.id,urls:nil)
             }
     }
 }
@@ -913,6 +936,7 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
     let gap:CGFloat
     let viewportHeight:CGFloat
     var dragURLsForItem:((MediaEntry)->[URL])?=nil
+    var onEmptyClick:(()->Void)?=nil
     let tile:(MediaEntry)->Tile
     var total:CGFloat{rows.isEmpty ? 0:CGFloat(rows.count)*(tileHeight+gap)-gap}
     final class Surface:NSView{
@@ -981,8 +1005,9 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             }
             let rowsCopy=value.rows,tW=value.tileWidth,tH=value.tileHeight,g=value.gap,p=nextPitch
             let dragProvider=value.dragURLsForItem
+            let emptyClick=value.onEmptyClick
             if let dragProvider{
-                OMPNativeLibraryDragCoordinator.shared.registerSurface(self){pt in
+                OMPNativeLibraryDragCoordinator.shared.registerSurface(self,onEmptyClick:emptyClick){pt in
                     let rIdx=Int(floor(pt.y/max(1,p)))
                     guard rIdx>=0,rIdx<rowsCopy.count else{return nil}
                     let localY=pt.y-CGFloat(rIdx)*p
@@ -1259,6 +1284,7 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
     let rowWidth:CGFloat
     let gap:CGFloat
     var dragURLsForItem:((MediaEntry)->[URL])?=nil
+    var onEmptyClick:(()->Void)?=nil
     let headerView:(OMPFileFacts.TimelineHeader)->Header
     let tileView:(MediaEntry)->Tile
 
@@ -1328,13 +1354,16 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                     .transaction{tx in tx.animation=nil;tx.disablesAnimations=true})
             }
             let snap=value.layout
+            let emptyClick=value.onEmptyClick
             if let dragProvider=value.dragURLsForItem{
-                OMPNativeLibraryDragCoordinator.shared.registerSurface(self){pt in
+                OMPNativeLibraryDragCoordinator.shared.registerSurface(self,onEmptyClick:emptyClick){pt in
                     guard !snap.rows.isEmpty else{return nil}
                     let rIdx=snap.firstRow(at:pt.y)
                     guard rIdx>=0,rIdx<snap.rows.count else{return nil}
                     let top=snap.offsets[rIdx],h=snap.heights[rIdx]
                     guard pt.y>=top,pt.y<=top+h else{return nil}
+                    // Header row owns its own day-select button — do not treat header clicks as empty clicks.
+                    if case .header=snap.rows[rIdx]{return (itemID:"",urls:[])}
                     guard case .tiles(let row)=snap.rows[rIdx] else{return nil}
                     let stepX=max(1,tW+g)
                     let cIdx=Int(floor(pt.x/stepX))

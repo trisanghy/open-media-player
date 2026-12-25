@@ -569,6 +569,7 @@ struct OMPNativeSlideshowStage:NSViewRepresentable{
                 bl.contentsScale=backingScale
                 bl.bounds=c.card.bounds
                 bl.position=CGPoint(x:c.card.bounds.midX,y:c.card.bounds.midY)
+                bl.transform=c.imageLayer.presentation()?.transform ?? c.imageLayer.transform
                 bl.opacity=0
                 c.card.addSublayer(bl)
                 c.blurLayer=bl

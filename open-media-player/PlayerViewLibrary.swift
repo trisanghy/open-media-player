@@ -574,7 +574,8 @@ extension PlayerView{
             let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense,square:true)
-            let timelineLayout:(OMPFileFacts.TimelineLayout)?=(grid && libraryGroupByDate && !rows.isEmpty) ? fileFacts.layoutForTimeline(rows,key:capturedGridKey,columns:columns,tileHeight:cellGeometry.tileHeight,gap:gap,language:uiLanguage){entries in
+            let timelineEligible = grid && libraryGroupByDate && section != "streams" && !rows.isEmpty && rows.contains(where:{$0.url.isFileURL})
+            let timelineLayout:(OMPFileFacts.TimelineLayout)?=timelineEligible ? fileFacts.layoutForTimeline(rows,key:capturedGridKey,columns:columns,tileHeight:cellGeometry.tileHeight,gap:gap,language:uiLanguage){entries in
                 timelineDayGroups(entries).map{(day:$0.day,title:$0.title,entries:$0.entries)}
             }:nil
             let useTimeline = !(timelineLayout?.rows.isEmpty ?? true)
@@ -591,6 +592,7 @@ extension PlayerView{
                             keyboardRow:keyboardItemID.flatMap{tLayout.entryRowIndex[$0]},
                             tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,
                             dragURLsForItem:{dragURLsForItem($0)},
+                            onEmptyClick:{if !selectedMedia.isEmpty{clearMediaSelection()}},
                             headerView:{hdr in timelineHeaderBar(hdr,accent:cardAccent,selectedIDs:style.selectedIDs)},
                             tileView:{item in mediaTile(item,geometry:cellGeometry,style:style)})
                             .frame(width:rowWidth,height:tLayout.totalHeight)
@@ -620,7 +622,8 @@ extension PlayerView{
                         OMPRecycledGrid(rows:gridRows,contextKey:scrollKey,
                             keyboardRow:keyboardItemID.flatMap{id in rows.firstIndex(where:{$0.id==id}).map{$0/columns}},
                             tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,viewportHeight:geo.size.height,
-                            dragURLsForItem:{dragURLsForItem($0)}){item in
+                            dragURLsForItem:{dragURLsForItem($0)},
+                            onEmptyClick:{if !selectedMedia.isEmpty{clearMediaSelection()}}){item in
                             mediaTile(item,geometry:cellGeometry,style:style)
                         }.frame(width:rowWidth,height:max(0,CGFloat(gridRows.count)*(cellGeometry.tileHeight+gap)-gap))
                             .frame(maxWidth:.infinity).padding(.horizontal,12).padding(.vertical,8)
