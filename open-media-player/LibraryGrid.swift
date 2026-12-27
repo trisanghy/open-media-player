@@ -1357,17 +1357,29 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
             let emptyClick=value.onEmptyClick
             if let dragProvider=value.dragURLsForItem{
                 OMPNativeLibraryDragCoordinator.shared.registerSurface(self,onEmptyClick:emptyClick){pt in
-                    guard !snap.rows.isEmpty else{return nil}
+                    // A recycled surface can receive a mouse event while SwiftUI is
+                    // replacing its timeline snapshot. Validate every parallel array
+                    // before indexing; TimelineLayout rows/offsets/heights must agree.
+                    guard !snap.rows.isEmpty,
+                          snap.offsets.count==snap.rows.count,
+                          snap.heights.count==snap.rows.count,
+                          pt.x.isFinite,pt.y.isFinite,
+                          pt.x>=0,pt.y>=0,pt.y<snap.totalHeight else{return nil}
                     let rIdx=snap.firstRow(at:pt.y)
-                    guard rIdx>=0,rIdx<snap.rows.count else{return nil}
+                    guard snap.rows.indices.contains(rIdx),
+                          snap.offsets.indices.contains(rIdx),
+                          snap.heights.indices.contains(rIdx) else{return nil}
                     let top=snap.offsets[rIdx],h=snap.heights[rIdx]
-                    guard pt.y>=top,pt.y<=top+h else{return nil}
+                    guard h>0,pt.y>=top,pt.y<top+h else{return nil}
+                    let timelineRow=snap.rows[rIdx]
                     // Header row owns its own day-select button — do not treat header clicks as empty clicks.
-                    if case .header=snap.rows[rIdx]{return (itemID:"",urls:[])}
-                    guard case .tiles(let row)=snap.rows[rIdx] else{return nil}
+                    if case .header=timelineRow{return (itemID:"",urls:[])}
+                    guard case .tiles(let row)=timelineRow else{return nil}
                     let stepX=max(1,tW+g)
-                    let cIdx=Int(floor(pt.x/stepX))
-                    guard cIdx>=0,cIdx<row.entries.count else{return nil}
+                    let rawColumn=floor(pt.x/stepX)
+                    guard rawColumn.isFinite,rawColumn>=0,rawColumn<CGFloat(row.entries.count) else{return nil}
+                    let cIdx=Int(rawColumn)
+                    guard row.entries.indices.contains(cIdx) else{return nil}
                     let localX=pt.x-CGFloat(cIdx)*stepX
                     guard localX>=0,localX<=tW else{return nil}
                     let item=row.entries[cIdx]
