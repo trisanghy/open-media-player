@@ -123,7 +123,7 @@ jobs:
         continue-on-error: true
         run: OMP_SCREENSHOTS=0 bash open-media-player/capture.sh playback
       - name: Publish verified macOS Nightly DMG immediately
-        if: ${{ success() && steps.native_build.outcome == 'success' && steps.dmg.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize') }}
+        if: ${{ success() && steps.native_build.outcome == 'success' && steps.dmg.outcome == 'success' && steps.home.outcome == 'success' && steps.capture.outcome == 'success' && (github.ref == 'refs/heads/experiment/open-media-player-lab' || github.ref == 'refs/heads/experiment/open-media-player-self-optimize' || github.ref == 'refs/heads/experiment/omp-0.11.0.87-crash-fix'  )}}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -131,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$GITHUB_REF" in
-            refs/heads/experiment/open-media-player-lab) channel=lab ;;
+            refs/heads/experiment/open-media-player-lab|refs/heads/experiment/omp-0.11.0.87-crash-fix) channel=lab ;;
             refs/heads/experiment/open-media-player-self-optimize) channel=self-optimize ;;
             *) exit 1 ;;
           esac
