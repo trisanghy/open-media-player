@@ -656,7 +656,7 @@ struct OMPMediaThumbnail:View,Equatable {
         localMisses.removeAll(keepingCapacity:true)
         coverStamps.removeAll(keepingCapacity:true)
     }
-    private static let maxForegroundLoads=4
+    private static let maxForegroundLoads=6
     private static let maxHeavyVideoLoads=2
     @MainActor private static var activeLoads=0
     @MainActor private static var heavyVideoLoads=0
@@ -827,7 +827,7 @@ struct OMPMediaThumbnail:View,Equatable {
                 if let image=shown{
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:width,height:height)
-                        .id(ObjectIdentifier(image))
+                        
                 }else{
                     LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
                         .frame(width:width,height:height)
@@ -835,7 +835,7 @@ struct OMPMediaThumbnail:View,Equatable {
                         .frame(width:width,height:height)
                 }
                 if item.kind == .video && showPlayIcon{
-                    Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5)
+                    Image(systemName:"play.fill").font(.title2).foregroundStyle(.white)
                         .frame(width:width,height:height)
                 }
                 if showDuration,item.kind == .video,let durationLabel{
@@ -857,11 +857,11 @@ struct OMPMediaThumbnail:View,Equatable {
                 if let image=shown {
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:width,height:height)
-                        .id(ObjectIdentifier(image))
+                        
                 }
                 }
                 .overlay{
-                    if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                    if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity)}
                 }
                 .overlay(alignment:.bottomTrailing){
                     if let durationLabel{
@@ -1079,7 +1079,7 @@ struct OMPMediaThumbnail:View,Equatable {
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         if let latest=cached(id){found=latest}
         let safeLength=(length?.isFinite == true) ? (length ?? 0):0
-        if completedDurations.count>=12000{completedDurations.removeAll(keepingCapacity:true);localMisses.removeAll(keepingCapacity:true);coverStamps.removeAll(keepingCapacity:true)}
+        if completedDurations.count>=30000{completedDurations.removeAll(keepingCapacity:true);localMisses.removeAll(keepingCapacity:true);coverStamps.removeAll(keepingCapacity:true)}
         if generations.count>=12000 && pending.isEmpty{generations.removeAll(keepingCapacity:true)}
         completedDurations[id]=safeLength
         if let found{
