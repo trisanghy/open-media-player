@@ -1466,7 +1466,7 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
             guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
             let first=snap.firstRow(at:visible.minY)
             let end=snap.endRow(at:visible.maxY,startingFrom:first)
-            let overscan=OMPScrollActivity.busy ? 2:1
+            let overscan=OMPScrollActivity.busy ? 1:2
             let range=max(0,first-overscan)..<min(rowCount,end+overscan)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty
@@ -1545,14 +1545,14 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                 }
             }
             for host in reuseTiles{
-                if pureScroll,parkedTiles.count<2,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                if pureScroll,parkedTiles.count<6,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
                     host.isHidden=true;parkedTiles.append(host)
                 }else{
                     host.removeFromSuperview();if tilePool.count<16{tilePool.append(host)}
                 }
             }
             for host in reuseHeaders{
-                if pureScroll,parkedHeaders.count<2,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                if pureScroll,parkedHeaders.count<4,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
                     host.isHidden=true;parkedHeaders.append(host)
                 }else{
                     host.removeFromSuperview();if headerPool.count<16{headerPool.append(host)}
