@@ -12725,9 +12725,17 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
                 if clamped.origin != native.bounds.origin{native.scroll(to:clamped.origin);scroll.reflectScrolledClipView(native)}
             }
             let visible=convert(native.bounds,from:native)
-            guard visible.minY.isFinite,visible.maxY.isFinite,visible.height>0 else{return}
-            let first=Int(max(0,min(CGFloat(rowCount-1),floor(visible.minY/pitch))))
-            let end=Int(max(CGFloat(first+1),min(CGFloat(rowCount),ceil(visible.maxY/pitch))))
+            guard rowCount>0,visible.minY.isFinite,visible.maxY.isFinite,
+                  visible.height.isFinite,visible.height>0,pitch.isFinite,pitch>0 else{return}
+            // Validate floating-point row coordinates before converting to Int.
+            // Invalid or overflowing AppKit geometry must not trap the recycled grid.
+            let rawFirst=floor(visible.minY/pitch)
+            let rawEnd=ceil(visible.maxY/pitch)
+            guard rawFirst.isFinite,rawEnd.isFinite else{return}
+            let first=Int(max(0,min(CGFloat(rowCount-1),rawFirst)))
+            let boundedEnd=max(CGFloat(first+1),min(CGFloat(rowCount),rawEnd))
+            guard boundedEnd.isFinite else{return}
+            let end=Int(boundedEnd)
             let range=max(0,first-2)..<min(rowCount,end+2)
             guard dirty || range != lastRange else{return}
             let updateExisting=dirty;dirty=false;lastRange=range
