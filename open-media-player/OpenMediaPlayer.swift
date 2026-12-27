@@ -1591,13 +1591,13 @@ private struct OMPMediaThumbnail:View,Equatable {
                 if let image=shown{
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:width,height:height)
-                        .id(ObjectIdentifier(image))
+                        
                 }else{
                     Image(systemName:item.kind.icon).font(.system(size:30)).foregroundStyle(accent)
                         .frame(width:width,height:height)
                 }
                 if item.kind == .video{
-                    Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5)
+                    Image(systemName:"play.fill").font(.title2).foregroundStyle(.white)
                         .frame(width:width,height:height)
                 }
                 if let durationLabel{
@@ -1618,11 +1618,11 @@ private struct OMPMediaThumbnail:View,Equatable {
                 if let image=shown {
                     Image(nsImage:image).resizable().scaledToFill()
                         .frame(width:width,height:height)
-                        .id(ObjectIdentifier(image))
+                        
                 }
                 }
                 .overlay{
-                    if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).shadow(radius:5).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                    if item.kind == .video{Image(systemName:"play.fill").font(.title2).foregroundStyle(.white).frame(maxWidth:.infinity,maxHeight:.infinity)}
                 }
                 .overlay(alignment:.bottomTrailing){
                     if let durationLabel{
@@ -1802,7 +1802,7 @@ private struct OMPMediaThumbnail:View,Equatable {
         guard !Task.isCancelled,generations[id]==generation else{return(nil,nil)}
         if let latest=cached(id){found=latest}
         let safeLength=(length?.isFinite == true) ? (length ?? 0):0
-        if completedDurations.count>=12000{completedDurations.removeAll(keepingCapacity:true);localMisses.removeAll(keepingCapacity:true);coverStamps.removeAll(keepingCapacity:true)}
+        if completedDurations.count>=30000{completedDurations.removeAll(keepingCapacity:true);localMisses.removeAll(keepingCapacity:true);coverStamps.removeAll(keepingCapacity:true)}
         if generations.count>=12000 && pending.isEmpty{generations.removeAll(keepingCapacity:true)}
         completedDurations[id]=safeLength
         if let found{
@@ -4856,7 +4856,7 @@ final class PlayerState: ObservableObject {
         if pos>0.2,photoMusicDuration>0{bg.position=Float(max(0,min(1,pos/photoMusicDuration)))}
     }
     private func restorePhotoMusicAfterVideo(){
-        var resumePos=slideshowSavedMusic?.position ?? photoMusicElapsed
+        var resumePos=slideshowSavedMusic?.position ?? photoMusicElapsed;let resumeDuration=photoMusicDuration
         if let bg=slideshowVideoMusicPlayer{
             let bgTime=Double(bg.time.intValue)/1000.0
             if bgTime.isFinite && bgTime>0{resumePos=bgTime}
@@ -4869,7 +4869,7 @@ final class PlayerState: ObservableObject {
         photoMusicElapsed=resumePos
         if saved.wasPlaying{
             playPhotoMusic(saved.entry)
-            if resumePos>0.2,photoMusicDuration>0{player.position=Float(max(0,min(1,resumePos/photoMusicDuration)))}
+            if resumePos>0.2,resumeDuration>0{player.position=Float(max(0,min(1,resumePos/resumeDuration)))}
         }
     }
     private func prepareSlideshowFrame(){
@@ -6839,7 +6839,7 @@ final class PlayerState: ObservableObject {
                 !foundIDs.contains(row.id) && Self.confirmedMissing(row)
             }
             let missing:Set<String>=Set(missingRows.map{$0.id})
-            let facts=Dictionary(uniqueKeysWithValues:found.map{($0.id,OMPCachedFile.read($0))})
+            let facts=Dictionary(found.map{($0.id,OMPCachedFile.read($0))},uniquingKeysWith:{first,_ in first})
             let snapshot=OMPLibrarySnapshot(roots:roots.map(\.path).sorted(),excluded:excluded.sorted(),entries:found,facts:facts)
             DispatchQueue.main.async {
                 guard let self, self.scanGeneration==generation else{return}
@@ -7122,7 +7122,7 @@ final class PlayerState: ObservableObject {
                 if self.hasPriorityMusicWork(item.id){continue}
                 if artist.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[item.id]==nil,
                    let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
-                   !Task.isCancelled,self.onlineMetadata,!self.hasPriorityMusicWork(item.id){
+                   pair.count>=2,!Task.isCancelled,self.onlineMetadata,!self.hasPriorityMusicWork(item.id){
                     title=pair[0];artist=pair[1];self.rememberSong(item,pair)
                 }
                 guard !Task.isCancelled,self.localPresentationVisible,self.onlineMetadata,!self.hasPriorityMusicWork(item.id) else{continue}
@@ -7140,7 +7140,7 @@ final class PlayerState: ObservableObject {
                 if self.metadataOverrides[item.id]==nil,self.resolvedSongs[item.id]==nil {
                     previousLyricRow=await EnrichmentTools.findLyrics(title:title,filename:item.name,artist:artist,album:album,duration:duration)
                     if let row=previousLyricRow,
-                       let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),!Task.isCancelled,self.onlineMetadata{
+                       let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),pair.count>=2,!Task.isCancelled,self.onlineMetadata{
                         title=pair[0];artist=pair[1];if await OMPScrollActivity.idle(),self.onlineMetadata{self.rememberSong(item,pair)}
                     }
                 }
@@ -7855,7 +7855,7 @@ final class PlayerState: ObservableObject {
             let duration=(try? await asset.load(.duration))?.seconds ?? 0
             if performer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,self.metadataOverrides[id]==nil,
                let pair=await OMPCoverLookup.resolveFilenameIdentity(title:title,filename:item.name,duration:duration),
-               self.current?.id==id,self.onlineMetadata,!Task.isCancelled{
+               pair.count>=2,self.current?.id==id,self.onlineMetadata,!Task.isCancelled{
                 title=pair[0];performer=pair[1];self.rememberSong(item,pair)
             }
             guard self.current?.id==id,self.onlineMetadata,!Task.isCancelled else{return}
@@ -7866,7 +7866,7 @@ final class PlayerState: ObservableObject {
                 let filename=self.metadataOverrides[id] != nil ? title:item.url.deletingPathExtension().lastPathComponent
                 if let row=await EnrichmentTools.findLyrics(title:title,filename:filename,artist:performer,album:album,duration:duration),
                    self.current?.id==id,!Task.isCancelled,self.selectedLyrics[id]==nil {
-                    if self.metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:filename,artist:performer,duration:duration,row:row){
+                    if self.metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:filename,artist:performer,duration:duration,row:row),pair.count>=2{
                         title=pair[0];performer=pair[1];self.rememberSong(item,pair)
                     }
                     let synced=EnrichmentTools.lrc(row["syncedLyrics"] as? String ?? "")
@@ -8341,7 +8341,7 @@ final class PlayerState: ObservableObject {
                 storeAutomaticLyrics(result,item:item,timed:useTiming)
                 if var info=warmMusicInfo[id]{info.timed=useTiming ? EnrichmentTools.lrc(result.synced):[];info.plain=result.displayText;cacheWarmMusic(info,id:id)}
             }
-            if metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row){
+            if metadataOverrides[id]==nil,let pair=EnrichmentTools.canonicalSong(title:title,filename:item.name,artist:artist,duration:duration,row:row),pair.count>=2{
                 rememberSong(item,pair)
                 if var info=warmMusicInfo[id]{info.title=pair[0];info.artist=pair[1];cacheWarmMusic(info,id:id)}
             }
@@ -12575,7 +12575,7 @@ private struct OMPViewportGrid<Tile:View>:View{
         let count=rows.count
         let initial=0..<min(count,max(1,Int(ceil(max(0,viewportHeight)/max(1,pitch)))+3))
         let proposed=window ?? initial
-        let active=proposed.lowerBound<count ? proposed.lowerBound..<min(count,proposed.upperBound):initial
+        let lower=max(0,proposed.lowerBound);let active=lower<count ? lower..<min(count,max(lower,proposed.upperBound)):initial
         let total=count>0 ? CGFloat(count)*pitch-gap:0
         VStack(spacing:0){
             Color.clear.frame(height:CGFloat(active.lowerBound)*pitch).accessibilityHidden(true).allowsHitTesting(false)
@@ -16941,7 +16941,7 @@ struct PlayerView: View {
         let folders=sortedGroups(filteredManagementRows).map{folder in
             guard channelSort != "source" else{return folder}
             // Resolve display names once rather than in every sort comparison.
-            let names=Dictionary(uniqueKeysWithValues:folder.entries.map{($0.id,state.mediaDisplay($0))})
+            let names=Dictionary(folder.entries.map{($0.id,state.mediaDisplay($0))},uniquingKeysWith:{first,_ in first})
             let rows=folder.entries.sorted{
                 let order=(names[$0.id] ?? $0.name).localizedStandardCompare(names[$1.id] ?? $1.name)
                 return channelSort=="name-desc" ? order == .orderedDescending:order == .orderedAscending
@@ -17191,7 +17191,7 @@ struct PlayerView: View {
     }
     private var photoPositionLabel:String{
         guard state.slideshowRunning else{return ""}
-        return state.slideshowCompanion != nil ? "\(state.slideshowIndex+1)–\(state.slideshowIndex+2) / \(state.slideshowCount)":"\(state.slideshowIndex+1) / \(state.slideshowCount)"
+        let first=min(state.slideshowCount,max(1,state.slideshowIndex+1));return state.slideshowCompanion != nil ? "\(first)–\(min(state.slideshowCount,first+1)) / \(state.slideshowCount)":"\(first) / \(state.slideshowCount)"
     }
     @OMPState private var showPhotoMusicPicker=false
     @OMPState private var photoMusicPickerRows:[OMPPhotoMusicChoice]=[]
@@ -17940,9 +17940,9 @@ struct PlayerView: View {
         let sort=key.sort,descending=key.descending
         let recommendation=sort=="Recommended for you" ? state.recommendationScores(filtered):[:]
         // Search already resolved each matched title; reuse it for sorting.
-        if search.isEmpty{names=Dictionary(uniqueKeysWithValues:filtered.map{($0.id,state.mediaDisplay($0))})}
-        let dates=sort=="Date modified" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileDate($0))}):[:]
-        let sizes=sort=="Size" ? Dictionary(uniqueKeysWithValues:filtered.map{($0.id,mediaFileSize($0))}):[:]
+        if search.isEmpty{names=Dictionary(filtered.map{($0.id,state.mediaDisplay($0))},uniquingKeysWith:{first,_ in first})}
+        let dates=sort=="Date modified" ? Dictionary(filtered.map{($0.id,mediaFileDate($0))},uniquingKeysWith:{first,_ in first}):[:]
+        let sizes=sort=="Size" ? Dictionary(filtered.map{($0.id,mediaFileSize($0))},uniquingKeysWith:{first,_ in first}):[:]
         let sorted=filtered.sorted{a,b in
             let ar=ranks[a.id] ?? 0,br=ranks[b.id] ?? 0
             if ar != br{return ar<br}
@@ -20623,7 +20623,7 @@ struct PlayerView: View {
         guard panel.runModal() == .OK else{return}
         let urls=panel.urls
         coverExchangeBusy=true;coverExchangeMessage=I18n.text("Importing cover artwork…")
-        let byKey=Dictionary(uniqueKeysWithValues:entries.map{(OMPCoverExchange.key($0.id),$0)})
+        let byKey=Dictionary(entries.map{(OMPCoverExchange.key($0.id),$0)},uniquingKeysWith:{first,_ in first})
         Task { @MainActor in
             defer{coverExchangeBusy=false}
             do{
