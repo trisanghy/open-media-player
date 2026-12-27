@@ -12633,7 +12633,8 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
         private var lastSurfaceSize=CGSize.zero
         override var intrinsicContentSize:NSSize{NSSize(width:NSView.noIntrinsicMetric,height:NSView.noIntrinsicMetric)}
         func configure(_ value:OMPRecycledGrid,_ context:Context){
-            let nextPitch=max(1,value.tileHeight+value.gap)
+            let rawPitch=value.tileHeight+value.gap
+            let nextPitch=rawPitch.isFinite && rawPitch>0 ? max(1,rawPitch):1
             if contextKey != value.contextKey{
                 contextKey=value.contextKey;keyboardRow=value.keyboardRow;pendingKeyboardRow=nil;lastRange=nil
             }else if keyboardRow != value.keyboardRow{
@@ -12645,6 +12646,9 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             let direction=context.environment.layoutDirection,enabled=context.environment.isEnabled
             let font=context.environment.font,control=context.environment.controlSize
             makeRow={index in
+                // A queued layout pass can outlive the rows used to configure it.
+                // Never index the latest snapshot with a stale recycled-row index.
+                guard value.rows.indices.contains(index) else{return AnyView(EmptyView())}
                 let row=value.rows[index]
                 return AnyView(OMPFixedLibraryGridRowLayout(tileWidth:value.tileWidth,tileHeight:value.tileHeight,rowWidth:value.rowWidth,spacing:value.gap){
                     ForEach(row.entries){item in value.tile(item)}
@@ -12694,7 +12698,10 @@ private struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
             }
         }
         private func refresh(){
-            guard window != nil,let scroll=enclosingScrollView,let makeRow,bounds.width>0,bounds.height>0 else{return}
+            guard window != nil,let scroll=enclosingScrollView,let makeRow,
+                  bounds.width.isFinite,bounds.height.isFinite,bounds.width>0,bounds.height>0,
+                  pitch.isFinite,pitch>0,rowWidth.isFinite,rowHeight.isFinite,
+                  rowWidth>0,rowHeight>0 else{return}
             if rowCount<=0{
                 if !active.isEmpty{
                     for host in active.values{
