@@ -6,6 +6,10 @@ on:
         description: Run optional JPEG/HEIC performance benchmark
         type: boolean
         default: false
+      windows_screenshots:
+        description: Run Windows x64 build and capture UI screenshots (skip macOS queue)
+        type: boolean
+        default: false
   push:
     branches: [main, experiment/open-media-player-lab, experiment/open-media-player-self-optimize]
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
@@ -14,6 +18,7 @@ permissions:
 jobs:
   preview:
     name: Mac ARM64 build, verified DMG and functional smoke
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_screenshots) }}
     concurrency:
       group: omp-mac-arm64-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
       # Only cancel an active Mac job on an explicitly requested restart of the preview pipeline.
@@ -344,7 +349,7 @@ jobs:
       group: omp-windows-x64-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
       cancel-in-progress: false
     needs: [preview]
-    if: ${{ success() && needs.preview.outputs.dmg == 'success' }}
+    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.windows_screenshots) || (needs.preview.result == 'success' && needs.preview.outputs.dmg == 'success')) }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -514,7 +519,7 @@ jobs:
       - name: Native VLC playback and functional UI smoke
         shell: pwsh
         env:
-          OMP_SCREENSHOTS: "0"
+          OMP_SCREENSHOTS: ${{ (github.event_name == 'workflow_dispatch' && inputs.windows_screenshots) && '1' || '0' }}
         run: |
           python open-media-player/ci/prepare-fixtures.py windows --check
           if ($LASTEXITCODE -ne 0 -and !(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
@@ -603,6 +608,21 @@ jobs:
             ${{ runner.temp }}/windows-stderr.log
             ${{ runner.temp }}/windows-stdout.log
           if-no-files-found: warn
+      - name: Upload Windows UI screenshots
+        uses: actions/upload-artifact@v4
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.windows_screenshots }}
+        with:
+          name: OpenMediaPlayer-${{ env.OMP_VERSION }}-Windows-x64-screenshots-${{ env.OMP_SHORT_SHA }}
+          path: |
+            ${{ runner.temp }}/home-win.png
+            ${{ runner.temp }}/home-win-midnight.png
+            ${{ runner.temp }}/photo-win.png
+            ${{ runner.temp }}/music-win.png
+            ${{ runner.temp }}/music-fullscreen-win.png
+            ${{ runner.temp }}/transport-modes-win.png
+            ${{ runner.temp }}/layout-win.png
+            ${{ runner.temp }}/theme-audit-win/**
+          if-no-files-found: warn
       - name: Save restored NuGet dependencies even when later smoke fails
         if: ${{ always() && !cancelled() && steps.windows_build.outcome == 'success' && steps.nuget_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
@@ -661,7 +681,7 @@ jobs:
             bash -n "$script" || exit 1
           done
   parity-gate:
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.windows_screenshots) }}
     needs: [preview, windows-preview, localization-gate]
     runs-on: ubuntu-latest
     steps:
