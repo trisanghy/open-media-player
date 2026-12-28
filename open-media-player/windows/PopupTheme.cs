@@ -107,12 +107,7 @@ static class PopupTheme
 
     public static void Apply(Window window)
     {
-        var surface = Solid(window.Background) ?? Color.FromRgb(22, 20, 26);
-        var foreground = Solid(window.Foreground) ?? Color.FromRgb(235, 235, 242);
-        var light = Luminance(surface) > 0.58;
-        var accent = ActiveAccent ?? (light ? Color.FromRgb(115, 71, 191) : Color.FromRgb(161, 168, 204));
-        var field = light ? Color.FromRgb(248, 248, 250) : Blend(surface, foreground, 0.035);
-        var border = light ? Color.FromRgb(215, 213, 224) : Blend(surface, foreground, 0.13);
+        var (surface, foreground, accent, field, border) = Palette(window);
 
         window.FontFamily ??= new FontFamily("Segoe UI");
         if (window.FontSize <= 0) window.FontSize = 13;
@@ -130,6 +125,23 @@ static class PopupTheme
             StyleTree(content, foreground, accent, field, border);
 
         WindowChromeTheme.Apply(window);
+    }
+
+    public static void ApplySubtree(Window window, DependencyObject subtree)
+    {
+        var (_, foreground, accent, field, border) = Palette(window);
+        StyleTree(subtree, foreground, accent, field, border);
+    }
+
+    private static (Color surface, Color foreground, Color accent, Color field, Color border) Palette(Window window)
+    {
+        var surface = Solid(window.Background) ?? Color.FromRgb(22, 20, 26);
+        var foreground = Solid(window.Foreground) ?? Color.FromRgb(235, 235, 242);
+        var light = Luminance(surface) > 0.58;
+        var accent = ActiveAccent ?? (light ? Color.FromRgb(115, 71, 191) : Color.FromRgb(161, 168, 204));
+        var field = light ? Color.FromRgb(248, 248, 250) : Blend(surface, foreground, 0.035);
+        var border = light ? Color.FromRgb(215, 213, 224) : Blend(surface, foreground, 0.13);
+        return (surface, foreground, accent, field, border);
     }
 
     public static MessageBoxResult Show(
@@ -359,49 +371,24 @@ static class PopupTheme
 
     }
 
+    private static readonly Lazy<ControlTemplate> ButtonTemplate = new(() => ParseTemplate("""
+        <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="Button">
+          <Border x:Name="Surface" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".84"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".62"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+        """));
+
     private static void StyleButton(Button button)
     {
-        var border = new FrameworkElementFactory(typeof(Border));
-        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-        border.SetBinding(Border.BackgroundProperty, new Binding("Background")
-        {
-            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent)
-        });
-        border.SetBinding(Border.PaddingProperty, new Binding("Padding")
-        {
-            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent)
-        });
-
-        var content = new FrameworkElementFactory(typeof(ContentPresenter));
-        content.SetBinding(ContentPresenter.ContentProperty, new Binding("Content")
-        {
-            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent)
-        });
-        content.SetBinding(ContentPresenter.ContentTemplateProperty, new Binding("ContentTemplate")
-        {
-            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent)
-        });
-        content.SetBinding(ContentPresenter.HorizontalAlignmentProperty, new Binding("HorizontalContentAlignment")
-        {
-            RelativeSource = new RelativeSource(RelativeSourceMode.TemplatedParent)
-        });
-        content.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-        border.AppendChild(content);
-
-        var template = new ControlTemplate(typeof(Button)) { VisualTree = border };
-        var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(UIElement.OpacityProperty, 0.82));
-        template.Triggers.Add(hover);
-        var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
-        pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.62));
-        template.Triggers.Add(pressed);
-        var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
-        disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.45));
-        template.Triggers.Add(disabled);
-        button.Template = template;
+        button.Template = ButtonTemplate.Value;
         button.HorizontalContentAlignment = HorizontalAlignment.Center;
     }
-
 
     // Shared controls retain the application brush objects, so changing theme
     // refreshes already-open settings and dialogs without recreating controls.
@@ -411,16 +398,21 @@ static class PopupTheme
     private static readonly Lazy<ControlTemplate> SwitchTemplate = new(() => ParseTemplate("""
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="CheckBox">
           <StackPanel Orientation="Horizontal" Background="Transparent">
-            <Border x:Name="Rail" Width="39" Height="22" CornerRadius="11" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" VerticalAlignment="Center">
-              <Ellipse x:Name="Knob" Width="16" Height="16" HorizontalAlignment="Left" Margin="2,0,2,0" Fill="{TemplateBinding Foreground}"/>
+            <Border x:Name="Rail" Width="38" Height="21" CornerRadius="10.5" Background="{TemplateBinding Background}" BorderBrush="#33888888" BorderThickness="1" VerticalAlignment="Center">
+              <Ellipse x:Name="Knob" Width="15" Height="15" HorizontalAlignment="Left" Margin="2,0,2,0" Fill="White" Opacity=".92"/>
             </Border>
             <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="True"/>
           </StackPanel>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsChecked" Value="True"><Setter TargetName="Rail" Property="Background" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/><Setter TargetName="Knob" Property="Fill" Value="White"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Rail" Property="BorderThickness" Value="2"/></Trigger>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Rail" Property="Opacity" Value=".86"/></Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Rail" Property="Background" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/>
+              <Setter TargetName="Rail" Property="BorderBrush" Value="Transparent"/>
+              <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+              <Setter TargetName="Knob" Property="Opacity" Value="1"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Rail" Property="BorderBrush" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="Rail" Property="BorderThickness" Value="1.5"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Rail" Property="Opacity" Value=".88"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".42"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
         """));
@@ -434,12 +426,25 @@ static class PopupTheme
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ComboBox">
           <Grid>
             <ToggleButton x:Name="DropToggle" Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen,Mode=TwoWay,RelativeSource={RelativeSource TemplatedParent}}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
-              <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"><Grid><Path Data="M0,0 L5,5 10,0" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.5" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/></Grid></Border></ControlTemplate></ToggleButton.Template>
+              <ToggleButton.Template>
+                <ControlTemplate TargetType="ToggleButton">
+                  <Border x:Name="Box" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                    <Grid>
+                      <Border Width="18" Height="18" CornerRadius="4" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,5,0" Background="#22888888">
+                        <Path Data="M2,4 L5,1 8,4 M2,8 L5,11 8,8" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                    </Grid>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Opacity" Value=".88"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </ToggleButton.Template>
               <ToggleButton.Foreground><Binding Path="Foreground" RelativeSource="{RelativeSource TemplatedParent}"/></ToggleButton.Foreground>
             </ToggleButton>
-            <ContentPresenter IsHitTestVisible="False" Margin="9,3,27,3" HorizontalAlignment="Left" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
+            <ContentPresenter IsHitTestVisible="False" Margin="10,3,29,3" HorizontalAlignment="Left" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"/>
             <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
-              <Border Margin="0,3,0,0" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Padding="4">
+              <Border Margin="0,4,0,0" CornerRadius="9" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Padding="4">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
               </Border>
             </Popup>

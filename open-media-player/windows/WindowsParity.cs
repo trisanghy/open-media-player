@@ -173,5 +173,13 @@ internal static class WindowsParityTests
         if(!OrderPolicy.Move(rows,"a","c",true)||string.Join("",rows.Select(x=>x.Location))!="bca")throw new Exception("Reorder");
         var photos=new List<string>{"p1","l1","p2","l2"};
         if(OrderPolicy.Pair(photos,0,x=>x.StartsWith("p"))!=2||string.Join(",",photos)!="p1,p2,l1,l2")throw new Exception("Portrait pairing");
+        // Precision touchpad direction normalization (Windows ScrollDirection=0 natural default & reversed/user-inverted modes).
+        if(TouchpadDirectionPolicy.PhysicalVerticalDelta(-120,false,false)>=0||TouchpadDirectionPolicy.PhysicalVerticalDelta(120,false,false)<=0)throw new Exception("Touchpad default vertical direction");
+        if(TouchpadDirectionPolicy.PhysicalHorizontalDelta(120,false,false)>=0||TouchpadDirectionPolicy.PhysicalHorizontalDelta(-120,false,false)<=0)throw new Exception("Touchpad default horizontal direction");
+        if(TouchpadDirectionPolicy.PhysicalVerticalDelta(-120,true,false)<=0||TouchpadDirectionPolicy.PhysicalHorizontalDelta(120,true,false)<=0)throw new Exception("Touchpad reversed OS direction");
+        if(TouchpadDirectionPolicy.PhysicalVerticalDelta(-120,false,true)<=0||TouchpadDirectionPolicy.PhysicalHorizontalDelta(120,false,true)<=0)throw new Exception("Touchpad user invert direction");
+        if(TouchpadDirectionPolicy.PhysicalVerticalDelta(-120,true,true)>=0||TouchpadDirectionPolicy.PhysicalHorizontalDelta(120,true,true)>=0)throw new Exception("Touchpad double-invert direction");
+        // Compact macOS-matching media time formatting (mm:ss under 1h, h:mm:ss at/above 1h).
+        if(MainWindow.FormatMediaTime(0)!="00:00"||MainWindow.FormatMediaTime(4000)!="00:04"||MainWindow.FormatMediaTime(65000)!="01:05"||MainWindow.FormatMediaTime(3661000)!="1:01:01")throw new Exception("FormatMediaTime regression");
     }
 }

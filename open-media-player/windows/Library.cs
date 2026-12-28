@@ -388,6 +388,7 @@ sealed class Preferences {
  public bool AutoFindSubtitles{get;set;}=true;
  public bool MediaGestures{get;set;}=true;
  public bool HorizontalSwipe{get;set;}=true;
+ public bool InvertSwipeDirection{get;set;}
  public string SlideshowEffect{get;set;}="slide";
  public bool SlideshowShuffle{get;set;}
  public List<Entry> SlideshowMusic{get;set;}=new();

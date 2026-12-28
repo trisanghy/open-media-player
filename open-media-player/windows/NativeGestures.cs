@@ -105,9 +105,28 @@ sealed partial class MainWindow
         };
     }
 
-    readonly DispatcherTimer preciseWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(140) };
-    double preciseWheelY;
+    readonly DispatcherTimer preciseWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(110) };
+    double preciseWheelX, preciseWheelY;
+    int preciseWheelAxis; // 0 = undecided, 1 = vertical, -1 = horizontal
+    long verticalGestureSuppressUntil;
     static bool IsDiscreteWheel(int delta) => (Keyboard.Modifiers & ModifierKeys.Control) != 0 || (delta != 0 && delta % 120 == 0);
+
+    bool cachedTouchpadReversed;
+    long cachedTouchpadCheckedTicks;
+    internal bool IsTouchpadScrollReversed()
+    {
+        long now = Environment.TickCount64;
+        if (now - cachedTouchpadCheckedTicks < 2000) return cachedTouchpadReversed;
+        cachedTouchpadCheckedTicks = now;
+        cachedTouchpadReversed = TouchpadDirectionPolicy.ReadWindowsScrollReversed();
+        return cachedTouchpadReversed;
+    }
+
+    internal double PhysicalVerticalDelta(int wheelDelta) =>
+        TouchpadDirectionPolicy.PhysicalVerticalDelta(wheelDelta, IsTouchpadScrollReversed(), prefs.InvertSwipeDirection);
+
+    internal double PhysicalHorizontalDelta(int hWheelDelta) =>
+        TouchpadDirectionPolicy.PhysicalHorizontalDelta(hWheelDelta, IsTouchpadScrollReversed(), prefs.InvertSwipeDirection);
 
     static bool IsGestureControl(DependencyObject? node)
     {
@@ -123,6 +142,8 @@ sealed partial class MainWindow
     void CompleteVerticalGesture(double dy)
     {
         if (!prefs.MediaGestures || browserOpen || current == null || pipWindow != null) return;
+        if (Environment.TickCount64 < verticalGestureSuppressUntil) return;
+        verticalGestureSuppressUntil = Environment.TickCount64 + 360;
         CancelSwipe(); bool full = fullscreen || photoFocus || videoFocus;
         if (dy < 0 && !full) FullScreen();
         else if (dy > 0 && full) FullScreen();
@@ -185,14 +206,7 @@ sealed partial class MainWindow
         double next = Math.Clamp(prefs.LibraryCardDensity + direction * 20, 110, 250);
         if (Math.Abs(next - prefs.LibraryCardDensity) < 1) return;
         prefs.LibraryCardDensity = next; prefs.Save();
-        // Resize existing cards, preserving selection/scroll anchor.
-        double width = LibraryCardWidth();
-        foreach (var card in entries.Items.OfType<ListBoxItem>())
-        {
-            card.Width = width;
-            if (card.Content is Border border && border.Child is StackPanel stack && stack.Children.Count > 0 && stack.Children[0] is Grid visual)
-                visual.Height = Math.Max(84, width * .75);
-        }
+        RelayoutLibraryGrid();
     }
 
     void ConfigurePiPGestures(Window win, Grid overlay)
@@ -287,5 +301,171 @@ internal static class VideoViewport
         int cw=Math.Clamp((int)Math.Round(baseWidth/scale),2,w),ch=Math.Clamp((int)Math.Round(baseHeight/scale),2,h);
         int x=Math.Clamp((int)Math.Round((w-cw)*(Math.Clamp(panX,-1,1)+1)/2),0,w-cw),y=Math.Clamp((int)Math.Round((h-ch)*(Math.Clamp(panY,-1,1)+1)/2),0,h-ch);
         return(cw,ch,x,y);
+    }
+}
+
+/// <summary>
+/// Normalizes Windows Precision Touchpad WM_MOUSEWHEEL / WM_MOUSEHWHEEL deltas
+/// into physical screen-space finger displacement (+X right, +Y down) so media
+/// swipes and zoomed panning always match macOS physical finger direction.
+/// </summary>
+internal static class TouchpadDirectionPolicy
+{
+    // Per Microsoft Learn (PrecisionTouchPad registry):
+    // ScrollDirection == 0 -> Standard ("Down motion scrolls up", i.e. natural scrolling, Windows default).
+    // ScrollDirection != 0 -> Reverse ("Down motion scrolls down", i.e. traditional scrolling).
+    public static bool ReadWindowsScrollReversed()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad");
+            if (key?.GetValue("ScrollDirection") is int val) return val != 0;
+        }
+        catch { }
+        return false;
+    }
+
+    public static int Sign(bool touchpadReversed, bool userInverted) => (touchpadReversed ^ userInverted) ? -1 : 1;
+
+    // Positive Y = physical fingers moved DOWN (exit fullscreen / return to library).
+    // Negative Y = physical fingers moved UP (enter fullscreen).
+    // Under Windows default (ScrollDirection == 0 / natural): fingers UP -> WM_MOUSEWHEEL < 0.
+    public static double PhysicalVerticalDelta(int wheelDelta, bool touchpadReversed, bool userInverted) =>
+        wheelDelta * Sign(touchpadReversed, userInverted);
+
+    // Positive X = physical fingers moved RIGHT (pull previous media from left).
+    // Negative X = physical fingers moved LEFT (pull next media from right).
+    // Under Windows default (ScrollDirection == 0 / natural): fingers LEFT -> WM_MOUSEHWHEEL > 0.
+    public static double PhysicalHorizontalDelta(int hWheelDelta, bool touchpadReversed, bool userInverted) =>
+        -hWheelDelta * Sign(touchpadReversed, userInverted);
+}
+
+/// <summary>
+/// Provides macOS-like fluid scrolling for WPF ScrollViewers and ListBoxes:
+/// - High-precision touchpad deltas (non-multiples of 120) apply immediate 1:1 sub-pixel scrolling.
+/// - Discrete mouse wheel ticks animate smoothly at display refresh rate via exponential ease-out.
+/// </summary>
+internal sealed class SmoothScrollBehavior
+{
+    readonly FrameworkElement host;
+    readonly bool horizontal;
+    readonly double wheelStep;
+    readonly Func<bool> effectsEnabled;
+    readonly Action? onScroll;
+    ScrollViewer? viewer;
+    double targetOffset;
+    bool animating;
+    long lastFrameStamp;
+
+    SmoothScrollBehavior(FrameworkElement host, bool horizontal, double wheelStep, Func<bool> effectsEnabled, Action? onScroll)
+    {
+        this.host = host;
+        this.horizontal = horizontal;
+        this.wheelStep = wheelStep;
+        this.effectsEnabled = effectsEnabled;
+        this.onScroll = onScroll;
+        if (host is ItemsControl)
+        {
+            if (VirtualizingPanel.GetIsVirtualizing(host))
+            {
+                VirtualizingPanel.SetScrollUnit(host, ScrollUnit.Pixel);
+                ScrollViewer.SetCanContentScroll(host, true);
+            }
+            else
+            {
+                ScrollViewer.SetCanContentScroll(host, false);
+            }
+        }
+        host.PreviewMouseWheel += OnPreviewMouseWheel;
+        host.Unloaded += (_, _) => StopAnimation();
+    }
+
+    public static SmoothScrollBehavior Attach(FrameworkElement host, Func<bool> effectsEnabled, Action? onScroll = null, bool horizontal = false, double wheelStep = 96.0)
+        => new(host, horizontal, wheelStep, effectsEnabled, onScroll);
+
+    ScrollViewer? ResolveViewer()
+    {
+        if (viewer != null) return viewer;
+        if (host is ScrollViewer sv) return viewer = sv;
+        viewer = FindDescendant<ScrollViewer>(host);
+        if (viewer != null)
+            viewer.ScrollChanged += (_, e) => { if (!animating && (Math.Abs(e.VerticalChange) > 0.01 || Math.Abs(e.HorizontalChange) > 0.01)) targetOffset = horizontal ? viewer.HorizontalOffset : viewer.VerticalOffset; };
+        return viewer;
+    }
+
+    static T? FindDescendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        int count = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T found) return found;
+            if (FindDescendant<T>(child) is T nested) return nested;
+        }
+        return null;
+    }
+
+    public void StopAnimation()
+    {
+        if (!animating) return;
+        animating = false;
+        CompositionTarget.Rendering -= OnRenderFrame;
+    }
+
+    void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) return;
+        var sv = ResolveViewer();
+        if (sv == null) return;
+        double max = horizontal ? sv.ScrollableWidth : sv.ScrollableHeight;
+        if (max <= 0.5) return;
+        e.Handled = true;
+        onScroll?.Invoke();
+        bool discrete = e.Delta != 0 && e.Delta % 120 == 0;
+        double current = horizontal ? sv.HorizontalOffset : sv.VerticalOffset;
+        if (!discrete || !effectsEnabled())
+        {
+            StopAnimation();
+            double step = discrete ? (e.Delta / 120.0) * wheelStep : e.Delta * 0.92;
+            double next = Math.Clamp(current - step, 0, max);
+            targetOffset = next;
+            if (horizontal) sv.ScrollToHorizontalOffset(next);
+            else sv.ScrollToVerticalOffset(next);
+            return;
+        }
+        if (!animating) targetOffset = current;
+        targetOffset = Math.Clamp(targetOffset - (e.Delta / 120.0) * wheelStep, 0, max);
+        if (!animating)
+        {
+            animating = true;
+            lastFrameStamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            CompositionTarget.Rendering += OnRenderFrame;
+        }
+    }
+
+    void OnRenderFrame(object? sender, EventArgs e)
+    {
+        var sv = viewer;
+        if (sv == null) { StopAnimation(); return; }
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dt = Math.Clamp(System.Diagnostics.Stopwatch.GetElapsedTime(lastFrameStamp, now).TotalSeconds, 0.001, 0.05);
+        lastFrameStamp = now;
+        double max = horizontal ? sv.ScrollableWidth : sv.ScrollableHeight;
+        targetOffset = Math.Clamp(targetOffset, 0, max);
+        double current = horizontal ? sv.HorizontalOffset : sv.VerticalOffset;
+        double diff = targetOffset - current;
+        if (Math.Abs(diff) < 0.35)
+        {
+            if (horizontal) sv.ScrollToHorizontalOffset(targetOffset);
+            else sv.ScrollToVerticalOffset(targetOffset);
+            StopAnimation();
+            return;
+        }
+        onScroll?.Invoke();
+        double factor = 1.0 - Math.Exp(-16.0 * dt);
+        double next = current + diff * factor;
+        if (horizontal) sv.ScrollToHorizontalOffset(next);
+        else sv.ScrollToVerticalOffset(next);
     }
 }

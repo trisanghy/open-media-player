@@ -52,47 +52,49 @@ sealed partial class MainWindow
         Grid.SetRow(layout, 1); root.Children.Add(layout);
         var side = new StackPanel { Margin = new Thickness(10, 12, 10, 12) };
         var sidebar = new ScrollViewer { Background = sidebarFill, Content = side, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        SmoothScrollBehavior.Attach(sidebar, () => EffectsEnabled);
         layout.Children.Add(sidebar);
-        var sideLine = new Border { Width=1, HorizontalAlignment=HorizontalAlignment.Right, Background=outline }; layout.Children.Add(sideLine);
-        var right = new DockPanel { Margin = new Thickness(22, 17, 21, 14) };
+        var sideLine = new Border { Width=1, HorizontalAlignment=HorizontalAlignment.Right, Background=outline, Opacity=.45 }; layout.Children.Add(sideLine);
+        var right = new DockPanel { Margin = new Thickness(24, 18, 22, 14) };
         Grid.SetColumn(right, 1); layout.Children.Add(right);
         var pageTitle = new TextBlock { FontSize = 19, FontWeight = FontWeights.SemiBold, Foreground = ink, Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(pageTitle, Dock.Top); right.Children.Add(pageTitle);
         var body = new StackPanel();
         var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var bodyScroll = SmoothScrollBehavior.Attach(scroll, () => EffectsEnabled);
         right.Children.Add(scroll);
         var footer = new DockPanel { Background = surface, LastChildFill = true, Margin = new Thickness(0), };
         Grid.SetRow(footer, 2); root.Children.Add(footer);
         win.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; win.Close(); } };
-        var version = new TextBlock { Text = "Open Media Player · " + RunningVersion + " · Lab / x64", ToolTip = RunningBuild, VerticalAlignment = VerticalAlignment.Center, Foreground = mutedInk, Margin = new Thickness(14, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+        var version = new TextBlock { Text = "Open Media Player · " + RunningVersion + " · Lab / x64", ToolTip = RunningBuild, VerticalAlignment = VerticalAlignment.Center, Foreground = mutedInk, FontSize = 11.5, Margin = new Thickness(14, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
         footer.Children.Add(version);
 
-        var pages = new (string Id, string Name, string Symbol)[] {
-            ("general", L("General","Chung"), "⚙"), ("appearance", L("Appearance","Giao diện"), "◐"),
-            ("playback", L("Playback","Phát nội dung"), "▶"), ("shortcuts", L("Keyboard shortcuts","Phím tắt"), "⌨"),
-            ("gestures", L("Gesture guide","Thao tác cử chỉ"), "⇆"), ("slideshow", L("Slideshow","Trình chiếu"), "▧"),
-            ("metadata", L("Artwork & lyrics","Ảnh bìa và lời nhạc"), "♫"), ("subtitles", L("Subtitles","Phụ đề"), "CC"),
-            ("updates", L("Updates","Cập nhật"), "↻"), ("debug", L("Debug","Gỡ lỗi"), "⚒"),
-            ("credits", L("Credits & Discover apps","Giới thiệu"), "ⓘ")
+        var pages = new (string Id, string Name, string GlyphName)[] {
+            ("general", L("General","Chung"), "general"), ("appearance", L("Appearance","Giao diện"), "appearance"),
+            ("playback", L("Playback","Phát nội dung"), "playbox"), ("shortcuts", L("Keyboard shortcuts","Phím tắt"), "keyboard"),
+            ("gestures", L("Gesture guide","Thao tác cử chỉ"), "gesture"), ("slideshow", L("Slideshow","Trình chiếu"), "slideshow"),
+            ("metadata", L("Artwork & lyrics","Ảnh bìa và lời nhạc"), "music"), ("subtitles", L("Subtitles","Phụ đề"), "cc"),
+            ("updates", L("Updates","Cập nhật"), "updates"), ("debug", L("Debug","Gỡ lỗi"), "debug"),
+            ("credits", L("Credits & Discover apps","Giới thiệu"), "info")
         };
-        var buttons = new Dictionary<string, Button>();
+        var buttons = new Dictionary<string, (Button Button, TextBlock Text, string GlyphName, Border IconSlot)>();
         StackPanel? card = null;
         void Group(string label)
         {
             if (!string.IsNullOrEmpty(label)) body.Children.Add(new TextBlock { Text = label, Foreground = mutedInk, FontWeight = FontWeights.SemiBold, FontSize = 12, Margin = new Thickness(2, body.Children.Count == 0 ? 0 : 14, 0, 6) });
             card = new StackPanel();
-            body.Children.Add(new Border { Background = panel, BorderBrush = outline, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(13, 4, 13, 4), Child = card });
+            body.Children.Add(new Border { Background = panel, BorderBrush = outline, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(14, 4, 14, 4), Child = card });
         }
         void Add(UIElement element)
         {
             if (card == null) Group("");
-            if (card!.Children.Count > 0) card.Children.Add(new Border { Height = 1, Background = outline, Opacity = .55 });
+            if (card!.Children.Count > 0) card.Children.Add(new Border { Height = 1, Background = outline, Opacity = .38 });
             card.Children.Add(element);
         }
         StackPanel Label(string title, string detail = "")
         {
             var p = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            p.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Foreground = ink, FontSize = 13 });
+            p.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Foreground = ink, FontSize = 13, FontWeight = FontWeights.Medium });
             if (detail.Length > 0) p.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Foreground = mutedInk, FontSize = 11.5, Margin = new Thickness(0, 3, 0, 0) });
             return p;
         }
@@ -142,11 +144,20 @@ sealed partial class MainWindow
         }
         KeyValuePair<string,string> Opt(string key, string name) => new(key, name);
         string gestureCategory = "all";
+        bool windowThemed = false;
         void Page(string id)
         {
+            bodyScroll.StopAnimation();
             body.Children.Clear(); card = null; scroll.ScrollToTop();
             pageTitle.Text = pages.First(x => x.Id == id).Name;
-            foreach (var pair in buttons) pair.Value.Background = pair.Key == id ? selectionAccent : Brushes.Transparent;
+            foreach (var pair in buttons)
+            {
+                bool active = pair.Key == id;
+                pair.Value.Button.Background = active ? selectionAccent : Brushes.Transparent;
+                pair.Value.Text.Foreground = active ? accent : ink;
+                pair.Value.Text.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                pair.Value.IconSlot.Child = Glyph(pair.Value.GlyphName, active ? accent : mutedInk, 15, 1.65);
+            }
             switch (id)
             {
                 case "general":
@@ -164,14 +175,14 @@ sealed partial class MainWindow
                     break;
                 case "appearance":
                     Group(L("Theme and effects","Chủ đề và hiệu ứng"));
-                    SelectRow(I18n.T("Theme"), new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}.Select(x => Opt(x,I18n.T(x))), prefs.Theme, v => { prefs.Theme = v; ApplyTheme(); Render(); win.Background = surface; win.Foreground = ink; PopupTheme.Apply(win); WindowChromeTheme.Apply(win); Page(id); });
+                    SelectRow(I18n.T("Theme"), new[]{"Graphite Purple","Midnight Blue","Pure Black","Light Minimal","Forest Green"}.Select(x => Opt(x,I18n.T(x))), prefs.Theme, v => { prefs.Theme = v; ApplyTheme(); Render(); win.Background = surface; win.Foreground = ink; windowThemed = false; Page(id); });
                     Switch(L("Enable all effects","Bật toàn bộ hiệu ứng"), !prefs.DisableEffects, v => prefs.DisableEffects = !v, L("Disable animations and audio fades for immediate controls.","Tắt chuyển cảnh và fade âm thanh để điều khiển ngay lập tức."));
                     Group(I18n.T("Playback control size"));
                     void Size(string key, bool full, bool height) => SliderRow(I18n.T(key), height ? TransportHeightPreference(full) : TransportButtonPreference(full), height ? .9 : .7, 2, .05, v => { if(height){if(full)prefs.FullscreenTransportHeightScale=v;else prefs.WindowTransportHeightScale=v;}else{if(full)prefs.FullscreenTransportButtonScale=v;else prefs.WindowTransportButtonScale=v;} QueueTransportScale(); }, v => Math.Round(v*100)+"%");
                     Size("Windowed player buttons", false, false); Size("Windowed control bar height", false, true); Size("Fullscreen player buttons", true, false); Size("Fullscreen control bar height", true, true);
                     ActionRow(I18n.T("Reset defaults"), L("Reset","Khôi phục"), () => { prefs.WindowTransportButtonScale = prefs.WindowTransportHeightScale = prefs.FullscreenTransportButtonScale = prefs.FullscreenTransportHeightScale = 1; prefs.Save(); QueueTransportScale(); Page(id); });
                     Group(L("Library layout","Bố cục thư viện"));
-                    SliderRow(L("Thumbnail size","Kích thước ảnh thu nhỏ"), prefs.LibraryCardDensity, 110, 250, 20, v => { prefs.LibraryCardDensity = v; Render(); }, v => v.ToString("0")+" px");
+                    SliderRow(L("Thumbnail size","Kích thước ảnh thu nhỏ"), prefs.LibraryCardDensity, 110, 250, 20, v => { prefs.LibraryCardDensity = v; RelayoutLibraryGrid(); }, v => v.ToString("0")+" px");
                     break;
                 case "playback":
                     Group(L("Resume playback","Tiếp tục phát"));
@@ -195,6 +206,7 @@ sealed partial class MainWindow
                     Group(L("Gesture controls","Điều khiển cử chỉ"));
                     Switch(I18n.T("Trackpad gestures"), prefs.MediaGestures, v => { prefs.MediaGestures = v; CancelSwipe(); Page(id); });
                     Switch(I18n.T("Two-finger swipe to change media"), prefs.HorizontalSwipe, v => { prefs.HorizontalSwipe = v; CancelSwipe(); }, "", prefs.MediaGestures);
+                    Switch(L("Reverse swipe direction","Đảo chiều vuốt"), prefs.InvertSwipeDirection, v => { prefs.InvertSwipeDirection = v; CancelSwipe(); }, L("Follows Windows Precision Touchpad automatically. Enable if your laptop driver sends reversed swipes.","Tự động theo cài đặt Touchpad Windows. Bật nếu driver bàn di chuột bị ngược chiều."), prefs.MediaGestures);
                     Group(L("Gesture guide category","Nhóm thao tác"));
                     SelectRow(L("Show gestures for","Hiện thao tác cho"),new[]{Opt("all",L("All gestures","Tất cả")),Opt("music",I18n.T("Music")),Opt("video",I18n.T("Videos")),Opt("photos",I18n.T("Photos")),Opt("iptv",I18n.T("IPTV / Streams")),Opt("files",L("File management","Quản lý tệp"))},gestureCategory,v=>{gestureCategory=v;win.Dispatcher.BeginInvoke(new Action(()=>Page(id)));});
                     bool Scope(params string[] types)=>gestureCategory=="all"||types.Contains(gestureCategory);
@@ -339,13 +351,27 @@ sealed partial class MainWindow
                     Add(TrisanghyCredits());
                     break;
             }
-            PopupTheme.Apply(win);
+            if (!windowThemed) { windowThemed = true; PopupTheme.Apply(win); }
+            else PopupTheme.ApplySubtree(win, body);
         }
         foreach (var item in pages)
         {
             var id = item.Id;
-            var btn = B(item.Symbol + "  " + item.Name, () => Page(id));
-            btn.Content = item.Symbol + "  " + item.Name; btn.HorizontalContentAlignment = HorizontalAlignment.Left; btn.Padding = new Thickness(11, 7, 6, 7); btn.Margin = new Thickness(0, 2, 0, 2); btn.MinHeight = 36; buttons[id] = btn; side.Children.Add(btn);
+            var iconSlot = new Border { Width = 18, Height = 18, Margin = new Thickness(0, 0, 9, 0), Child = Glyph(item.GlyphName, mutedInk, 15, 1.65) };
+            var labelText = new TextBlock { Text = item.Name, VerticalAlignment = VerticalAlignment.Center, Foreground = ink, TextTrimming = TextTrimming.CharacterEllipsis };
+            var rowPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            rowPanel.Children.Add(iconSlot);
+            rowPanel.Children.Add(labelText);
+            var btn = B("", () => Page(id));
+            btn.Content = rowPanel;
+            btn.Background = Brushes.Transparent;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            btn.Padding = new Thickness(10, 6, 8, 6);
+            btn.Margin = new Thickness(0, 2, 0, 2);
+            btn.MinHeight = 36;
+            StyleNavButton(btn);
+            buttons[id] = (btn, labelText, item.GlyphName, iconSlot);
+            side.Children.Add(btn);
         }
         Page(buttons.ContainsKey(initial) ? initial : "general");
         Exception? captureError = null;
