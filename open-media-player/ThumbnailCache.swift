@@ -193,11 +193,11 @@ enum OMPSongArt {
 }
 private enum OMPLocalThumb {
     // Decode directly at display resolution on a utility thread.
-    static func decode(_ source:CGImageSource)->CGImage?{
+    static func decode(_ source:CGImageSource,maxPixel:Int=320)->CGImage?{
         var options:[CFString:Any]=[
             kCGImageSourceCreateThumbnailFromImageAlways:true,
             kCGImageSourceCreateThumbnailWithTransform:true,
-            kCGImageSourceThumbnailMaxPixelSize:320,
+            kCGImageSourceThumbnailMaxPixelSize:maxPixel,
             kCGImageSourceShouldCache:true,
             kCGImageSourceShouldCacheImmediately:true
         ]
@@ -211,13 +211,23 @@ private enum OMPLocalThumb {
         }
         return CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary)
     }
-    static func fromFile(_ url:URL)->CGImage?{
+    static func fromFile(_ url:URL,maxPixel:Int=320)->CGImage?{
         guard let source=CGImageSourceCreateWithURL(url as CFURL,nil) else{return nil}
-        return decode(source)
+        return decode(source,maxPixel:maxPixel)
     }
-    static func fromData(_ data:Data)->CGImage?{
+    static func fromData(_ data:Data,maxPixel:Int=320)->CGImage?{
         guard let source=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
-        return decode(source)
+        return decode(source,maxPixel:maxPixel)
+    }
+    static func downscale(_ cg:CGImage,maxPixel:Int)->CGImage{
+        let w=cg.width,h=cg.height,largest=max(w,h)
+        guard largest>maxPixel,largest>0 else{return cg}
+        let scale=CGFloat(maxPixel)/CGFloat(largest)
+        let nw=max(1,Int(round(CGFloat(w)*scale))),nh=max(1,Int(round(CGFloat(h)*scale)))
+        guard let ctx=CGContext(data:nil,width:nw,height:nh,bitsPerComponent:8,bytesPerRow:0,space:cg.colorSpace ?? CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue) else{return cg}
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg,in:CGRect(x:0,y:0,width:nw,height:nh))
+        return ctx.makeImage() ?? cg
     }
     // Quick Look can lack a thumbnail provider even for a playable MOV.
     // Decode a real frame off the presentation actor; preserve portrait rotation.
@@ -570,6 +580,10 @@ private enum OMPThumbnailRAM{
         let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
         return OMPThumbnailLRUCache<CompressedThumb>(countLimit:low ? 4500:9000,costLimit:(low ? 56:112)*1024*1024)
     }()
+    static let micro:OMPThumbnailLRUCache<CGImage>={
+        let low=ProcessInfo.processInfo.physicalMemory<=8*1024*1024*1024
+        return OMPThumbnailLRUCache<CGImage>(countLimit:low ? 8000:16000,costLimit:(low ? 96:192)*1024*1024)
+    }()
 }
 struct OMPMediaThumbnail:View,Equatable {
     let item:MediaEntry
@@ -647,11 +661,13 @@ struct OMPMediaThumbnail:View,Equatable {
             purgeRAMCache()
         }else{
             OMPThumbnailRAM.bitmap.trim(toFraction:0.5)
+            OMPThumbnailRAM.micro.trim(toFraction:0.5)
         }
     }
     @MainActor static func purgeRAMCache(){
         OMPThumbnailRAM.bitmap.removeAll()
         OMPThumbnailRAM.compressed.removeAll()
+        OMPThumbnailRAM.micro.removeAll()
         OMPCachedFile.clearCached()
         localMisses.removeAll(keepingCapacity:true)
         coverStamps.removeAll(keepingCapacity:true)
@@ -777,6 +793,38 @@ struct OMPMediaThumbnail:View,Equatable {
         return nil
     }
     static func cached(_ id:String)->NSImage?{OMPThumbnailRAM.bitmap.get(id)}
+    static func cachedMicroCG(_ id:String)->CGImage?{
+        if let cg=OMPThumbnailRAM.micro.get(id){return cg}
+        if let img=OMPThumbnailRAM.bitmap.get(id){return img.cgImage(forProposedRect:nil,context:nil,hints:nil)}
+        return nil
+    }
+    @MainActor static func prepareMicro(_ item:MediaEntry) async -> CGImage?{
+        let id=item.id
+        if let cg=OMPThumbnailRAM.micro.get(id){return cg}
+        if item.kind != .music,let mem=OMPThumbnailRAM.compressed.get(id){
+            let cg=await Task.detached(priority:.userInitiated){OMPLocalThumb.fromData(mem.jpeg,maxPixel:160)}.value
+            if let cg{
+                OMPThumbnailRAM.micro.set(cg,forKey:id,cost:max(1,cg.width*cg.height)*4)
+                return cg
+            }
+        }
+        let (img,_)=await prepare(item)
+        guard !Task.isCancelled else{return nil}
+        if let cg=OMPThumbnailRAM.micro.get(id){return cg}
+        if let mem=OMPThumbnailRAM.compressed.get(id){
+            let cg=await Task.detached(priority:.userInitiated){OMPLocalThumb.fromData(mem.jpeg,maxPixel:160)}.value
+            if let cg{
+                OMPThumbnailRAM.micro.set(cg,forKey:id,cost:max(1,cg.width*cg.height)*4)
+                return cg
+            }
+        }
+        if let raw=img?.cgImage(forProposedRect:nil,context:nil,hints:nil){
+            let small=await Task.detached(priority:.userInitiated){OMPLocalThumb.downscale(raw,maxPixel:160)}.value
+            OMPThumbnailRAM.micro.set(small,forKey:id,cost:max(1,small.width*small.height)*4)
+            return small
+        }
+        return nil
+    }
     static func remember(_ image:NSImage,id:String,decoded:CGImage?=nil){
         if let decoded{
             OMPThumbnailRAM.bitmap.set(image,forKey:id,cost:max(1,decoded.width*decoded.height)*4)
@@ -900,7 +948,7 @@ struct OMPMediaThumbnail:View,Equatable {
     @MainActor static func invalidate(_ id:String){
         generations[id]=UUID()
         pending.removeValue(forKey:id)?.cancel()
-        OMPThumbnailRAM.bitmap.remove(id);OMPThumbnailRAM.compressed.remove(id);OMPCachedFile.invalidateCached(id)
+        OMPThumbnailRAM.bitmap.remove(id);OMPThumbnailRAM.compressed.remove(id);OMPThumbnailRAM.micro.remove(id);OMPCachedFile.invalidateCached(id)
         completedDurations.removeValue(forKey:id);localMisses.removeValue(forKey:id);coverStamps.removeValue(forKey:id)
     }
     // The lazy cell is only a subscriber. Once a decode starts, its bounded
