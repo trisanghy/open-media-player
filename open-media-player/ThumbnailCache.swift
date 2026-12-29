@@ -656,7 +656,7 @@ struct OMPMediaThumbnail:View,Equatable {
         localMisses.removeAll(keepingCapacity:true)
         coverStamps.removeAll(keepingCapacity:true)
     }
-    private static let maxForegroundLoads=6
+    private static let maxForegroundLoads=8
     private static let maxHeavyVideoLoads=2
     @MainActor private static var activeLoads=0
     @MainActor private static var heavyVideoLoads=0
@@ -845,7 +845,7 @@ struct OMPMediaThumbnail:View,Equatable {
                         .foregroundStyle(.white).padding(6)
                         .frame(width:width,height:height,alignment:durationBottomLeading ? .bottomLeading:.bottomTrailing)
                 }
-            }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:cornerRadius))
+            }.frame(width:width,height:height)
         }else{
             LinearGradient(colors:[accent.opacity(0.45),accent.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing)
                 .frame(width:width,height:height)
@@ -867,14 +867,14 @@ struct OMPMediaThumbnail:View,Equatable {
                     if let durationLabel{
                         Text(durationLabel).font(.caption2.monospacedDigit()).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:4)).foregroundStyle(.white).padding(5)
                     }
-                }.clipShape(RoundedRectangle(cornerRadius:cornerRadius))
+                }
         }
     }
     var body:some View{
         let current=snapshot?.id==item.id ? snapshot:nil
         let shown=current?.image ?? Self.cached(item.id)
         let durationLabel=current?.durationLabel
-        return thumbnailLayers(shown,durationLabel:durationLabel)
+        return Group{ if cornerRadius > 0 { thumbnailLayers(shown,durationLabel:durationLabel).clipShape(RoundedRectangle(cornerRadius:cornerRadius)) } else { thumbnailLayers(shown,durationLabel:durationLabel) } }
             .transaction{tx in tx.animation=nil;tx.disablesAnimations=true}
             .onReceive(OMPArtworkChanges.publisher(for:item.id)){_ in artworkEvent &+= 1}
         .task(id:RequestIdentity(id:item.id,revision:revision,artworkEvent:artworkEvent)){
