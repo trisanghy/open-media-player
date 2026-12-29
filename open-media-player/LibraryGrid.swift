@@ -169,7 +169,7 @@ struct OMPLibraryCellLabel:View,Equatable{
             width:thumbWidth,height:thumbHeight,
             cornerRadius:grid ? (thumbWidth<52 ? 0:(dense ? 5:10)):6,
             showPlayIcon:!(grid && squareTile && item.kind == .video),
-            showDuration:item.kind == .video && !(grid && squareTile && hovered),
+            showDuration:item.kind == .video && !dense && !(grid && squareTile && hovered),
             durationBottomLeading:grid && squareTile
         ).equatable()
     }
@@ -1274,6 +1274,77 @@ struct OMPRecycledGrid<Tile:View>:NSViewRepresentable{
 /// AppKit recycled NSHostingView engine for Timeline ("Hiển thị theo ngày") mode.
 /// Keeps header hosts and fixed-layout tile-row hosts in separate active/parked/detached pools
 /// with sizingOptions=[] and deferred CATransaction batching, matching flat OMPRecycledGrid.
+private final class OMPCALayerTileRowView:NSView{
+    override var isFlipped:Bool{true}
+    private var tileLayers:[CALayer]=[]
+    private var rowEntries:[MediaEntry]=[]
+    private var loadTasks:[String:Task<Void,Never>]=[:]
+    override init(frame:NSRect){super.init(frame:frame);wantsLayer=true}
+    required init?(coder:NSCoder){fatalError()}
+    func resetForPool(){
+        for (_,t) in loadTasks{t.cancel()};loadTasks.removeAll()
+        rowEntries.removeAll()
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        for l in tileLayers{l.isHidden=true;l.contents=nil}
+        CATransaction.commit()
+    }
+    func configure(entries:[MediaEntry],tileWidth:CGFloat,tileHeight:CGFloat,gap:CGFloat,cornerRadius:CGFloat,selectedIDs:Set<String>,accentColor:CGColor){
+        let prevIDs=rowEntries.map(\.id)
+        rowEntries=entries
+        let activeSet=Set(entries.map(\.id))
+        for (id,task) in loadTasks where !activeSet.contains(id){task.cancel();loadTasks.removeValue(forKey:id)}
+        guard let root=layer else{return}
+        let prevDisabled=CATransaction.disableActions()
+        CATransaction.setDisableActions(true)
+        defer{CATransaction.setDisableActions(prevDisabled)}
+        let bg=NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        while tileLayers.count<entries.count{
+            let l=CALayer()
+            l.contentsGravity = .resizeAspectFill
+            l.masksToBounds=true
+            l.backgroundColor=bg
+            root.addSublayer(l)
+            tileLayers.append(l)
+        }
+        for i in entries.count..<tileLayers.count{
+            tileLayers[i].isHidden=true;tileLayers[i].contents=nil
+        }
+        let step=tileWidth+gap
+        for (i,item) in entries.enumerated(){
+            let l=tileLayers[i]
+            let frame=CGRect(x:CGFloat(i)*step,y:0,width:tileWidth,height:tileHeight)
+            if l.frame != frame{l.frame=frame}
+            if l.cornerRadius != cornerRadius{l.cornerRadius=cornerRadius}
+            let sel=selectedIDs.contains(item.id)
+            l.borderWidth=sel ? 2:0
+            l.borderColor=sel ? accentColor:nil
+            if l.isHidden{l.isHidden=false}
+            let sameItem=i<prevIDs.count && prevIDs[i]==item.id
+            if let cg=OMPMediaThumbnail.cachedMicroCG(item.id){
+                l.contents=cg
+                loadTasks.removeValue(forKey:item.id)?.cancel()
+            }else{
+                if !sameItem{l.contents=nil}
+                if loadTasks[item.id]==nil{
+                    let id=item.id
+                    let entry=item
+                    let idx=i
+                    loadTasks[id]=Task{ @MainActor [weak self] in
+                        let cg=await OMPMediaThumbnail.prepareMicro(entry)
+                        guard !Task.isCancelled,let self,idx<self.rowEntries.count,self.rowEntries[idx].id==id,idx<self.tileLayers.count else{return}
+                        self.loadTasks.removeValue(forKey:id)
+                        if let cg{
+                            CATransaction.begin();CATransaction.setDisableActions(true)
+                            self.tileLayers[idx].contents=cg
+                            CATransaction.commit()
+                        }
+                    }
+                }
+            }
+        }
+    }
+    deinit{for (_,t) in loadTasks{t.cancel()}}
+}
 @available(macOS 13.0,*)
 struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
     let layout:OMPFileFacts.TimelineLayout
@@ -1285,6 +1356,11 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
     let gap:CGFloat
     var dragURLsForItem:((MediaEntry)->[URL])?=nil
     var onEmptyClick:(()->Void)?=nil
+    var fastCALayerMode:Bool=false
+    var selectedIDs:Set<String>=[]
+    var accentCGColor:CGColor?=nil
+    var onOpenItem:((MediaEntry)->Void)?=nil
+    var onToggleSelectItem:((MediaEntry)->Void)?=nil
     let headerView:(OMPFileFacts.TimelineHeader)->Header
     let tileView:(MediaEntry)->Tile
 
@@ -1299,6 +1375,15 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
         private var keyboardRow:Int?
         private var pendingKeyboardRow:Int?
         private var makeHeader:((OMPFileFacts.TimelineHeader)->AnyView)?
+        private var fastCALayerMode=false
+        private var selectedIDs:Set<String>=[]
+        private var accentCGColor:CGColor?
+        private var onOpenItem:((MediaEntry)->Void)?
+        private var onToggleSelectItem:((MediaEntry)->Void)?
+        private var activeCATiles:[Int:OMPCALayerTileRowView]=[:]
+        private var parkedCATiles:[OMPCALayerTileRowView]=[]
+        private var caTilePool:[OMPCALayerTileRowView]=[]
+        private var trackingArea:NSTrackingArea?
         private var makeTileRow:((OMPLibraryGridRow)->AnyView)?
         private weak var clip:NSClipView?
         private var activeTiles:[Int:NSHostingView<AnyView>]=[:]
@@ -1326,6 +1411,18 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                rowWidth != value.rowWidth || tileWidth != value.tileWidth || tileHeight != value.tileHeight{
                 lastRange=nil
             }
+            if fastCALayerMode != value.fastCALayerMode{
+                for h in activeTiles.values{h.removeFromSuperview()};activeTiles.removeAll()
+                for h in parkedTiles{h.removeFromSuperview()};parkedTiles.removeAll()
+                for v in activeCATiles.values{v.resetForPool();v.removeFromSuperview()};activeCATiles.removeAll()
+                for v in parkedCATiles{v.resetForPool();v.removeFromSuperview()};parkedCATiles.removeAll()
+                lastRange=nil
+            }
+            fastCALayerMode=value.fastCALayerMode
+            selectedIDs=value.selectedIDs
+            accentCGColor=value.accentCGColor
+            onOpenItem=value.onOpenItem
+            onToggleSelectItem=value.onToggleSelectItem
             layoutData=value.layout
             rowWidth=value.rowWidth;tileWidth=value.tileWidth;tileHeight=value.tileHeight;gap=value.gap
             let locale=context.environment.locale,scheme=context.environment.colorScheme
@@ -1411,9 +1508,11 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
         private func clearParked(){
             for h in parkedTiles{h.removeFromSuperview()};parkedTiles.removeAll()
             for h in parkedHeaders{h.removeFromSuperview()};parkedHeaders.removeAll()
+            for v in parkedCATiles{v.resetForPool();v.removeFromSuperview()};parkedCATiles.removeAll()
         }
         private func clearPools(){
             clearParked();tilePool.removeAll();headerPool.removeAll()
+            for v in caTilePool{v.resetForPool()};caTilePool.removeAll()
         }
         private func detach(){
             NotificationCenter.default.removeObserver(self);clip=nil;lastRange=nil
@@ -1425,6 +1524,54 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
             detach();makeHeader=nil;makeTileRow=nil
             activeTiles.values.forEach{$0.removeFromSuperview()};activeTiles.removeAll()
             activeHeaders.values.forEach{$0.removeFromSuperview()};activeHeaders.removeAll()
+            activeCATiles.values.forEach{$0.resetForPool();$0.removeFromSuperview()};activeCATiles.removeAll()
+        }
+        private func hitItem(at pt:NSPoint)->MediaEntry?{
+            guard let snap=layoutData,
+                  !snap.rows.isEmpty,
+                  snap.offsets.count==snap.rows.count,
+                  snap.heights.count==snap.rows.count,
+                  pt.x.isFinite,pt.y.isFinite,
+                  pt.x>=0,pt.y>=0,pt.y<snap.totalHeight else{return nil}
+            let rIdx=snap.firstRow(at:pt.y)
+            guard snap.rows.indices.contains(rIdx),
+                  snap.offsets.indices.contains(rIdx),
+                  snap.heights.indices.contains(rIdx) else{return nil}
+            let top=snap.offsets[rIdx],h=snap.heights[rIdx]
+            guard h>0,pt.y>=top,pt.y<top+h else{return nil}
+            guard case .tiles(let row)=snap.rows[rIdx] else{return nil}
+            let stepX=max(1,tileWidth+gap)
+            let rawColumn=floor(pt.x/stepX)
+            guard rawColumn.isFinite,rawColumn>=0,rawColumn<CGFloat(row.entries.count) else{return nil}
+            let cIdx=Int(rawColumn)
+            guard row.entries.indices.contains(cIdx) else{return nil}
+            let localX=pt.x-CGFloat(cIdx)*stepX
+            guard localX>=0,localX<=tileWidth else{return nil}
+            return row.entries[cIdx]
+        }
+        override func updateTrackingAreas(){
+            super.updateTrackingAreas()
+            if let trackingArea{removeTrackingArea(trackingArea);self.trackingArea=nil}
+            if fastCALayerMode{
+                let area=NSTrackingArea(rect:bounds,options:[.mouseMoved,.activeInKeyWindow,.inVisibleRect],owner:self,userInfo:nil)
+                addTrackingArea(area)
+                trackingArea=area
+            }
+        }
+        override func mouseMoved(with event:NSEvent){
+            guard fastCALayerMode else{super.mouseMoved(with:event);return}
+            self.toolTip = hitItem(at:convert(event.locationInWindow,from:nil))?.name
+        }
+        override func mouseUp(with event:NSEvent){
+            guard fastCALayerMode else{super.mouseUp(with:event);return}
+            if let item=hitItem(at:convert(event.locationInWindow,from:nil)){
+                let mods=event.modifierFlags
+                if mods.contains(.command) || mods.contains(.shift){
+                    onToggleSelectItem?(item)
+                }else{
+                    onOpenItem?(item)
+                }
+            }
         }
         deinit{
             if let trimObserver{NotificationCenter.default.removeObserver(trimObserver)}
@@ -1446,7 +1593,8 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                 clearParked()
                 for h in activeTiles.values{h.removeFromSuperview();if tilePool.count<16{tilePool.append(h)}}
                 for h in activeHeaders.values{h.removeFromSuperview();if headerPool.count<16{headerPool.append(h)}}
-                activeTiles.removeAll();activeHeaders.removeAll();lastRange=nil;dirty=false
+                for v in activeCATiles.values{v.resetForPool();v.removeFromSuperview();if caTilePool.count<40{caTilePool.append(v)}}
+                activeCATiles.removeAll();activeTiles.removeAll();activeHeaders.removeAll();lastRange=nil;dirty=false
                 return
             }
             let native=scroll.contentView
@@ -1481,6 +1629,19 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
             let responder=window?.firstResponder as? NSView
             var reuseTiles:[NSHostingView<AnyView>]=[]
             var reuseHeaders:[NSHostingView<AnyView>]=[]
+            var reuseCATiles:[OMPCALayerTileRowView]=[]
+            for idx in Array(activeCATiles.keys){
+                let stillTile:Bool
+                if fastCALayerMode,range.contains(idx),case .tiles=snap.rows[idx]{stillTile=true}else{stillTile=false}
+                if !stillTile,let view=activeCATiles.removeValue(forKey:idx){
+                    if !updateExisting,view.superview === self{
+                        reuseCATiles.append(view)
+                    }else{
+                        view.resetForPool();view.removeFromSuperview()
+                        if caTilePool.count<40{caTilePool.append(view)}
+                    }
+                }
+            }
 
             for idx in Array(activeTiles.keys){
                 let stillTile:Bool
@@ -1527,7 +1688,26 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                         activeHeaders[idx]=host
                     }
                 case .tiles(let row):
-                    if let host=activeTiles[idx]{
+                    if fastCALayerMode{
+                        let cr:CGFloat = tileWidth < 52 ? 0 : 5
+                        let ac = accentCGColor ?? NSColor.controlAccentColor.cgColor
+                        if let view=activeCATiles[idx]{
+                            if view.frame != target{view.frame=target}
+                            if updateExisting{view.configure(entries:row.entries,tileWidth:tileWidth,tileHeight:tileHeight,gap:gap,cornerRadius:cr,selectedIDs:selectedIDs,accentColor:ac)}
+                        }else{
+                            let view:OMPCALayerTileRowView
+                            var wasParked=false
+                            if let reused=reuseCATiles.popLast(){view=reused}
+                            else if let reused=parkedCATiles.popLast(){view=reused;wasParked=true}
+                            else if let reused=caTilePool.popLast(){view=reused}
+                            else{view=OMPCALayerTileRowView(frame:target)}
+                            view.frame=target
+                            view.configure(entries:row.entries,tileWidth:tileWidth,tileHeight:tileHeight,gap:gap,cornerRadius:cr,selectedIDs:selectedIDs,accentColor:ac)
+                            if view.superview !== self{addSubview(view)}
+                            if wasParked{view.isHidden=false}
+                            activeCATiles[idx]=view
+                        }
+                    }else if let host=activeTiles[idx]{
                         if updateExisting{host.rootView=makeTileRow(row)}
                         if host.frame != target{host.frame=target}
                     }else{
@@ -1556,6 +1736,13 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                     host.isHidden=true;parkedHeaders.append(host)
                 }else{
                     host.removeFromSuperview();if headerPool.count<16{headerPool.append(host)}
+                }
+            }
+            for view in reuseCATiles{
+                if pureScroll,parkedCATiles.count<16,view.superview === self{
+                    view.resetForPool();view.isHidden=true;parkedCATiles.append(view)
+                }else{
+                    view.resetForPool();view.removeFromSuperview();if caTilePool.count<40{caTilePool.append(view)}
                 }
             }
         }
