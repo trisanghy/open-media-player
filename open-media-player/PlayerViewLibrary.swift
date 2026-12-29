@@ -592,7 +592,7 @@ extension PlayerView{
                             keyboardRow:keyboardItemID.flatMap{tLayout.entryRowIndex[$0]},
                             tileWidth:width,tileHeight:cellGeometry.tileHeight,rowWidth:rowWidth,gap:gap,
                             dragURLsForItem:{dragURLsForItem($0)},
-                            onEmptyClick:{if !selectedMedia.isEmpty{clearMediaSelection()}},
+                            onEmptyClick:{if !selectedMedia.isEmpty{clearMediaSelection()}},fastCALayerMode:style.dense,selectedIDs:style.selectedIDs,accentCGColor:NSColor(cardAccent).cgColor,onOpenItem:{handleLibraryItemClick($0)},onToggleSelectItem:{selectMedia($0)},
                             headerView:{hdr in timelineHeaderBar(hdr,accent:cardAccent,selectedIDs:style.selectedIDs)},
                             tileView:{item in mediaTile(item,geometry:cellGeometry,style:style)})
                             .frame(width:rowWidth,height:tLayout.totalHeight)
