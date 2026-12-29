@@ -167,7 +167,7 @@ struct OMPLibraryCellLabel:View,Equatable{
         OMPMediaThumbnail(
             item:item,accent:accent,online:online,revision:revision,
             width:thumbWidth,height:thumbHeight,
-            cornerRadius:grid ? (dense ? 5:10):6,
+            cornerRadius:grid ? (thumbWidth<52 ? 0:(dense ? 5:10)):6,
             showPlayIcon:!(grid && squareTile && item.kind == .video),
             showDuration:item.kind == .video && !(grid && squareTile && hovered),
             durationBottomLeading:grid && squareTile
@@ -182,12 +182,12 @@ struct OMPLibraryCellLabel:View,Equatable{
                 LinearGradient(colors:[.clear,.black.opacity(0.78)],startPoint:.center,endPoint:.bottom)
                     .allowsHitTesting(false)
                 VStack(alignment:.leading,spacing:2){
-                    Text(title).font(.system(size:dense ? 10:12,weight:.semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.tail)
+                    if thumbWidth>=52{Text(title).font(.system(size:dense ? 10:12,weight:.semibold)).foregroundStyle(.white).lineLimit(1).truncationMode(.tail)}
                     if !dense && !detail.isEmpty{
                         Text(detail).font(.system(size:10)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).truncationMode(.tail)
                     }
                 }.padding(.horizontal,8).padding(.vertical,7).allowsHitTesting(false)
-            }.frame(width:thumbWidth,height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:dense ? 5:10,style:.continuous))
+            }.frame(width:thumbWidth,height:thumbHeight).clipShape(RoundedRectangle(cornerRadius:thumbWidth<52 ? 0:(dense ? 5:10),style:.continuous))
         }else if grid{
             if #available(macOS 13.0,*),fixedGridLayout{
                 OMPFixedGridCellLabelLayout(width:thumbWidth,thumbHeight:thumbHeight,gap:dense ? 2:6){
@@ -425,14 +425,14 @@ struct OMPLibraryGridTile:View{
     }
     var body:some View{
         let dense=label.dense
-        let radius:CGFloat=dense ? 5:10
+        let radius:CGFloat=label.thumbWidth<52 ? 0:(dense ? 5:10)
         var activeLabel=label
         activeLabel.hovered=hovered
         return ZStack{
             OMPLibraryOpenButton(label:activeLabel,width:width,height:height,padding:padding,effectsEnabled:effectsEnabled,open:open)
             // Mount hover text/gradient ONLY on the hovered tile so scrolling rows
             // never lay out hidden Text subviews or offscreen clip masks.
-            if isSquareMedia && hovered{
+            if isSquareMedia && hovered && label.thumbWidth>=52{
                 let sub=dense ? "":hoverDetailText
                 ZStack(alignment:.bottomLeading){
                     LinearGradient(colors:[.clear,.black.opacity(0.82)],startPoint:.center,endPoint:.bottom)
@@ -1545,10 +1545,10 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                 }
             }
             for host in reuseTiles{
-                if pureScroll,parkedTiles.count<6,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
+                if pureScroll,parkedTiles.count<10,host.superview === self,responder !== host,responder?.isDescendant(of:host) != true{
                     host.isHidden=true;parkedTiles.append(host)
                 }else{
-                    host.removeFromSuperview();if tilePool.count<16{tilePool.append(host)}
+                    host.removeFromSuperview();if tilePool.count<28{tilePool.append(host)}
                 }
             }
             for host in reuseHeaders{
