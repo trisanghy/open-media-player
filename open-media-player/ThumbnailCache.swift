@@ -1178,7 +1178,8 @@ final class OMPChannelLogoCache {
         return c
     }()
     private let lock = NSLock()
-    private var inFlight = Set<String>()
+    private var inFlight: [String: [(NSImage?) -> Void]] = [:]
+    private var failedUntil: [String: Date] = [:]
 
     func image(for urlString: String) -> NSImage? {
         cache.object(forKey: urlString as NSString)
@@ -1198,20 +1199,30 @@ final class OMPChannelLogoCache {
             return
         }
         lock.lock()
-        let inserted = inFlight.insert(key).inserted
+        if let until = failedUntil[key] {
+            if until > Date() {
+                lock.unlock()
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            failedUntil.removeValue(forKey: key)
+        }
+        if inFlight[key] != nil {
+            inFlight[key]?.append(completion)
+            lock.unlock()
+            return
+        }
+        inFlight[key] = [completion]
         lock.unlock()
-        guard inserted else { return }
 
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.cachePolicy = .returnCacheDataElseLoad
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
-            defer {
-                self?.lock.lock()
-                self?.inFlight.remove(key)
-                self?.lock.unlock()
-            }
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
             let image: NSImage?
-            if let data = data, let cg = OMPLocalThumb.fromData(data, maxPixel: 128) {
+            if let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode),
+               let data = data,
+               let cg = OMPLocalThumb.fromData(data, maxPixel: 128) {
                 image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 if let image = image {
                     self?.cache.setObject(image, forKey: key as NSString)
@@ -1219,7 +1230,23 @@ final class OMPChannelLogoCache {
             } else {
                 image = nil
             }
-            DispatchQueue.main.async { completion(image) }
+            guard let self = self else { return }
+            self.lock.lock()
+            if image != nil {
+                self.failedUntil.removeValue(forKey: key)
+            } else {
+                if self.failedUntil.count > 1000 {
+                    self.failedUntil.removeAll()
+                }
+                self.failedUntil[key] = Date().addingTimeInterval(600)
+            }
+            let callbacks = self.inFlight.removeValue(forKey: key) ?? []
+            self.lock.unlock()
+            DispatchQueue.main.async {
+                for cb in callbacks {
+                    cb(image)
+                }
+            }
         }.resume()
     }
 }
