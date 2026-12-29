@@ -1408,7 +1408,7 @@ sealed partial class MainWindow:Window {
   entries.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((_,_)=>{lastLibraryScroll=Stopwatch.GetTimestamp();}));
   entries.SizeChanged+=(_,_)=>{if(browserOpen&&gridMedia)QueueRelayoutLibraryGrid();};
  }
- Border ToolbarDivider()=>new(){Width=1,Height=20,Background=outline,Margin=new Thickness(6,0,6,0),VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
+ Border ToolbarDivider()=>new(){Width=1,Height=20,Background=outline,Margin=new Thickness(4,0,4,0),VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
  void RefreshFilterPills(){
   foreach(var pair in filterButtons){
    bool active=pair.Key==mediaFilter;
@@ -1446,7 +1446,7 @@ sealed partial class MainWindow:Window {
   filtersScroll.PreviewMouseWheel+=(_,e)=>{if(filtersScroll.ScrollableWidth<=0)return;filtersScroll.ScrollToHorizontalOffset(Math.Clamp(filtersScroll.HorizontalOffset-e.Delta*0.45,0,filtersScroll.ScrollableWidth));e.Handled=true;};
   filtersScrollBar=filtersScroll;toolbar.Children.Add(filtersScroll);
   var kinds=new[]{("All media","stack"),("Videos","film"),("Music","music"),("Photos","photo")};
-  foreach(var (key,glyph) in kinds){var button=B(key,()=>FilterMedia(key));button.Height=32;button.MinHeight=0;button.Padding=new Thickness(10,0,10,0);button.Margin=new Thickness(2,0,2,0);filterButtons[key]=(button,glyph,key);mediaTools.Children.Add(button);}
+  foreach(var (key,glyph) in kinds){var button=B(key,()=>FilterMedia(key));button.Height=32;button.MinHeight=0;button.Padding=new Thickness(8,0,8,0);button.Margin=new Thickness(1.5,0,1.5,0);filterButtons[key]=(button,glyph,key);mediaTools.Children.Add(button);}
   var filterDivider=ToolbarDivider();mediaTools.Children.Add(filterDivider);
   var sourceManager=B("Manage IPTV sources",ManageStreamSources);sourceManager.Visibility=Visibility.Collapsed;mediaTools.Children.Add(sourceManager);
   var importSource=B("Import M3U file",async ()=>{var picker=new OpenFileDialog{Filter="M3U / HLS|*.m3u;*.m3u8",Multiselect=true};if(picker.ShowDialog(this)==true)foreach(var path in picker.FileNames)await ImportStream(new Uri(Path.GetFullPath(path)));});mediaTools.Children.Add(importSource);
@@ -1474,7 +1474,7 @@ sealed partial class MainWindow:Window {
   mediaTools.Children.Add(folders);
   var collections=B("Collections",ManageCollections);mediaTools.Children.Add(collections);
   var folderManager=B("Manage folders",ManageFolders);folderManager.Content=IconLabel("folder","Manage folders");mediaTools.Children.Add(folderManager);
-  foreach(var b in new[]{sourceManager,importSource,addSource,folders,collections,folderManager}){b.Height=32;b.MinHeight=0;b.Margin=new Thickness(2,0,2,0);b.Padding=new Thickness(10,0,10,0);b.Background=softAccent;}
+  foreach(var b in new[]{sourceManager,importSource,addSource,folders,collections,folderManager}){b.Height=32;b.MinHeight=0;b.Margin=new Thickness(1.5,0,1.5,0);b.Padding=new Thickness(8,0,8,0);b.Background=softAccent;}
   streamToolsUpdate=()=>{bool streams=section=="IPTV / Streams";sourceManager.Visibility=streams?Visibility.Visible:Visibility.Collapsed;importSource.Visibility=streams?Visibility.Visible:Visibility.Collapsed;addSource.Visibility=streams?Visibility.Visible:Visibility.Collapsed;folders.Visibility=Visibility.Visible;folderManager.Visibility=streams?Visibility.Collapsed:Visibility.Visible;collections.Visibility=section=="Playlists"?Visibility.Visible:Visibility.Collapsed;filterDivider.Visibility=streams?Visibility.Collapsed:Visibility.Visible;foreach(var pair in filterButtons.Values)pair.Button.Visibility=streams?Visibility.Collapsed:Visibility.Visible;grid.Content=Glyph("grid",gridMedia?accent:mutedInk);list.Content=Glyph("list",gridMedia?mutedInk:accent);};
   RefreshFilterPills();
   folderCaption.Foreground=mutedInk;folderCaption.FontSize=11.5;folderCaption.TextTrimming=TextTrimming.CharacterEllipsis;folderCaption.Margin=new Thickness(4,2,4,4);top.Children.Add(folderCaption);

@@ -111,10 +111,10 @@ static class PopupTheme
 
         window.FontFamily ??= new FontFamily("Segoe UI");
         if (window.FontSize <= 0) window.FontSize = 13;
-        var fgBrush = window.Foreground ?? new SolidColorBrush(foreground);
-        var fieldBrush = window.Background ?? new SolidColorBrush(field);
-        var accentBrush = new SolidColorBrush(accent);
-        var borderBrush = new SolidColorBrush(border);
+        var fgBrush = new SolidColorBrush(foreground); fgBrush.Freeze();
+        var fieldBrush = new SolidColorBrush(field); fieldBrush.Freeze();
+        var accentBrush = new SolidColorBrush(accent); accentBrush.Freeze();
+        var borderBrush = new SolidColorBrush(border); borderBrush.Freeze();
         window.Resources[typeof(ScrollBar)] = ScrollStyle(borderBrush);
         window.Resources[SystemColors.WindowBrushKey] = fieldBrush;
         window.Resources[SystemColors.WindowTextBrushKey] = fgBrush;

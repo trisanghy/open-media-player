@@ -258,8 +258,9 @@ internal sealed class LibraryCardControl : Border, ILibraryTileBinding
         double w = Math.Max(100, cardWidth);
         double tw = Math.Max(40, w - 14);
         double th = Math.Max(60, thumbHeight);
-        if (Math.Abs(Width - w) > 0.5) Width = w;
-        if (Math.Abs(visual.Height - th) > 0.5) visual.Height = th;
+        if (double.IsNaN(Width) || Math.Abs(Width - w) > 0.5) Width = w;
+        if (double.IsNaN(visual.Width) || Math.Abs(visual.Width - tw) > 0.5) visual.Width = tw;
+        if (double.IsNaN(visual.Height) || Math.Abs(visual.Height - th) > 0.5) visual.Height = th;
         if (Math.Abs(lastClipW - tw) > 0.5 || Math.Abs(lastClipH - th) > 0.5)
         {
             lastClipW = tw; lastClipH = th;
