@@ -98,20 +98,20 @@ extension PlayerView{
     }
     var safeFileDensity:Double{
         let value=benchmarkDensityOverride ?? fileDensity
-        return min(1.9,max(0.40,value.isFinite ? value:1))
+        return min(1.9,max(0.26,value.isFinite ? value:1))
     }
     func handleLibraryDensity(_ event:NSEvent)->Bool{
         guard event.type == .magnify else{return false}
         let delta=Double(event.magnification)
         guard delta.isFinite else{return true}
         var tx=Transaction(animation:nil);tx.disablesAnimations=true
-        withTransaction(tx){fileDensity=min(1.9,max(0.40,safeFileDensity*max(0.5,1+delta)))}
+        withTransaction(tx){fileDensity=min(1.9,max(0.26,safeFileDensity*max(0.5,1+delta)))}
         return true
     }
     var densityMenu:some View{
         Menu{
-            ForEach([0.40,0.65,1.0,1.45,1.9],id:\.self){scale in
-                let label=scale==0.40 ? "Very high density":scale==0.65 ? "High density":scale==1.0 ? "Default density":scale==1.45 ? "Low density":"Very low density"
+            ForEach([0.26,0.40,0.65,1.0,1.45,1.9],id:\.self){scale in
+                let label=scale==0.26 ? "Ultra high density":scale==0.40 ? "Very high density":scale==0.65 ? "High density":scale==1.0 ? "Default density":scale==1.45 ? "Low density":"Very low density"
                 Button{var tx=Transaction(animation:nil);tx.disablesAnimations=true;withTransaction(tx){fileDensity=scale}}label:{
                     if abs(safeFileDensity-scale)<0.01{Label(I18n.text(label),systemImage:"checkmark")}
                     else{Text(I18n.text(label))}
