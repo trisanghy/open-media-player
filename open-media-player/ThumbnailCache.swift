@@ -1169,3 +1169,119 @@ struct OMPMediaThumbnail:View,Equatable {
         return(found,safeLength)
     }
 }
+
+final class OMPChannelLogoCache {
+    static let shared = OMPChannelLogoCache()
+    private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 600
+        return c
+    }()
+    private let lock = NSLock()
+    private var inFlight = Set<String>()
+
+    func image(for urlString: String) -> NSImage? {
+        cache.object(forKey: urlString as NSString)
+    }
+
+    func load(_ urlString: String, completion: @escaping (NSImage?) -> Void) {
+        let key = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { DispatchQueue.main.async { completion(nil) }; return }
+        if let cached = cache.object(forKey: key as NSString) {
+            DispatchQueue.main.async { completion(cached) }
+            return
+        }
+        guard let url = URL(string: key),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        lock.lock()
+        let inserted = inFlight.insert(key).inserted
+        lock.unlock()
+        guard inserted else { return }
+
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.cachePolicy = .returnCacheDataElseLoad
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            defer {
+                self?.lock.lock()
+                self?.inFlight.remove(key)
+                self?.lock.unlock()
+            }
+            let image: NSImage?
+            if let data = data, let cg = OMPLocalThumb.fromData(data, maxPixel: 128) {
+                image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                if let image = image {
+                    self?.cache.setObject(image, forKey: key as NSString)
+                }
+            } else {
+                image = nil
+            }
+            DispatchQueue.main.async { completion(image) }
+        }.resume()
+    }
+}
+
+struct OMPChannelLogoView: View {
+    let title: String
+    let logoURL: String?
+    let size: CGFloat
+    let accent: Color
+
+    @State private var logoImage: NSImage?
+
+    private var badgeText: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let first = trimmed.split(whereSeparator: { $0.isWhitespace }).first {
+            let word = String(first)
+            if word.range(of: "^[A-Za-z]{2,5}\\d{0,2}$", options: .regularExpression) != nil {
+                return String(word.prefix(5)).uppercased()
+            }
+        }
+        let compact = trimmed.filter { !$0.isWhitespace }
+        return compact.isEmpty ? "TV" : String(compact.prefix(3)).uppercased()
+    }
+
+    var body: some View {
+        ZStack {
+            if let logoImage = logoImage {
+                Image(nsImage: logoImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: max(4, size * 0.18), style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: max(4, size * 0.18), style: .continuous)
+                    .fill(accent.opacity(0.18))
+                    .overlay(
+                        Text(badgeText)
+                            .font(.system(size: max(8, size * 0.28), weight: .bold, design: .rounded))
+                            .foregroundColor(accent)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .padding(.horizontal, 2)
+                    )
+                    .frame(width: size, height: size)
+            }
+        }
+        .frame(width: size, height: size)
+        .task(id: logoURL ?? "") {
+            guard let url = logoURL?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
+                logoImage = nil
+                return
+            }
+            if let cached = OMPChannelLogoCache.shared.image(for: url) {
+                logoImage = cached
+                return
+            }
+            logoImage = nil
+            OMPChannelLogoCache.shared.load(url) { loaded in
+                if (logoURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") == url {
+                    logoImage = loaded
+                }
+            }
+        }
+    }
+}
