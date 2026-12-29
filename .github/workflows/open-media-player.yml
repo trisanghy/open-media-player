@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, experiment/open-media-player-lab, experiment/open-media-player-self-optimize]
+    branches: [main, experiment/open-media-player-lab]
     paths: ['open-media-player/**', '.github/workflows/open-media-player.yml']
 permissions:
   contents: write

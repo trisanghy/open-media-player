@@ -79,6 +79,16 @@ import Foundation
     precondition(EnrichmentTools.durationCompatible(274,269,title:1,artist:1))
     precondition(EnrichmentTools.artworkMatches(titles:["giot nang ben them"],artist:"Edward Dương",title:"Giọt Nắng Bên Thềm",performer:"Dương Edward"))
     precondition(!EnrichmentTools.artworkMatches(titles:coverTitles,artist:"Quốc Thiên",title:"Chia Cách Bình Yên",performer:"Other Artist"))
+    // Missing artist, reversed words and small spelling differences must all work.
+    let combinedTitles:Set<String>=[EnrichmentTools.songKey("Gương Mặt Lạ Lẫm Mr Siro")]
+    precondition(EnrichmentTools.artworkMatches(titles:combinedTitles,artist:"",title:"Gương Mặt Lạ Lẫm",performer:"Mr. Siro"))
+    precondition(EnrichmentTools.artworkMatches(titles:["siro mr lam la mat guong"],artist:"",title:"Gương Mặt Lạ Lẫm",performer:"Mr. Siro"))
+    precondition(EnrichmentTools.artworkMatches(titles:["binh yen cach chia"],artist:"Thien Quoc",title:"Chia Cách Bình Yên",performer:"Quốc Thiên"))
+    precondition(EnrichmentTools.artworkMatches(titles:["guong mat la lam"],artist:"Mr Siro",title:"Gương Mặt Xa Lạ Lẫm",performer:"Mr. Siro"))
+    precondition(EnrichmentTools.artworkMatches(titles:["abcdf"],artist:"",title:"abcde",performer:"Artist"))
+    precondition(!EnrichmentTools.artworkMatches(titles:["abxff"],artist:"",title:"abcde",performer:"Artist"))
+    precondition(!EnrichmentTools.artworkMatches(titles:combinedTitles,artist:"",title:"Unrelated Song",performer:"Unrelated Artist"))
+    precondition(EnrichmentTools.artworkSearchTerms(title:"Gương Mặt Lạ Lẫm Mr Siro",artist:"",filename:"Gương Mặt Lạ Lẫm Mr Siro.mp3").first=="Gương Mặt Lạ Lẫm Mr Siro")
     let searches=EnrichmentTools.lyricSearchQueries(title:"Hy Vong",artist:"Tang Nhat Tue",searchQuery:"hy vong tang nhat tue; Hy Vong; Tăng Nhật Tuệ")
     precondition(searches.contains{$0.contains{ $0.0=="q" && $0.1=="hy vong tang nhat tue"}})
     precondition(searches.contains{$0.contains{ $0.0=="track_name" && $0.1=="Hy Vong"} && $0.contains{ $0.0=="artist_name" && $0.1=="Tang Nhat Tue"}})

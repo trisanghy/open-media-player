@@ -352,16 +352,41 @@ enum EnrichmentTools {
         let diff=abs(local-remote)
         return diff<=15 || (title>=0.90 && artist>=0.75 && diff<=25)
     }
+    // Artwork has no time axis: tolerate spelling and word-order differences.
+    // Keep this threshold separate from timed lyric and canonical metadata matching.
     static func artworkScore(titles:Set<String>,artist:String,title:String,performer:String)->Double?{
-        let ts=titleSimilarity(Array(titles),title,minimum:0.93)
-        guard ts>=0.93 else{return nil}
-        let ars=artistSimilarity(artist,performer,minimum:0.92)
-        // Prefer a missing cover over artwork belonging to a different performer.
-        guard ts>=0.93,ars>=0.92 else{return nil}
-        return ts*70+ars*30
+        let name=songKey(songTitle(title)),a=artistKey(artist),p=artistKey(performer)
+        guard !name.isEmpty,!titles.isEmpty else{return nil}
+        func ordered(_ value:String)->String{value.split(separator:" ").sorted().joined(separator:" ")}
+        func match(_ x:String,_ y:String)->Double{
+            max(similarity(x,y,minimum:0.8),similarity(ordered(x),ordered(y),minimum:0.8))
+        }
+        let keys=titles.map{songKey(songTitle($0))}.filter{!$0.isEmpty}
+        let ts=keys.map{match($0,name)}.max() ?? 0
+        if a.isEmpty{
+            // A filename may contain both song and artist without separate tags.
+            let combined=p.isEmpty ? 0:(keys.map{match($0,name+" "+p)}.max() ?? 0)
+            let score=max(ts,combined)
+            return score>=0.8 ? score*100:nil
+        }
+        let ars=artistSimilarity(artist,performer,minimum:0.8)
+        guard ars>=0.8 else{return nil}
+        let combined=keys.map{match($0,name+" "+p)}.max() ?? 0
+        let titleScore=max(ts,combined)
+        guard titleScore>=0.8 else{return nil}
+        return titleScore*70+ars*30
     }
     static func artworkMatches(titles:Set<String>,artist:String,title:String,performer:String)->Bool {
         artworkScore(titles:titles,artist:artist,title:title,performer:performer) != nil
+    }
+    static func artworkSearchTerms(title:String,artist:String,filename:String)->[String]{
+        let clean=songTitle(title.isEmpty ? filename:title)
+        let variants=artistQueries(artist).prefix(2).map{clean+" "+$0}
+        var seen=Set<String>()
+        return (variants+[clean,songTitle(filename)]).filter{
+            let key=songKey($0)
+            return !key.isEmpty && seen.insert(key).inserted
+        }
     }
     static func artistQueries(_ value:String)->[String] {
         let raw=repairMetadata(value).trimmingCharacters(in:.whitespacesAndNewlines)
