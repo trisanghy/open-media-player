@@ -570,7 +570,7 @@ extension PlayerView{
             }
             GeometryReader{geo in
             let available=grid ? max(1,geo.size.width-32):1
-            let gap:CGFloat=style.dense ? 4:10
+            let gap:CGFloat=style.ultraDense ? 2:(style.dense ? 4:10)
             let columns=grid ? max(1,Int((available+gap)/(158*style.density))):1
             let width=max(1,floor((available-CGFloat(columns-1)*gap)/CGFloat(columns)))
             let cellGeometry=LibraryGridGeometry(width:width,dense:style.dense,square:true)
