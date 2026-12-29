@@ -1331,8 +1331,9 @@ private final class OMPCALayerTileRowView:NSView{
                     let idx=i
                     loadTasks[id]=Task{ @MainActor [weak self] in
                         let cg=await OMPMediaThumbnail.prepareMicro(entry)
-                        guard !Task.isCancelled,let self,idx<self.rowEntries.count,self.rowEntries[idx].id==id,idx<self.tileLayers.count else{return}
+                        guard let self else{return}
                         self.loadTasks.removeValue(forKey:id)
+                        guard !Task.isCancelled,idx<self.rowEntries.count,self.rowEntries[idx].id==id,idx<self.tileLayers.count else{return}
                         if let cg{
                             CATransaction.begin();CATransaction.setDisableActions(true)
                             self.tileLayers[idx].contents=cg
