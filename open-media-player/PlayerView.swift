@@ -413,6 +413,7 @@ struct PlayerView: View {
         let selectedFill:LinearGradient
         let selectedRowFill:Color
         var dense:Bool{density<0.60}
+    var ultraDense:Bool{density<0.33}
     }
     @AppStorage("media.library.groupByDate") var libraryGroupByDate=true
     struct LibraryGridGeometry{
