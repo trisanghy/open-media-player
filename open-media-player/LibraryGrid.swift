@@ -1544,10 +1544,10 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
             let rawColumn=floor(pt.x/stepX)
             guard rawColumn.isFinite,rawColumn>=0,rawColumn<CGFloat(row.entries.count) else{return nil}
             let cIdx=Int(rawColumn)
-            guard row.entries.indices.contains(cIdx) else{return nil}
+            guard cIdx >= 0 && cIdx < row.entries.count else{return nil}
             let localX=pt.x-CGFloat(cIdx)*stepX
             guard localX>=0,localX<=tileWidth else{return nil}
-            return row.entries[cIdx]
+            let idx = row.entries.index(row.entries.startIndex, offsetBy: cIdx); return row.entries[idx]
         }
         override func updateTrackingAreas(){
             super.updateTrackingAreas()
@@ -1693,7 +1693,7 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                         let ac = accentCGColor ?? NSColor.controlAccentColor.cgColor
                         if let view=activeCATiles[idx]{
                             if view.frame != target{view.frame=target}
-                            if updateExisting{view.configure(entries:row.entries,tileWidth:tileWidth,tileHeight:tileHeight,gap:gap,cornerRadius:cr,selectedIDs:selectedIDs,accentColor:ac)}
+                            if updateExisting{view.configure(entries:Array(row.entries),tileWidth:tileWidth,tileHeight:tileHeight,gap:gap,cornerRadius:cr,selectedIDs:selectedIDs,accentColor:ac)}
                         }else{
                             let view:OMPCALayerTileRowView
                             var wasParked=false
@@ -1702,7 +1702,7 @@ struct OMPRecycledTimelineGrid<Tile:View,Header:View>:NSViewRepresentable{
                             else if let reused=caTilePool.popLast(){view=reused}
                             else{view=OMPCALayerTileRowView(frame:target)}
                             view.frame=target
-                            view.configure(entries:row.entries,tileWidth:tileWidth,tileHeight:tileHeight,gap:gap,cornerRadius:cr,selectedIDs:selectedIDs,accentColor:ac)
+                            view.configure(entries:Array(row.entries),tileWidth:tileWidth,tileHeight:tileHeight,gap:gap,cornerRadius:cr,selectedIDs:selectedIDs,accentColor:ac)
                             if view.superview !== self{addSubview(view)}
                             if wasParked{view.isHidden=false}
                             activeCATiles[idx]=view
