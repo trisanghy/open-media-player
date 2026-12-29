@@ -82,27 +82,27 @@ struct MediaEntry: Identifiable, Equatable, Codable {
     let id: String
     let url: URL
     var title: String? = nil
-    var group: String? = nil
+    var group: String? = nil; var logo: String? = nil
     var kindOverride: MediaKind? = nil
     private let classifiedKind: MediaKind
     private let fallbackName: String
     var kind: MediaKind { kindOverride ?? classifiedKind }
     var name: String { title.flatMap{$0.isEmpty ? nil : $0} ?? fallbackName }
-    init(url:URL,title:String?=nil,group:String?=nil,kindOverride:MediaKind?=nil){
-        self.url=url;self.title=title;self.group=group;self.kindOverride=kindOverride
+    init(url:URL,title:String?=nil,group:String?=nil,kindOverride:MediaKind?=nil,logo:String?=nil){
+        self.url=url;self.title=title;self.group=group;self.kindOverride=kindOverride;self.logo=logo
         id=url.absoluteString
         classifiedKind=MediaKind.classify(url) ?? .video
         let filename=url.lastPathComponent
         fallbackName=filename.isEmpty ? (url.host ?? "Media") : filename
     }
     // Keep the existing on-disk schema; derived values are rebuilt on decode.
-    private enum CodingKeys:String,CodingKey{case url,title,group,kindOverride}
+    private enum CodingKeys:String,CodingKey{case url,title,group,kindOverride,logo}
     init(from decoder:Decoder)throws{
         let c=try decoder.container(keyedBy:CodingKeys.self)
-        self.init(url:try c.decode(URL.self,forKey:.url),title:try c.decodeIfPresent(String.self,forKey:.title),group:try c.decodeIfPresent(String.self,forKey:.group),kindOverride:try c.decodeIfPresent(MediaKind.self,forKey:.kindOverride))
+        self.init(url:try c.decode(URL.self,forKey:.url),title:try c.decodeIfPresent(String.self,forKey:.title),group:try c.decodeIfPresent(String.self,forKey:.group),kindOverride:try c.decodeIfPresent(MediaKind.self,forKey:.kindOverride),logo:try c.decodeIfPresent(String.self,forKey:.logo))
     }
     static func ==(lhs:Self,rhs:Self)->Bool{
-        lhs.url==rhs.url && lhs.title==rhs.title && lhs.group==rhs.group && lhs.kindOverride==rhs.kindOverride
+        lhs.url==rhs.url && lhs.title==rhs.title && lhs.group==rhs.group && lhs.kindOverride==rhs.kindOverride && lhs.logo==rhs.logo
     }
 }
 struct OMPSavedPlaylist: Codable, Identifiable, Equatable {
@@ -138,7 +138,7 @@ enum OMPPlaylistTools {
         var lines=["#EXTM3U"]
         for item in entries {
             let group=item.group.map{" group-title=\""+clean($0)+"\""} ?? ""
-            lines.append("#EXTINF:-1"+group+","+clean(item.name))
+            let logo=(item.logo.flatMap{$0.isEmpty ? nil : $0}).map{" tvg-logo=\""+$0.replacingOccurrences(of:"\"",with:"")+"\""} ?? ""; lines.append("#EXTINF:-1"+group+logo+","+clean(item.name))
             lines.append(item.url.absoluteString)
         }
         return lines.joined(separator:"\n")+"\n"
@@ -954,7 +954,7 @@ enum LibraryTools {
         // turning their text into relative channel URLs.
         guard !first.hasPrefix("<"),!first.hasPrefix("{"),!first.hasPrefix("[") else{return []}
         let hasHeader=first.uppercased().hasPrefix("#EXTM3U")
-        var result: [MediaEntry] = []; var seen = Set<String>(); var title: String?; var group: String?
+        var result: [MediaEntry] = []; var seen = Set<String>(); var title: String?; var group: String?; var logo: String? = nil
         let lexical=useRust ? m3uRows(text):nil
         let input=lexical ?? text.components(separatedBy:.newlines).map{($0,-1)}
         for (line,kind) in input {
@@ -964,12 +964,12 @@ enum LibraryTools {
                 let comma=extinfComma(raw,useRust:commaRust)
                 title = comma.map { String(raw[raw.index(after:$0)...]).trimmingCharacters(in:.whitespaces) }
                 group = nil
-                if let r=raw.range(of:"group-title=\""), let e=raw[r.upperBound...].firstIndex(of:"\"") { group=String(raw[r.upperBound..<e]) }
+                logo = nil; if let r=raw.range(of:"group-title=\""), let e=raw[r.upperBound...].firstIndex(of:"\"") { group=String(raw[r.upperBound..<e]) }; if let r=raw.range(of:"tvg-logo=\""), let e=raw[r.upperBound...].firstIndex(of:"\"") { let v=String(raw[r.upperBound..<e]).trimmingCharacters(in:.whitespaces); if v.lowercased().hasPrefix("http://") || v.lowercased().hasPrefix("https://") { logo=v } }
                 continue
             }
             if kind==2 || (kind<0 && raw.uppercased().hasPrefix("#EXTGRP:")) { group=String(raw.dropFirst(8)); continue }
             if raw.isEmpty || raw.hasPrefix("#") { continue }
-            defer { title=nil; group=nil }
+            defer { title=nil; group=nil; logo=nil }
             if !hasHeader && !base.isFileURL{
                 guard let absolute=URL(string:raw),networkURL(absolute) else{continue}
             }
@@ -979,7 +979,7 @@ enum LibraryTools {
             else { candidate=URL(string:raw,relativeTo:base)?.absoluteURL }
             guard let url=candidate, networkURL(url) || (base.isFileURL && url.isFileURL),
                   MediaKind.classify(url) != .playlists, seen.insert(url.absoluteString).inserted else { continue }
-            result.append(MediaEntry(url:url,title:title,group:group))
+            result.append(MediaEntry(url:url,title:title,group:group,logo:logo))
             if result.count>=limit { break }
         }
         return result
