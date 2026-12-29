@@ -211,7 +211,7 @@ extension PlayerView{
     // lazy roster, rather than for every materialized channel row.
     var managedRowStyle:ManagedRowStyle{
         let color=accent
-        return ManagedRowStyle(accent:color,iconSize:34*CGFloat(safeFileDensity),effects:effectsEnabled,
+        return ManagedRowStyle(accent:color,iconSize:max(28, min(44, 34 * CGFloat(safeFileDensity))),effects:effectsEnabled,
             normalFill:libraryCardFill(),selectedFill:libraryCardFill(selected:true),
             canMove:selectedSaved != nil || selectedSource != nil,currentID:state.current?.id,keyboardID:keyboardItemID)
     }
@@ -221,11 +221,11 @@ extension PlayerView{
         return HStack(spacing:7){
             Button{managePlay(item)}label:{
                 HStack(spacing:10){
-                    Image(systemName:item.kind.icon).foregroundStyle(style.accent).frame(width:style.iconSize,height:style.iconSize).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+                    if item.kind == .streams { OMPChannelLogoView(title: item.name, logoURL: item.logo, size: style.iconSize, accent: accent) } else { Image(systemName:item.kind.icon).foregroundStyle(style.accent).frame(width:style.iconSize,height:style.iconSize).background(Color.primary.opacity(0.055),in:RoundedRectangle(cornerRadius:8)) }
                     VStack(alignment:.leading,spacing:3){
                         Text(state.mediaDisplay(item)).font(.system(size:13,weight:.medium)).lineLimit(1)
                         Text(item.group ?? (item.url.isFileURL ? item.url.deletingLastPathComponent().lastPathComponent:item.url.host ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
+                    }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).layoutPriority(1)
                     Spacer(minLength:0)
                     if playing{Image(systemName:"speaker.wave.2.fill").foregroundStyle(style.accent)}
                 }.contentShape(Rectangle())
@@ -358,7 +358,7 @@ extension PlayerView{
         let presentation=channelPresentation
         let grid=iptvGrid
         let list=grid ? []:fileFacts.rowsForChannels(key:presentation.key,folders:presentation.folders,open:openGroups,forceOpen:forceOpen)
-        let gridMinimum=215*CGFloat(safeFileDensity)
+        let gridMinimum=max(140, 215 * CGFloat(safeFileDensity))
         let style=managedRowStyle
         return ScrollViewReader{proxy in
             OMPScrollView{
