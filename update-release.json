@@ -1,21 +1,21 @@
 {
-  "tag_name": "nightly-lab-24aae4a0771306982922ca6f3c7610737ddd6bd3",
-  "target_commitish": "24aae4a0771306982922ca6f3c7610737ddd6bd3",
-  "published_at": "2026-12-29T04:07:51Z",
+  "tag_name": "nightly-lab-117cec2d73607ba56560cd6bf5e725cf1d11538d",
+  "target_commitish": "117cec2d73607ba56560cd6bf5e725cf1d11538d",
+  "published_at": "2026-12-29T05:51:06Z",
   "draft": false,
   "prerelease": true,
   "assets": [
     {
-      "name": "OpenMediaPlayer-0.11.0.89-mac-arm64-24aae4a0.dmg",
+      "name": "OpenMediaPlayer-0.11.0.89-mac-arm64-117cec2d.dmg",
       "state": "uploaded",
-      "size": 25301438,
-      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-lab-24aae4a0771306982922ca6f3c7610737ddd6bd3/OpenMediaPlayer-0.11.0.89-mac-arm64-24aae4a0.dmg"
+      "size": 25301640,
+      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-lab-117cec2d73607ba56560cd6bf5e725cf1d11538d/OpenMediaPlayer-0.11.0.89-mac-arm64-117cec2d.dmg"
     },
     {
       "name": "SHA256SUMS.txt",
       "state": "uploaded",
       "size": 485,
-      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-lab-24aae4a0771306982922ca6f3c7610737ddd6bd3/SHA256SUMS.txt"
+      "browser_download_url": "https://github.com/trisanghy/open-media-player/releases/download/nightly-lab-117cec2d73607ba56560cd6bf5e725cf1d11538d/SHA256SUMS.txt"
     }
   ]
 }
