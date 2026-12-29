@@ -170,8 +170,9 @@ enum EnrichmentTools {
         return mergedManualLyrics(rows,title:title,artist:artist,duration:duration,searchQuery:searchQuery)
     }
     static func lrc(_ text:String)->[TimedLyric]{lrcCandidate(text,useRust:LibraryTools.rustLRCEnabled)}
+    private static let lrcTagPattern = try! NSRegularExpression(pattern:#"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]"#)
     static func lrcCandidate(_ text:String,useRust:Bool)->[TimedLyric] {
-        let pattern = try! NSRegularExpression(pattern:#"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]"#)
+        let pattern = lrcTagPattern
         var result:[TimedLyric]=[]
         var offset=0.0
         if let match=text.range(of:#"\[offset:[+-]?\d+\]"#,options:.regularExpression) {
