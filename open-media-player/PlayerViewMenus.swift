@@ -517,7 +517,7 @@ extension PlayerView{
             AnyHashable(state.current?.id ?? ""),AnyHashable(state.lyrics.isEmpty),AnyHashable(state.plainLyrics.isEmpty),
             AnyHashable(editFullscreenLyricSize),AnyHashable(lyricFontSize),AnyHashable(lyricLineSpacing),
             AnyHashable(fullscreenLyricFontSize),AnyHashable(fullscreenLyricLineSpacing),
-            AnyHashable(lyricBold),AnyHashable(lyricCentered),AnyHashable(lyricFontFamily)]
+            AnyHashable(lyricBold),AnyHashable(lyricCentered),AnyHashable(lyricFontFamily),AnyHashable(editorTab)]
     }
     var songEditorDialog:some View{
         VStack(alignment:.leading,spacing:10){
@@ -583,13 +583,13 @@ extension PlayerView{
                 Button{editorTab=tab.0}label:{
                     Label(I18n.text(tab.1),systemImage:tab.2)
                         .font(.system(size:13,weight:selected ? .semibold:.medium)).lineLimit(1).minimumScaleFactor(0.72)
-                        .frame(maxWidth:.infinity,minHeight:36)
                         .padding(.horizontal,5)
+                        .frame(maxWidth:.infinity,minHeight:36)
                         .background(selected ? accent.opacity(0.35):Color.primary.opacity(0.07),in:RoundedRectangle(cornerRadius:9))
                         .overlay{RoundedRectangle(cornerRadius:9).strokeBorder(selected ? accent.opacity(0.85):Color.primary.opacity(0.09),lineWidth:1).allowsHitTesting(false)}
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected:[])
             }
-        }
+        }.id(editorTab)
     }
 }
