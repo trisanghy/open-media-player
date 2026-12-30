@@ -105,7 +105,7 @@ sealed partial class MainWindow
         };
     }
 
-    readonly DispatcherTimer preciseWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(110) };
+    readonly DispatcherTimer preciseWheelIdle = new() { Interval = TimeSpan.FromMilliseconds(65) };
     double preciseWheelX, preciseWheelY;
     int preciseWheelAxis; // 0 = undecided, 1 = vertical, -1 = horizontal
     long verticalGestureSuppressUntil;
@@ -150,6 +150,18 @@ sealed partial class MainWindow
         else if (dy > 0) ChangeSection(current.Kind);
     }
 
+    DispatcherTimer? tvDisplaySyncTimer;
+    internal void QueueTvDisplaySync()
+    {
+        if (closing) return;
+        if (tvDisplaySyncTimer == null)
+        {
+            tvDisplaySyncTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+            tvDisplaySyncTimer.Tick += (_, _) => { tvDisplaySyncTimer.Stop(); if (!closing) SyncTvDisplay(); };
+        }
+        tvDisplaySyncTimer.Stop(); tvDisplaySyncTimer.Start();
+    }
+
     void ZoomPhotoAt(double zoom, Point pointer)
     {
         double old = photoScale.ScaleX, next = Math.Clamp(zoom, 1, 10);
@@ -161,8 +173,8 @@ sealed partial class MainWindow
         catch (InvalidOperationException) { center = new Point(screen.ActualWidth / 2 + photoPan.X, screen.ActualHeight / 2 + photoPan.Y); }
         double ratio = next / Math.Max(1, old);
         photoScale.ScaleX = photoScale.ScaleY = next;
-        if (next == 1) { photoPan.X = photoPan.Y = 0; return; }
-        PanPhoto((pointer.X - center.X) * (1 - ratio), (pointer.Y - center.Y) * (1 - ratio));
+        if (next == 1) { photoPan.X = photoPan.Y = 0; QueueTvDisplaySync(); return; }
+        PanPhoto((pointer.X - center.X) * (1 - ratio), (pointer.Y - center.Y) * (1 - ratio)); QueueTvDisplaySync();
     }
 
     void PanPhotoAtEdge(double dx, double dy)
@@ -201,11 +213,23 @@ sealed partial class MainWindow
         entries.ManipulationCompleted += (_, _) => pinch = 1;
     }
 
+    DispatcherTimer? libraryDensitySaveTimer;
+    void QueueLibraryDensitySave()
+    {
+        if (closing) return;
+        if (libraryDensitySaveTimer == null)
+        {
+            libraryDensitySaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            libraryDensitySaveTimer.Tick += (_, _) => { libraryDensitySaveTimer.Stop(); if (!closing) prefs.Save(); };
+        }
+        libraryDensitySaveTimer.Stop(); libraryDensitySaveTimer.Start();
+    }
+
     void StepLibraryDensity(int direction)
     {
         double next = Math.Clamp(prefs.LibraryCardDensity + direction * 20, 110, 250);
         if (Math.Abs(next - prefs.LibraryCardDensity) < 1) return;
-        prefs.LibraryCardDensity = next; prefs.Save();
+        prefs.LibraryCardDensity = next; QueueLibraryDensitySave();
         RelayoutLibraryGrid();
     }
 
@@ -424,7 +448,7 @@ internal sealed class SmoothScrollBehavior
         onScroll?.Invoke();
         bool discrete = e.Delta != 0 && e.Delta % 120 == 0;
         double current = horizontal ? sv.HorizontalOffset : sv.VerticalOffset;
-        if (!discrete || !effectsEnabled())
+        if (!effectsEnabled())
         {
             StopAnimation();
             double step = discrete ? (e.Delta / 120.0) * wheelStep : e.Delta * 0.92;
@@ -435,7 +459,7 @@ internal sealed class SmoothScrollBehavior
             return;
         }
         if (!animating) targetOffset = current;
-        targetOffset = Math.Clamp(targetOffset - (e.Delta / 120.0) * wheelStep, 0, max);
+        targetOffset = Math.Clamp(targetOffset - (discrete ? (e.Delta / 120.0) * wheelStep : e.Delta * 0.92), 0, max);
         if (!animating)
         {
             animating = true;
