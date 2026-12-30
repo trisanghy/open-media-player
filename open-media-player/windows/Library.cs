@@ -8,10 +8,10 @@ sealed class MediaHabit {
  public double Last{get;set;}
  public Dictionary<int,double> Hours{get;set;}=new();
 }
-record Entry(string Location,string Title,string Kind,string Group="") {
+record Entry(string Location,string Title,string Kind,string Group="",string? Logo=null) {
  public Uri Uri => new(Location);
  public string Name => string.IsNullOrWhiteSpace(Title) ? (Uri.IsFile?Path.GetFileName(Uri.LocalPath):Uri.Host) : Title;
- public static Entry From(Uri u,string title="",string group="") => new(u.AbsoluteUri,title,KindOf(u),group);
+ public static Entry From(Uri u,string title="",string group="",string? logo=null) => new(u.AbsoluteUri,title,KindOf(u),group,logo);
  public static Entry Local(Uri u){
   var e=From(u);
   if(e.Kind=="Playlists"&&u.IsFile){try{if(new FileInfo(u.LocalPath).Length<=25*1024*1024&&Library.Hls(File.ReadAllText(u.LocalPath)))return e with{Kind="IPTV / Streams"};}catch{}}
@@ -164,17 +164,17 @@ static class Library {
   var first=text.Trim().TrimStart('\uFEFF');
   if(first.StartsWith('<')||first.StartsWith('{')||first.StartsWith('['))return new();
   bool hasHeader=first.StartsWith("#EXTM3U",StringComparison.OrdinalIgnoreCase);
-  var result=new List<Entry>();var seen=new HashSet<string>();string title="",group="";
+  var result=new List<Entry>();var seen=new HashSet<string>();string title="",group="";string? logo=null;
   foreach(var line in text.Split('\n')){
    var s=line.Trim().TrimStart('\uFEFF');if(s.StartsWith("#EXTINF:",StringComparison.OrdinalIgnoreCase)){
     bool quoted=false;int comma=-1;for(int i=0;i<s.Length;i++){if(s[i]=='"')quoted=!quoted;if(s[i]==','&&!quoted){comma=i;break;}}
-    title=comma<0?"":s[(comma+1)..].Trim();group=Regex.Match(s,"group-title=\"([^\"]*)\"").Groups[1].Value;continue;
+    title=comma<0?"":s[(comma+1)..].Trim();group=Regex.Match(s,"group-title=\"([^\"]*)\"").Groups[1].Value;var lg=Regex.Match(s,"tvg-logo=\"([^\"]*)\"").Groups[1].Value;logo=string.IsNullOrWhiteSpace(lg)?null:lg;continue;
    }
    if(s.StartsWith("#EXTGRP:",StringComparison.OrdinalIgnoreCase)){group=s[8..];continue;}
    if(s.Length==0||s.StartsWith('#'))continue;
-   if(!hasHeader&&!origin.IsFile&&(!Uri.TryCreate(s,UriKind.Absolute,out var absolute)||!Network(absolute))){title=group="";continue;}
-   if(Uri.TryCreate(origin,s,out var u)&&(Network(u)||(origin.IsFile&&u.IsFile))&&Entry.KindOf(u)!="Playlists"&&seen.Add(u.AbsoluteUri))result.Add(Entry.From(u,title,group));
-   title=group="";if(result.Count>=30000)break;
+   if(!hasHeader&&!origin.IsFile&&(!Uri.TryCreate(s,UriKind.Absolute,out var absolute)||!Network(absolute))){title=group="";logo=null;continue;}
+   if(Uri.TryCreate(origin,s,out var u)&&(Network(u)||(origin.IsFile&&u.IsFile))&&Entry.KindOf(u)!="Playlists"&&seen.Add(u.AbsoluteUri))result.Add(Entry.From(u,title,group,logo));
+   title=group="";logo=null;if(result.Count>=30000)break;
   }return result;
  }
  public static List<Entry> Scan(IEnumerable<string> folders,IEnumerable<string>? excluding=null){
