@@ -337,7 +337,7 @@ internal sealed class PhotoDecodeCache : IDisposable
             _ = Task.Run(async () =>
             {
                 try { await DecodeAsync(target, 1920, ct); }
-                catch { }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Slideshow prefetch decode failed: " + ex.Message); }
                 finally { lock (gate) inFlight.Remove(target.Location); }
             }, ct);
         }
@@ -614,21 +614,21 @@ sealed partial class MainWindow
                 using (var output = File.Create(path)) encoder.Save(output);
                 if (gen != Interlocked.Read(ref castPhotoGeneration))
                 {
-                    try { File.Delete(path); } catch { }
+                    try { File.Delete(path); } catch (Exception deleteEx) { System.Diagnostics.Debug.WriteLine("Cast temp photo cleanup failed: " + deleteEx.Message); }
                     return;
                 }
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (closing || gen != Interlocked.Read(ref castPhotoGeneration) || castName.Length == 0 || castPhotoPlayer == null)
                     {
-                        try { File.Delete(path); } catch { }
+                        try { File.Delete(path); } catch (Exception deleteEx) { System.Diagnostics.Debug.WriteLine("Cast temp photo cleanup failed: " + deleteEx.Message); }
                         return;
                     }
                     try
                     {
                         castPhotoPlayer.Stop();
                         castPhotoMedia?.Dispose();
-                        if (castPhotoPath != null) try { File.Delete(castPhotoPath); } catch { }
+                        if (castPhotoPath != null) try { File.Delete(castPhotoPath); } catch (Exception deleteEx) { System.Diagnostics.Debug.WriteLine("Previous cast photo cleanup failed: " + deleteEx.Message); }
                         castPhotoPath = path;
                         castPhotoMedia = new LibVLCSharp.Shared.Media(engine, new Uri(castPhotoPath));
                         castPhotoMedia.AddOption(":image-duration=-1");
@@ -642,7 +642,7 @@ sealed partial class MainWindow
             }
             catch (Exception ex)
             {
-                try { File.Delete(path); } catch { }
+                try { File.Delete(path); } catch (Exception deleteEx) { System.Diagnostics.Debug.WriteLine("Cast temp photo cleanup failed: " + deleteEx.Message); }
                 Dispatcher.BeginInvoke(new Action(() => { if (gen == Interlocked.Read(ref castPhotoGeneration)) FailCast(ex.Message); }));
             }
         });
@@ -670,7 +670,7 @@ sealed partial class MainWindow
 
         var header = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(header, Dock.Top);
-        var badge = new Border { Width = 38, Height = 38, CornerRadius = new CornerRadius(10), Background = selectionAccent, Child = new TextBlock { Text = "▧", FontSize = 18, Foreground = accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+        var badge = new Border { Width = 38, Height = 38, CornerRadius = new CornerRadius(10), Background = selectionAccent, Child = new Viewbox { Width = 20, Height = 20, SnapsToDevicePixels = true, UseLayoutRounding = true, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = new Canvas { Width = 24, Height = 24, SnapsToDevicePixels = true, UseLayoutRounding = true, Children = { new System.Windows.Shapes.Path { Data = Geometry.Parse("M3,5 L21,5 L21,19 L3,19 Z M8,10 A1.5,1.5 0 1,1 7.99,10 Z M21,15 L16,10 L5,19"), Stroke = accent, StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, SnapsToDevicePixels = true, UseLayoutRounding = true } } } } };
         var headText = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         headText.Children.Add(new TextBlock { Text = L("Slideshow", "Trình chiếu"), FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = ink });
         headText.Children.Add(new TextBlock { Text = I18n.T("{0} photos in the current collection", photos.Count.ToString()), FontSize = 12, Foreground = mutedInk });
