@@ -344,12 +344,11 @@ jobs:
         continue-on-error: true
         run: bash open-media-player/ci/archive-build-reuse.sh
   windows-preview:
-    name: Windows x64 build and playback smoke (after Mac)
+    name: Windows x64 build and playback smoke
     concurrency:
       group: omp-windows-x64-${{ github.ref }}-${{ (contains(github.event.head_commit.message, '[publish stable]') || contains(github.event.head_commit.message, '[verify release]') || contains(github.event.head_commit.message, '[lab prerelease]')) && 'release' || 'preview' }}
       cancel-in-progress: false
-    needs: [preview]
-    if: ${{ always() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.windows_screenshots) || (needs.preview.result == 'success' && needs.preview.outputs.dmg == 'success')) }}
+    if: ${{ !cancelled() }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
