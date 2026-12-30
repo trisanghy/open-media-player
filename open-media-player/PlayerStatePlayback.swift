@@ -369,7 +369,7 @@ extension PlayerState{
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
         let sameStreamKindSwitch = !casting && current?.kind == .streams && item.kind == .streams
-        frameOutput.preserveFrameAcrossSwitch = sameStreamKindSwitch
+        frameOutput.preserveFrameAcrossSwitch = sameStreamKindSwitch && softwareDecode
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
                             forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode,
                             preserveStreamFrame:sameStreamKindSwitch)
@@ -381,7 +381,7 @@ extension PlayerState{
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
         lastSaved=Date.distantPast
-        if useFrameOutput && !sameStreamKindSwitch{useFrameOutput=false}
+        if useFrameOutput && (!sameStreamKindSwitch || !softwareDecode){useFrameOutput=false}
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         if photo != nil{photo=nil}
         current = item
