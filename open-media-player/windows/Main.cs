@@ -3048,12 +3048,12 @@ static class LibraryDiskIndex {
 static class MediaThumbnail {
  static readonly SemaphoreSlim gate=new(2);
  static readonly System.Collections.Concurrent.ConcurrentDictionary<string,(BitmapSource? image,double duration)> cache=new();
- static readonly System.Collections.Concurrent.ConcurrentQueue<string> order=new();
+ static readonly System.Collections.Concurrent.ConcurrentQueue<string> order=new(); static readonly System.Collections.Concurrent.ConcurrentDictionary<string,BitmapSource> microCache=new(); static readonly System.Collections.Concurrent.ConcurrentQueue<string> microOrder=new(); static BitmapSource? DownscaleMicro(BitmapSource? src){if(src==null||src.PixelWidth<=160)return src;double s=160.0/src.PixelWidth;var tb=new TransformedBitmap(src,new ScaleTransform(s,s));tb.Freeze();return tb;} static BitmapSource? RememberMicro(string id,BitmapSource? src){var micro=DownscaleMicro(src);if(micro==null)return null;microCache[id]=micro;microOrder.Enqueue(id);while(microCache.Count>1600&&microOrder.TryDequeue(out var old))microCache.TryRemove(old,out _);return micro;}
  record DiskRecord(LibraryDiskIndex.Fact Facts,double Duration,byte[]? Jpeg,DateTime Created);
  static string DiskDir=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenMediaPlayer","Thumbnails-v1");
  static string DiskFile(Entry item)=>Path.Combine(DiskDir,Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(item.Location)))+".json");
- public static void Invalidate(string id)=>cache.TryRemove(id,out _);
- public static void Remember(string id,BitmapSource art){cache.AddOrUpdate(id,(art,0),(_,old)=>(art,old.duration));order.Enqueue(id);while(cache.Count>600&&order.TryDequeue(out var old))cache.TryRemove(old,out _);}
+ public static void Invalidate(string id){cache.TryRemove(id,out _);microCache.TryRemove(id,out _);}
+ public static void Remember(string id,BitmapSource art){cache.AddOrUpdate(id,(art,0),(_,old)=>(art,old.duration));order.Enqueue(id);while(cache.Count>600&&order.TryDequeue(out var old))cache.TryRemove(old,out _);RememberMicro(id,art);}
  public static void Prune(){try{if(!Directory.Exists(DiskDir))return;long bytes=0;foreach(var f in new DirectoryInfo(DiskDir).EnumerateFiles("*.json").OrderByDescending(f=>f.LastWriteTimeUtc)){bytes+=f.Length;if(bytes>512L*1024*1024||f.LastWriteTimeUtc<DateTime.UtcNow.AddDays(-45))try{f.Delete();}catch{}}}catch{}}
  static (BitmapSource? image,double duration) ReadCached(Entry item){
   var fact=LibraryDiskIndex.ReadFact(item);var path=DiskFile(item);
@@ -3063,7 +3063,7 @@ static class MediaThumbnail {
   return result;
  }
  public static BitmapSource? Cached(Entry item)=>cache.TryGetValue(item.Location,out var found)?found.image:null;
- public static bool TryCached(Entry item,out (BitmapSource? image,double duration) result)=>cache.TryGetValue(item.Location,out result);
+ public static bool TryCached(Entry item,out (BitmapSource? image,double duration) result)=>cache.TryGetValue(item.Location,out result); public static bool TryCachedMicro(Entry item,out BitmapSource? image)=>microCache.TryGetValue(item.Location,out image); public static async Task<(BitmapSource? image,double duration)> GetMicro(Entry item){if(microCache.TryGetValue(item.Location,out var micro))return(micro,cache.TryGetValue(item.Location,out var c)?c.duration:0);var res=await Get(item);if(res.image!=null)micro=RememberMicro(item.Location,res.image);return(micro??res.image,res.duration);}
  [StructLayout(LayoutKind.Sequential)] struct NativeSize{public int cx,cy;}
  [ComImport,Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
  interface IShellItemImageFactory{[PreserveSig]int GetImage(NativeSize size,uint flags,out IntPtr bitmap);}
@@ -3073,7 +3073,7 @@ static class MediaThumbnail {
   if(!item.Uri.IsFile)return(null,0);if(cache.TryGetValue(item.Location,out var found))return found;
   await gate.WaitAsync();try{
    if(cache.TryGetValue(item.Location,out found))return found;
-   found=await Task.Run(()=>ReadCached(item));if(item.Kind=="Music"&&SongArtwork.Load(item.Location) is BitmapSource saved)found.image=saved;cache[item.Location]=found;order.Enqueue(item.Location);while(cache.Count>600&&order.TryDequeue(out var old))cache.TryRemove(old,out _);return found;
+   found=await Task.Run(()=>ReadCached(item));if(item.Kind=="Music"&&SongArtwork.Load(item.Location) is BitmapSource saved)found.image=saved;cache[item.Location]=found;order.Enqueue(item.Location);while(cache.Count>600&&order.TryDequeue(out var old))cache.TryRemove(old,out _);if(found.image!=null)RememberMicro(item.Location,found.image);return found;
   }finally{gate.Release();}
  }
  static (BitmapSource? image,double duration) Read(Entry item){
