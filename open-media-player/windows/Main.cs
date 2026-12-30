@@ -395,7 +395,7 @@ sealed partial class MainWindow:Window {
       if(!ConfirmedMissing(deleted)||ConfirmedMissing(unavailable)||ConfirmedMissing(musicFixture))throw new Exception("Confirmed missing media policy");
       if(!SkipMissingLocal(deleted)||library.Any(e=>e.Location==deleted.Location)||queue.Any(e=>e.Location==deleted.Location)||prefs.Favorites.Contains(deleted.Location))throw new Exception("Deleted media cleanup failed");
       if(library.FirstOrDefault(x=>x.Kind=="Photos") is Entry samplePhoto){
-       PlayNow(samplePhoto);root.UpdateLayout();
+       PlayNow(samplePhoto);for(int i=0;i<120&&image.Source==null;i++)await Task.Delay(25);root.UpdateLayout();
        if(currentMode!="photo"||image.Source==null)throw new Exception("GUI photo decode failed");
        SetPhotoZoom(20);if(photoScale.ScaleX!=10)throw new Exception("GUI photo zoom limit failed");
        ResetPhotoView();if(photoScale.ScaleX!=1||photoRotation.Angle!=0)throw new Exception("GUI photo reset failed");
