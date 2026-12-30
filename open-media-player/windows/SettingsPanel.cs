@@ -389,7 +389,7 @@ sealed partial class MainWindow
                         foreach (var page in pages.Where(p => p.Id != "general"))
                         {
                             Page(page.Id); win.UpdateLayout();
-                            CaptureAuditDialog(win, root, Path.Combine(Path.GetDirectoryName(capturePath)!, Path.GetFileNameWithoutExtension(capturePath) + "-" + page.Id + ".png"));
+                            CaptureAuditDialog(win, root, System.IO.Path.Combine(System.IO.Path.GetDirectoryName(capturePath)!, System.IO.Path.GetFileNameWithoutExtension(capturePath) + "-" + page.Id + ".png"));
                         }
                     }
                 }
