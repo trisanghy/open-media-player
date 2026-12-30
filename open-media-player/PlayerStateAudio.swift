@@ -225,7 +225,6 @@ extension PlayerState{
             outgoingStreamPlayer=nil
             outgoing.stop();outgoing.drawable=nil;outgoing.media=nil
         }
-        videoHost?.clearOutgoingStreamView()
     }
     func resetPlaybackEngine(replace:Bool,forceSoftwareDecoder:Bool=false,preserveStreamFrame:Bool=false){
         var phase=OMPVideoSwipePhases.clock()
@@ -234,26 +233,6 @@ extension PlayerState{
         OMPVideoSwipePhases.mark("engineResetState",&phase)
         videoSurfaceGeneration=UUID()
         let old=player
-        if preserveStreamFrame && replace && !useFrameOutput && !casting, let host=videoHost {
-            clearOutgoingStreamHandoff()
-            old.pause()
-            _ = host.beginStreamHandoff()
-            outgoingStreamPlayer=old
-            outgoingStreamDeadline=ProcessInfo.processInfo.systemUptime+8
-            player=Self.makePlaybackPlayer(forceSoftwareDecoder:forceSoftwareDecoder)
-            nativeDrawable=host.native
-            host.sizingPlayer=player;host.invalidateSizing()
-            let check=Timer(timeInterval:0.12,repeats:true){[weak self] _ in
-                guard let self else{return}
-                let expired=ProcessInfo.processInfo.systemUptime >= self.outgoingStreamDeadline
-                let ready=self.player.hasVideoOut && self.player.videoSize.width>0 && self.player.isPlaying
-                if expired || (ready && (self.videoHost?.bumpOutgoingStreamReadyTicks() ?? 2) >= 2){
-                    self.clearOutgoingStreamHandoff()
-                }
-            }
-            outgoingStreamClearTimer=check;RunLoop.main.add(check,forMode:.common)
-            return
-        }
         clearOutgoingStreamHandoff()
         old.stop();frameOutput.detach(old);old.drawable=nil;old.media=nil
         OMPVideoSwipePhases.mark("engineStopDetach",&phase)
