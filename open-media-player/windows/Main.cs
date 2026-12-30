@@ -425,7 +425,7 @@ sealed partial class MainWindow:Window {
        bool previousEffects=prefs.DisableEffects,previousShuffle=shuffle;var previousRepeat=prefs.RepeatMode;
        try{
         Console.WriteLine("SMOKE: transport mode controls");prefs.DisableEffects=true;shuffle=false;prefs.RepeatMode=RepeatMode.Off;RefreshShuffleButtons();RefreshRepeatButtons();
-        bool ModeActive(Button button)=>button.Content is Grid g&&g.Children[0] is System.Windows.Shapes.Path p&&ReferenceEquals(p.Stroke,accent)&&Math.Abs(p.StrokeThickness-1.98)<.001&&ReferenceEquals(button.Background,Brushes.Transparent);
+        bool ModeActive(Button button)=>button.Content is Grid g&&g.Children.Count>0&&g.Children[0] is Viewbox{Child:Canvas{Children.Count:>0} c}&&c.Children[0] is System.Windows.Shapes.Path p&&ReferenceEquals(p.Stroke,accent)&&Math.Abs(p.StrokeThickness-1.98)<.001&&ReferenceEquals(button.Background,Brushes.Transparent);
         bool ModeOne(Button button)=>button.Content is Grid g&&g.Children.Count==2&&g.Children[1] is TextBlock t&&t.Text=="1";
         if(shuffleButtons.Count==0||repeatButtons.Count==0||shuffleButtons.Any(ModeActive)||repeatButtons.Any(ModeActive))throw new Exception("Mode off appearance");
         shuffleButtons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
