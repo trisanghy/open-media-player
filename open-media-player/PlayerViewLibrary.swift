@@ -292,7 +292,7 @@ extension PlayerView{
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }else{
                     OMPScrollView{
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:180*CGFloat(safeFileDensity)),spacing:10)],spacing:10){
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:max(168,180*CGFloat(safeFileDensity))),spacing:12)],spacing:12){
                             ForEach(collectionRows){list in
                                 Button{savedListID=list.id;sourceID="";clearMediaSelection()}label:{
                                     VStack(alignment:.leading,spacing:8){
@@ -307,7 +307,7 @@ extension PlayerView{
                                     Button(I18n.text("Remove collection"),role:.destructive){savedListID=list.id;confirmListDelete=true}
                                 }
                             }
-                        }
+                        }.padding(2)
                     }.background(libraryDensityGesture)
                 }
             }
