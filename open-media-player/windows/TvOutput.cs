@@ -752,13 +752,13 @@ button{font:inherit;cursor:pointer;border:1px solid #555b6c;background:#262a36;c
 <div id="pair"><div class="pair-card"><div class="eyebrow">OPEN MEDIA PLAYER · TV</div><h1>Kết nối TV Receiver</h1><p>Nhập mã 6 số hiển thị trong Open Media Player trên máy tính.</p>
 <input id="pin" type="tel" maxlength="6" autocomplete="off" placeholder="000000"><button id="join">Kết nối</button><div id="err"></div><div id="hint">Chỉ dùng trong mạng nội bộ tin cậy.</div></div></div>
 <div id="main">
-  <div id="art"><div id="artwork"><div id="note">♪</div><img id="cover" alt=""></div><div id="title">Open Media Player</div><div id="artist"></div><div id="msg"></div></div>
+  <div id="art"><div id="artwork"><div id="note"><svg viewBox="0 0 24 24" width="64" height="64" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></div><img id="cover" alt=""></div><div id="title">Open Media Player</div><div id="artist"></div><div id="msg"></div></div>
   <div id="lyricsWrap"><div id="lyrics"></div></div>
   <canvas id="spec" width="960" height="90"></canvas>
   <div id="bar">
-    <button id="prev" aria-label="Trước">⏮</button><button id="play" aria-label="Phát"><span id="playGlyph">▶</span></button><button id="next" aria-label="Sau">⏭</button>
+    <button id="prev" aria-label="Trước"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor"/><line x1="5" y1="19" x2="5" y2="5"/></svg></button><button id="play" aria-label="Phát"><span id="playGlyph"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg></span></button><button id="next" aria-label="Sau"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor"/><line x1="19" y1="5" x2="19" y2="19"/></svg></button>
     <span id="elapsed">0:00</span><input id="seek" type="range" min="0" max="1" step="0.5" value="0"><span id="remaining">-0:00</span>
-    <button id="listen">🔊 Nghe trên TV</button>
+    <button id="listen"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:middle;margin-right:6px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>Nghe trên TV</button>
   </div>
 </div>
 <audio id="audio" preload="none"></audio>
@@ -776,7 +776,7 @@ function command(name,value){if(commandBusy||!snapshot||!snapshot.music)return;c
 $('play').onclick=function(){if(snapshot)command(snapshot.playing?'pause':'play')};$('prev').onclick=function(){command('previous')};$('next').onclick=function(){command('next')};
 $('seek').oninput=function(){seekEditing=true;$('elapsed').textContent=fmt(+this.value);$('remaining').textContent='-'+fmt((snapshot?snapshot.duration:0)-this.value)};
 $('seek').onchange=function(){seekEditing=false;holdSeekUntil=performance.now()+950;command('seek',+this.value)};
-$('listen').onclick=function(){listen=!listen;this.textContent=listen?'🔇 Tắt âm TV':'🔊 Nghe trên TV';if(!listen){audio.pause();audioKey=''}else if(snapshot)syncAudio(snapshot,clock)};
+$('listen').onclick=function(){listen=!listen;this.innerHTML=listen?'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:middle;margin-right:6px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>Tắt âm TV':'<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:middle;margin-right:6px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>Nghe trên TV';if(!listen){audio.pause();audioKey=''}else if(snapshot)syncAudio(snapshot,clock)};
 function syncAudio(s,elapsed){if(!listen||!s.music||!s.audio){if(!audio.paused)audio.pause();return}if(audioKey!==s.audio){audioKey=s.audio;audio.src='/audio/'+token+'/'+s.audio}if(s.playing&&audio.paused){audio.currentTime=elapsed;audio.play().catch(function(){})}else if(!s.playing&&!audio.paused){audio.pause()}else if(Math.abs(audio.currentTime-elapsed)>1.2){audio.currentTime=elapsed}}
 function updateCover(key){if(key===coverKey)return;coverKey=key;if(!key){$('cover').className='';$('cover').src='';$('bg').style.backgroundImage='';$('note').style.display='flex';return}var s=epoch;req('/cover','GET',function(st,val){if(s!==epoch||st!==200||!val)return;var src='data:image/jpeg;base64,'+val;$('cover').src=src;$('cover').className='ready';$('bg').style.backgroundImage='url('+src+')';$('note').style.display='none'})}
 function buildLyrics(s){var k=s.track+'|'+(s.lyrics?s.lyrics.length:0)+'|'+(s.plain?s.plain.length:0);if(k===lyricKey)return;lyricKey=k;rows=s.lyrics||[];active=-1;var box=$('lyrics');box.innerHTML='';if(rows.length){for(var i=0;i<rows.length;i++){var d=document.createElement('div');d.className='line';d.textContent=rows[i].text;box.appendChild(d)}}else if(s.plain){var p=document.createElement('div');p.id='plain';p.textContent=s.plain;box.appendChild(p)}}
@@ -785,7 +785,7 @@ function findLine(t){var lo=0,hi=rows.length-1,ans=-1;while(lo<=hi){var mid=(lo+
 function poll(){if(busy||!token)return;busy=true;var sent=performance.now(),s=epoch;req('/state','GET',function(st,val){busy=false;if(s!==epoch)return;if(st===401){resetPair();return}if(st!==200){snapshot=null;$('msg').textContent='Mất kết nối · đang thử lại';return}
 try{var d=JSON.parse(val),now=performance.now(),prev=snapshot,changed=!prev||prev.track!==d.track;var el=Math.max(0,d.elapsed+(d.playing?Math.min(.12,(now-sent)/2000)*(d.speed||1):0));snapshot=d;anchor=now;clock=(changed||!d.playing||Math.abs(clock-el)>.65)?el:clock+(el-clock)*.22;
 buildLyrics(d);for(var i=0;i<64;i++)targets[i]=(d.playing&&d.bands&&i<d.bands.length)?d.bands[i]:0;syncAudio(d,el);updateCover(d.cover);
-$('playGlyph').textContent=d.playing?'⏸':'▶';$('seek').disabled=!d.canSeek;if(!seekEditing)$('seek').max=Math.max(1,d.duration||0);
+$('playGlyph').innerHTML=d.playing?'<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>':'<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>';$('seek').disabled=!d.canSeek;if(!seekEditing)$('seek').max=Math.max(1,d.duration||0);
 $('title').textContent=d.music?d.title:'Open Media Player';$('artist').textContent=d.music?d.artist:'';$('msg').textContent=d.music?(d.playing?'':'Tạm dừng'):'Đang chờ nhạc'}catch(e){}})}
 function frame(now){requestAnimationFrame(frame);var dt=frameAt?Math.min(.08,Math.max(0,(now-frameAt)/1000)):0;frameAt=now;if(!visible)return;
 if(snapshot){if(snapshot.playing&&now-anchor<1200)clock+=dt*(snapshot.speed||1);var t=listen&&audioKey===snapshot.audio&&audio.readyState>=2&&!audio.paused?audio.currentTime:clock;if(rows.length)setActiveLine(findLine(t+(snapshot.offset||0)));if(!seekEditing&&now>holdSeekUntil&&now-lastProgressAt>80){lastProgressAt=now;$('seek').value=Math.min(snapshot.duration||0,Math.max(0,t));$('elapsed').textContent=fmt(t);$('remaining').textContent='-'+fmt((snapshot.duration||0)-t)}}
@@ -1172,7 +1172,7 @@ sealed partial class MainWindow
                     for (int i = 0; i < lyrics.Count; i++) { if (lyrics[i].Seconds <= t) idx = i; else break; }
                     var lines = new List<string>();
                     if (idx > 0) lines.Add(lyrics[idx - 1].Text);
-                    if (idx >= 0) lines.Add("▶ " + lyrics[idx].Text);
+                    if (idx >= 0) lines.Add(lyrics[idx].Text);
                     if (idx + 1 < lyrics.Count) lines.Add(lyrics[idx + 1].Text);
                     tvLyricText.Text = lines.Count > 0 ? string.Join("\n\n", lines) : lyrics[0].Text;
                 }
@@ -1366,7 +1366,7 @@ sealed partial class MainWindow
                 foreach (var key in keys)
                 {
                     var device = castDevices[key];
-                    var row = new ListBoxItem { Tag = key, Content = (device.CanRenderVideo ? "▱  " : "♪  ") + device.Name + (key == castDeviceKey ? "  ✓" : ""), IsEnabled = CanCast(device), Padding = new Thickness(8), Foreground = key == castDeviceKey ? accent : ink };
+                    var rowPanel = new StackPanel { Orientation = Orientation.Horizontal, SnapsToDevicePixels = true, UseLayoutRounding = true }; rowPanel.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse(device.CanRenderVideo ? "M3,5 L21,5 L21,17 L3,17 Z M8,21 L16,21 M12,17 L12,21" : "M9,18 L9,5 L21,3 L21,16 M6,18 A3,3 0 1,1 5.99,18 Z M18,16 A3,3 0 1,1 17.99,16 Z"), Stroke = key == castDeviceKey ? accent : ink, StrokeThickness = 1.8, Width = 16, Height = 16, Stretch = Stretch.Uniform, SnapsToDevicePixels = true, UseLayoutRounding = true, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center }); rowPanel.Children.Add(new TextBlock { Text = device.Name, Foreground = key == castDeviceKey ? accent : ink, VerticalAlignment = VerticalAlignment.Center }); if (key == castDeviceKey) rowPanel.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M20,6 L9,17 L4,12"), Stroke = accent, StrokeThickness = 2.2, Width = 14, Height = 14, Stretch = Stretch.Uniform, SnapsToDevicePixels = true, UseLayoutRounding = true, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }); var row = new ListBoxItem { Tag = key, Content = rowPanel, IsEnabled = CanCast(device), Padding = new Thickness(8), Foreground = key == castDeviceKey ? accent : ink };
                     castList.Items.Add(row);
                     if (key == (selected ?? castDeviceKey) && row.IsEnabled) castList.SelectedItem = row;
                 }
