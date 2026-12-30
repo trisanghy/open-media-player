@@ -74,10 +74,10 @@ sealed partial class MainWindow
         var pages = new (string Id, string Name, string GlyphName)[] {
             ("general", L("General","Chung"), "general"), ("appearance", L("Appearance","Giao diện"), "appearance"),
             ("playback", L("Playback","Phát nội dung"), "playbox"), ("shortcuts", L("Keyboard shortcuts","Phím tắt"), "keyboard"),
-            ("gestures", L("Gesture guide","Thao tác cử chỉ"), "gesture"), ("slideshow", L("Slideshow","Trình chiếu"), "slideshow"),
+            ("gestures", L("Gesture guide","Hướng dẫn thao tác"), "gesture"), ("slideshow", L("Slideshow","Trình chiếu"), "slideshow"),
             ("metadata", L("Artwork & lyrics","Ảnh bìa và lời nhạc"), "music"), ("subtitles", L("Subtitles","Phụ đề"), "cc"),
             ("updates", L("Updates","Cập nhật"), "updates"), ("debug", L("Debug","Gỡ lỗi"), "debug"),
-            ("credits", L("Credits & Discover apps","Giới thiệu"), "info")
+            ("credits", L("Credits & Discover apps","Credits & Discovery"), "info")
         };
         var buttons = new Dictionary<string, (Button Button, TextBlock Text, string GlyphName, Border IconSlot)>();
         StackPanel? card = null;
