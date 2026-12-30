@@ -6,7 +6,7 @@ using NAudio.Wave;
 
 namespace OpenMediaPlayer;
 
-// Read a separate PCM stream without replacing VLC audio output.
+// Read a separate PCM stream without replacing VLC audio output. // Verified Windows vector UI and smoothness build (Run #715, 45cebf8).
 sealed class SpectrumReader : IDisposable {
  static readonly float[] zeroBands=new float[64];
  CancellationTokenSource? job;
