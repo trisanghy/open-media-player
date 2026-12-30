@@ -2315,8 +2315,7 @@ sealed partial class MainWindow:Window {
   string label=vi?"Chia sẻ lời lên LRCLIB":"Share lyrics to LRCLIB";
   double duration=current?.Location==item.Location?player.Length/1000.0:0;
   title=title.Trim();artist=artist.Trim();
-  rows=rows.Where(l=>!Library.IsExportCredit(l.Text)).ToList();
-  string synced=Library.ExportLyrics(rows,"",true,offset),plain=Library.WithoutExportCredit(Library.ExportLyrics(rows,rows.Count==0?plainText:"",false)).Trim();
+ var sourceRows=rows;var unsignedRows=sourceRows.Where(l=>!Library.IsExportCredit(l.Text)).ToList();double? lastSung=unsignedRows.Where(l=>!string.IsNullOrWhiteSpace(l.Text)).Select(l=>(double?)l.Seconds).Max();var unsignedWithoutTrailingBlank=lastSung.HasValue?unsignedRows.Where(l=>!(string.IsNullOrWhiteSpace(l.Text)&&l.Seconds>lastSung.Value)).ToList():unsignedRows;string synced=Library.ExportLyrics(unsignedWithoutTrailingBlank,"",true,offset),plain=Library.WithoutExportCredit(Library.ExportLyrics(unsignedRows,unsignedRows.Count==0?plainText:"",false)).Trim(),signedSynced=synced;if(unsignedRows.Count>0&&lastSung.HasValue){var existingCredit=sourceRows.FirstOrDefault(l=>Library.IsExportCredit(l.Text)&&double.IsFinite(l.Seconds)&&l.Seconds>lastSung.Value&&l.Seconds-offset>=0&&l.Seconds-offset<=duration+.5);if(existingCredit!=null){signedSynced=Library.ExportLyrics(unsignedRows.Concat(new[]{new Lyric(existingCredit.Seconds,Library.ExportCredit)}).OrderBy(l=>l.Seconds).ToList(),"",true,offset);}else{string autoCredited=Library.CreditedLyrics(Library.ExportLyrics(unsignedRows,"",true,offset),true,duration).Trim();if(!string.IsNullOrWhiteSpace(autoCredited))signedSynced=autoCredited;}}bool hasContributorCredit=signedSynced!=synced;bool includeCredit=hasContributorCredit;rows=unsignedRows;
   if(!double.IsFinite(duration)||duration<=0||duration>=86400||title.Length==0||artist.Length==0||string.IsNullOrWhiteSpace(plain)||rows.Any(l=>!double.IsFinite(l.Seconds)||l.Seconds-offset<0||l.Seconds-offset>duration+.5)||Encoding.UTF8.GetByteCount(synced)+Encoding.UTF8.GetByteCount(plain)>480*1024){
    PopupTheme.Show(owner,vi?"Cần phát đúng bài và có lời, tên bài, ca sĩ hợp lệ.":"Play this recording and provide valid lyrics, title and artist.",label);return;
   }
@@ -2326,9 +2325,11 @@ sealed partial class MainWindow:Window {
   body.Children.Add(new TextBlock{Text=title+" — "+artist+" · "+Time((long)(duration*1000))+" · "+(synced.Length==0?"TXT":"LRC"),TextWrapping=TextWrapping.Wrap});
   body.Children.Add(new TextBlock{Text=vi?"Chỉ xác nhận nếu có quyền chia sẻ và đã nghe kiểm tra đồng bộ. Lời và thông tin bài hát sẽ công khai.":"Confirm only if you have permission to share and have checked synchronization by listening. Lyrics and metadata will be public.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,8)});
   body.Children.Add(new TextBlock{Text="Album"});var albumBox=new TextBox{Text=album};body.Children.Add(albumBox);
+    var creditBox=new CheckBox{Content=vi?"Giữ chữ ký đóng góp":"Keep contributor credit",IsChecked=includeCredit,IsEnabled=hasContributorCredit,Margin=new Thickness(0,8,0,0),Foreground=ink};if(hasContributorCredit)body.Children.Add(creditBox);
   var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};body.Children.Add(buttons);
   buttons.Children.Add(B("Cancel",confirm.Close));buttons.Children.Add(B(vi?"Xác nhận chia sẻ":"Confirm sharing",()=>confirm.DialogResult=true));
   if(confirm.ShowDialog()!=true)return;
+  includeCredit=hasContributorCredit&&creditBox.IsChecked==true;synced=includeCredit?signedSynced:synced;
   album=albumBox.Text.Trim();sharingCommunityLyrics=true;status.Text=vi?"Đang chia sẻ lời…":"Sharing lyrics…";
   try{
    using var http=new System.Net.Http.HttpClient{Timeout=TimeSpan.FromSeconds(30)};
