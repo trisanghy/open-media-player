@@ -368,8 +368,11 @@ extension PlayerState{
         OMPVideoSwipePhases.mark("metadataResetFlags",&metadataPhase)
         OMPVideoSwipePhases.mark("loadMetadataAndState",&phase)
         if videoHostInPiP,current?.id != item.id{pipPrepareIncoming?(item)}
+        let sameStreamKindSwitch = !casting && current?.kind == .streams && item.kind == .streams
+        frameOutput.preserveFrameAcrossSwitch = sameStreamKindSwitch
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
-                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode || (item.kind == .streams && !casting))
+                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode || (item.kind == .streams && !casting),
+                            preserveStreamFrame:sameStreamKindSwitch)
         if startupSoftwareDecoder{
             recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
             NSLog("OMP first local video: software decoder selected")
