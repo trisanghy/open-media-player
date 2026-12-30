@@ -334,7 +334,7 @@ extension PlayerState{
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
-        softwareDecode = OMPLaunchFlags.smokeReport != nil || (streamSoftwareRecovery && item.kind == .streams && !casting)
+        softwareDecode = OMPLaunchFlags.smokeReport != nil || (item.kind == .streams && !casting)
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         // Isolate first-open decoder initialization from the native drawable.
@@ -381,11 +381,11 @@ extension PlayerState{
         startupPausePending=pauseOnOpen && item.kind != .photos
         startupPauseIssued=false
         lastSaved=Date.distantPast
-        if useFrameOutput{useFrameOutput=false}
+        if useFrameOutput && !sameStreamKindSwitch{useFrameOutput=false}
         tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)};tempSubtitles=[]
         if photo != nil{photo=nil}
         current = item
-        if item.kind == .streams && playing{playing=false}
+        if item.kind == .streams && playing && !sameStreamKindSwitch{playing=false}
         elapsed = 0; if duration != 0{duration=0}; previousState = nil;endHandled=false;observedPlayback=false;lastPlayingPosition=0;lastPlayingLength=0;repeatRewindDeadline = .distantPast; status = "Opening media…"
         if let oid=item.url.ompAndroidObjectID{OMPAndroidStreamProgress.shared.reset(objectID:oid)}
         videoLoadingStartedAt=ProcessInfo.processInfo.systemUptime
