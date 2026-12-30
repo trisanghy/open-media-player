@@ -318,12 +318,12 @@ internal sealed class LibraryCardControl : Border, ILibraryTileBinding
             }
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch { } finally { if (ReferenceEquals(thumbCts, cts)) thumbCts = null; cts.Dispose(); }
     }
 
     void ApplyDuration(double seconds)
     {
-        if (seconds > 0)
+        if (seconds > 0 && !(Width <= 130))
         {
             durationText.Text = MainWindow.FormatMediaTime((long)(seconds * 1000));
             durationPill.Visibility = Visibility.Visible;
@@ -539,7 +539,7 @@ internal sealed class LibraryListRowControl : Border, ILibraryTileBinding
             }
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch { } finally { if (ReferenceEquals(thumbCts, cts)) thumbCts = null; cts.Dispose(); }
     }
 
     void ApplyDuration(double seconds)
