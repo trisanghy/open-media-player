@@ -183,7 +183,7 @@ extension PlayerState{
         status="Opening media…"
         debugEvent("IPTV queued latest channel")
         // Even taps spaced just beyond the debounce must not churn VLC.
-        let delay=max(0.18,0.65-(ProcessInfo.processInfo.systemUptime-lastStreamOpenAt))
+        let delay=max(0.06,0.20-(ProcessInfo.processInfo.systemUptime-lastStreamOpenAt))
         let timer=Timer(timeInterval:delay,repeats:false){[weak self] _ in
             guard let self,let target=self.streamSwitchTarget else{return}
             self.cancelStreamSwitch()
@@ -474,7 +474,10 @@ extension PlayerState{
         let media = VLCMedia(url:item.url)
         if item.kind == .streams,!casting,
            let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
-            media.addOption(":network-caching=2500")
+            media.addOption(":network-caching=1200")
+            media.addOption(":http-reconnect")
+            media.addOption(":http-forward-cookies")
+            media.addOption(":http-user-agent=VLC/3.0.21 LibVLC/3.0.21")
                 if streamRuntimeRetries == 0 {
                     // Keep highest HLS/DASH variant on healthy playback; retry falls back below.
                     media.addOption(":adaptive-logic=highest")
