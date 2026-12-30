@@ -26,7 +26,32 @@ func nativeFitSizingGeometry(mode:String,native:Bool,pip:Bool,legacy:Bool,width:
 }
 final class OMPVideoHost: NSView {
     private static let legacyNativeFitGeometry=UserDefaults.standard.bool(forKey:"media.video.legacyNativeFitGeometry")
-    let native = VLCVideoView(frame:.zero)
+    var native = VLCVideoView(frame:.zero)
+    private var outgoingNative: VLCVideoView?
+    private(set) var outgoingNativeReadyTicks: Int = 0
+    func beginStreamHandoff() -> VLCVideoView {
+        clearOutgoingStreamView()
+        let old = native
+        outgoingNative = old
+        outgoingNativeReadyTicks = 0
+        let next = VLCVideoView(frame: bounds)
+        next.autoresizingMask = [.width, .height]
+        next.isHidden = !nativeOutput
+        native = next
+        addSubview(next, positioned: .below, relativeTo: old)
+        return old
+    }
+    func bumpOutgoingStreamReadyTicks() -> Int {
+        outgoingNativeReadyTicks += 1
+        return outgoingNativeReadyTicks
+    }
+    func clearOutgoingStreamView() {
+        outgoingNativeReadyTicks = 0
+        if let old = outgoingNative {
+            outgoingNative = nil
+            old.removeFromSuperview()
+        }
+    }
     var sizingMode="fit"
     var nativeOutput=true
     weak var sizingPlayer:VLCMediaPlayer?{
@@ -147,6 +172,10 @@ final class OMPVideoHost: NSView {
             if moved{view.removeFromSuperview();addSubview(view)}
             if view.frame != bounds{view.frame=bounds}
             if moved || resized || forceRedraw{view.needsDisplay=true}
+        }
+        if let outgoing = outgoingNative {
+            if outgoing.superview !== self { addSubview(outgoing, positioned: .above, relativeTo: nil) }
+            if outgoing.frame != bounds { outgoing.frame = bounds }
         }
         if native.isHidden != !nativeOutput{native.isHidden = !nativeOutput;native.needsDisplay=true}
         if frames.isHidden != nativeOutput{frames.isHidden=nativeOutput;frames.needsDisplay=true}
