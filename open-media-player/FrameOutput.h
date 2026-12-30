@@ -27,6 +27,7 @@ extern int32_t omp_rust_search_rank(const uint8_t * _Nullable hay, size_t hlen, 
 @end
 @interface OMPFrameView : NSView
 @property(nonatomic, readonly) NSUInteger frameCount;
+@property(nonatomic) BOOL preserveFrameAcrossSwitch;
 - (nullable NSImage *)snapshotImage;
 - (NSString *)callbackStats;
 - (void)applySizing:(NSString *)mode player:(NSObject *)player width:(double)width height:(double)height native:(BOOL)native NS_SWIFT_NAME(applySizing(_:player:width:height:native:));
