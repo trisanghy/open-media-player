@@ -474,6 +474,7 @@ extension PlayerState{
         let media = VLCMedia(url:item.url)
         if item.kind == .streams,!casting,
            let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
+            // Lower cache and HTTP reconnect keep IPTV channel switching responsive.
             media.addOption(":network-caching=1200")
             media.addOption(":http-reconnect")
             media.addOption(":http-forward-cookies")
