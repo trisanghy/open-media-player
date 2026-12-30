@@ -9,6 +9,8 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Input;
 using System.Windows.Shell;
+using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace OpenMediaPlayer;
 
@@ -106,7 +108,7 @@ sealed partial class MainWindow
             var label = Label(title, detail); label.Margin = new Thickness(0, 0, 12, 0); g.Children.Add(label);
             Grid.SetColumn(control, 1); g.Children.Add(control); Add(g);
         }
-        void Note(string title, string detail) { var p = Label(title, detail); p.Margin = new Thickness(0, 9, 0, 9); Add(p); }
+        void Note(string title, string detail) { var p = Label(title, detail); p.Margin = new Thickness(0, 9, 0, 9); Add(p); } var sliderSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) }; sliderSaveTimer.Tick += (_, _) => { sliderSaveTimer.Stop(); prefs.Save(); }; win.Closed += (_, _) => { if (sliderSaveTimer.IsEnabled) { sliderSaveTimer.Stop(); prefs.Save(); } }; UIElement GestureIcon(string data) { var path = new System.Windows.Shapes.Path { Data = Geometry.Parse(data), Stroke = ink, StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, SnapsToDevicePixels = true }; var canvas = new Canvas { Width = 24, Height = 24, SnapsToDevicePixels = true, UseLayoutRounding = true }; canvas.Children.Add(path); return new Viewbox { Width = 18, Height = 18, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), SnapsToDevicePixels = true, UseLayoutRounding = true, Child = canvas }; } void GestureNote(string iconData, string title, string detail) { var row = new Grid { Margin = new Thickness(0, 9, 0, 9), SnapsToDevicePixels = true, UseLayoutRounding = true }; row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); row.Children.Add(GestureIcon(iconData)); var p = Label(title, detail); Grid.SetColumn(p, 1); row.Children.Add(p); Add(row); }
         void Switch(string title, bool value, Action<bool> set, string detail = "", bool enabled = true)
         {
             var toggle = new CheckBox { IsChecked = value, IsEnabled = enabled, VerticalAlignment = VerticalAlignment.Center, ToolTip = title, Focusable = true };
@@ -134,7 +136,7 @@ sealed partial class MainWindow
             var valueText = new TextBlock { Text = label(slider.Value), FontSize = 11, Foreground = mutedInk, HorizontalAlignment = HorizontalAlignment.Right };
             var heading = new DockPanel { LastChildFill = true }; DockPanel.SetDock(valueText,Dock.Right); heading.Children.Add(valueText); heading.Children.Add(Label(title));
             var stack = new StackPanel { Margin=new Thickness(0,10,0,8), Children = { heading, slider } };
-            slider.ValueChanged += (_, _) => { valueText.Text = label(slider.Value); set(slider.Value); prefs.Save(); };
+            slider.ValueChanged += (_, _) => { valueText.Text = label(slider.Value); set(slider.Value); sliderSaveTimer.Stop(); sliderSaveTimer.Start(); };
             Add(stack);
         }
         void Secret(string title, string value, Action<string> set)
@@ -212,38 +214,38 @@ sealed partial class MainWindow
                     bool Scope(params string[] types)=>gestureCategory=="all"||types.Contains(gestureCategory);
                     if(Scope("music","video","photos","iptv")){
                         Group(L("Media navigation","Điều hướng nội dung"));
-                        Note("↑  "+L("Swipe up","Vuốt lên"),L("Enter fullscreen.","Vào toàn màn hình."));
-                        Note("↓  "+L("Swipe down","Vuốt xuống"),L("Exit fullscreen or return to the library.","Thoát toàn màn hình hoặc trở về thư viện."));
-                        Note("↔  "+L("Swipe left / right","Vuốt trái / phải"),L("Previous / next media with an interactive preview. Horizontal wheel input also works.","Chuyển nội dung trước/sau với xem trước tương tác. Hỗ trợ cuộn ngang."));
+                        GestureNote("M12 19V5 M6 11l6-6 6 6",L("Swipe up","Vuốt lên"),L("Enter fullscreen.","Vào toàn màn hình."));
+                        GestureNote("M12 5v14 M6 13l6 6 6-6",L("Swipe down","Vuốt xuống"),L("Exit fullscreen or return to the library.","Thoát toàn màn hình hoặc trở về thư viện."));
+                        GestureNote("M4 12h16 M8 8l-4 4 4 4 M16 8l4 4-4 4",L("Swipe left / right","Vuốt trái / phải"),L("Previous / next media with an interactive preview. Horizontal wheel input also works.","Chuyển nội dung trước/sau với xem trước tương tác. Hỗ trợ cuộn ngang."));
                     }
                     if(Scope("video","photos","iptv")){
                         Group(L("Zoom and viewport","Thu phóng và khung nhìn"));
-                        Note("⊕  "+L("Spread two fingers","Tách hai ngón"),L("Zoom in around the pointer on photos and around the crop position on supported videos.","Phóng ảnh tại con trỏ, phóng video tại vùng cắt nếu được hỗ trợ."));
-                        Note("⊖  "+L("Pinch two fingers","Chụm hai ngón"),L("Zoom out.","Thu nhỏ."));
-                        Note("✥  "+L("Pan while zoomed","Kéo khi đã phóng"),L("Pan a photo or a supported VLC video using a bounded crop.","Kéo ảnh hoặc video VLC được hỗ trợ trong giới hạn vùng cắt."));
-                        Note("⇆  "+L("Swipe past the edge","Vuốt qua mép"),L("Switch media after reaching the horizontal edge of a zoomed photo/video.","Đổi nội dung khi vuốt quá mép ngang ảnh/video đang phóng."));
-                        if(Scope("photos"))Note("↻  "+L("Rotate with two fingers","Xoay hai ngón"),L("Rotate photos with angle snapping.","Xoay ảnh có bắt góc."));
-                        if(Scope("video"))Note("↻  "+L("Rotate with two fingers (experimental)","Xoay hai ngón (thử nghiệm)"),L("Turn a local seekable video by 90° when the gesture ends. Decoder restarts; unavailable while casting or in PiP.","Xoay video cục bộ có thể tua theo bước 90° khi kết thúc thao tác. Bộ giải mã khởi động lại; không hỗ trợ khi Cast hoặc PiP."));
-                        if(Scope("photos"))Note("◎  "+L("Double tap","Chạm hai lần"),L("Toggle between normal and enlarged photo view.","Đổi giữa ảnh bình thường và ảnh phóng."));
-                        Note("↕  "+L("Mouse wheel","Cuộn chuột"),L("Wheel or Ctrl + wheel zooms.","Cuộn hoặc Ctrl + cuộn để thu phóng."));
-                        Note("✥  "+L("Mouse drag","Kéo chuột"),L("Drag a zoomed photo or supported video.","Kéo ảnh/video được hỗ trợ đang phóng."));
-                        Note("⛶  "+L("Double-click","Nhấp đúp"),L("Toggle fullscreen.","Đổi chế độ toàn màn hình."));
-                        if(Scope("video","iptv"))Note("▶  "+L("Single click","Nhấp một lần"),L("Toggle video playback.","Phát / tạm dừng video."));
+                        GestureNote("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M8 12h8 M12 8v8",L("Spread two fingers","Tách hai ngón"),L("Zoom in around the pointer on photos and around the crop position on supported videos.","Phóng ảnh tại con trỏ, phóng video tại vùng cắt nếu được hỗ trợ."));
+                        GestureNote("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M8 12h8",L("Pinch two fingers","Chụm hai ngón"),L("Zoom out.","Thu nhỏ."));
+                        GestureNote("M12 3v18 M3 12h18 M9 6l3-3 3 3 M9 18l3 3 3-3 M6 9l-3 3 3 3 M18 9l3 3-3 3",L("Pan while zoomed","Kéo khi đã phóng"),L("Pan a photo or a supported VLC video using a bounded crop.","Kéo ảnh hoặc video VLC được hỗ trợ trong giới hạn vùng cắt."));
+                        GestureNote("M5 8h14 M15 4l4 4-4 4 M19 16H5 M9 12l-4 4 4 4",L("Swipe past the edge","Vuốt qua mép"),L("Switch media after reaching the horizontal edge of a zoomed photo/video.","Đổi nội dung khi vuốt quá mép ngang ảnh/video đang phóng."));
+                        if(Scope("photos"))GestureNote("M20 12a8 8 0 1 1-2.34-5.66L20 9 M20 4v5h-5",L("Rotate with two fingers","Xoay hai ngón"),L("Rotate photos with angle snapping.","Xoay ảnh có bắt góc."));
+                        if(Scope("video"))GestureNote("M20 12a8 8 0 1 1-2.34-5.66L20 9 M20 4v5h-5",L("Rotate with two fingers (experimental)","Xoay hai ngón (thử nghiệm)"),L("Turn a local seekable video by 90° when the gesture ends. Decoder restarts; unavailable while casting or in PiP.","Xoay video cục bộ có thể tua theo bước 90° khi kết thúc thao tác. Bộ giải mã khởi động lại; không hỗ trợ khi Cast hoặc PiP."));
+                        if(Scope("photos"))GestureNote("M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16 M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6",L("Double tap","Chạm hai lần"),L("Toggle between normal and enlarged photo view.","Đổi giữa ảnh bình thường và ảnh phóng."));
+                        GestureNote("M12 4v16 M8 8l4-4 4 4 M8 16l4 4 4-4",L("Mouse wheel","Cuộn chuột"),L("Wheel or Ctrl + wheel zooms.","Cuộn hoặc Ctrl + cuộn để thu phóng."));
+                        GestureNote("M12 3v18 M3 12h18 M9 6l3-3 3 3 M9 18l3 3 3-3 M6 9l-3 3 3 3 M18 9l3 3-3 3",L("Mouse drag","Kéo chuột"),L("Drag a zoomed photo or supported video.","Kéo ảnh/video được hỗ trợ đang phóng."));
+                        GestureNote("M4 9V4h5 M20 9V4h-5 M4 15v5h5 M20 15v5h-5",L("Double-click","Nhấp đúp"),L("Toggle fullscreen.","Đổi chế độ toàn màn hình."));
+                        if(Scope("video","iptv"))GestureNote("M8 5l11 7-11 7z",L("Single click","Nhấp một lần"),L("Toggle video playback.","Phát / tạm dừng video."));
                         Note("0  "+L("Reset view","Đặt lại khung nhìn"),L("Restore zoom and position.","Khôi phục độ phóng và vị trí."));
                     }
-                    if(Scope("music","video","photos","iptv"))Note("⌨  "+L("Keyboard","Bàn phím"),L("See Keyboard shortcuts for available keys.","Xem mục Phím tắt để biết các phím."));
+                    if(Scope("music","video","photos","iptv"))GestureNote("M3 6h18v12H3z M7 10h2 M11 10h2 M15 10h2 M7 14h10",L("Keyboard","Bàn phím"),L("See Keyboard shortcuts for available keys.","Xem mục Phím tắt để biết các phím."));
                     if(Scope("files")){
                         Group(L("Library gestures","Thao tác thư viện"));
-                        Note("⊕  "+L("Spread / Ctrl + wheel up","Tách ngón / Ctrl + cuộn lên"),L("Increase thumbnail size.","Tăng kích thước ảnh thu nhỏ."));
-                        Note("⊖  "+L("Pinch / Ctrl + wheel down","Chụm ngón / Ctrl + cuộn xuống"),L("Decrease thumbnail size. Independent of media trackpad gestures.","Giảm kích thước ảnh thu nhỏ. Độc lập với thao tác trackpad nội dung."));
-                        Note("▦  "+L("Grid density menu","Menu mật độ lưới"),L("Right-click the grid layout button to choose small, medium or large thumbnails.","Nhấp chuột phải vào nút bố cục lưới để chọn ảnh nhỏ, vừa hoặc lớn."));
-                        Note("↕  "+L("Scroll","Cuộn"),L("Normal library scrolling.","Cuộn thư viện bình thường."));
-                        Note("▤  "+L("Context menu","Menu ngữ cảnh"),L("Right-click media to manage it.","Nhấp chuột phải vào nội dung để quản lý."));
-                        Note("⇥  "+L("Drag files & reorder","Kéo tệp & sắp xếp"),L("Drop files from Explorer to open them, or drag rows in saved collections and the music queue to reorder.","Thả tệp từ Explorer để mở, hoặc kéo thả hàng trong bộ sưu tập đã lưu và hàng đợi nhạc để sắp xếp."));
+                        GestureNote("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M8 12h8 M12 8v8",L("Spread / Ctrl + wheel up","Tách ngón / Ctrl + cuộn lên"),L("Increase thumbnail size.","Tăng kích thước ảnh thu nhỏ."));
+                        GestureNote("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M8 12h8",L("Pinch / Ctrl + wheel down","Chụm ngón / Ctrl + cuộn xuống"),L("Decrease thumbnail size. Independent of media trackpad gestures.","Giảm kích thước ảnh thu nhỏ. Độc lập với thao tác trackpad nội dung."));
+                        GestureNote("M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",L("Grid density menu","Menu mật độ lưới"),L("Right-click the grid layout button to choose small, medium or large thumbnails.","Nhấp chuột phải vào nút bố cục lưới để chọn ảnh nhỏ, vừa hoặc lớn."));
+                        GestureNote("M12 4v16 M8 8l4-4 4 4 M8 16l4 4 4-4",L("Scroll","Cuộn"),L("Normal library scrolling.","Cuộn thư viện bình thường."));
+                        GestureNote("M5 6h14 M5 12h14 M5 18h14",L("Context menu","Menu ngữ cảnh"),L("Right-click media to manage it.","Nhấp chuột phải vào nội dung để quản lý."));
+                        GestureNote("M4 12h12 M12 8l4 4-4 4 M20 5v14",L("Drag files & reorder","Kéo tệp & sắp xếp"),L("Drop files from Explorer to open them, or drag rows in saved collections and the music queue to reorder.","Thả tệp từ Explorer để mở, hoặc kéo thả hàng trong bộ sưu tập đã lưu và hàng đợi nhạc để sắp xếp."));
                     }
                     if(Scope("video","iptv")){
                         Group(L("Picture in picture","Cửa sổ nổi"));
-                        Note("▣  "+L("Picture in picture gestures","Cử chỉ cửa sổ nổi"),L("Pinch or Ctrl + wheel to resize, drag to move, double-click to close.","Chụm ngón hoặc Ctrl + cuộn để đổi kích thước, kéo để di chuyển, nhấp đúp để đóng."));
+                        GestureNote("M3 5h18v14H3z M12 12h6v4h-6z",L("Picture in picture gestures","Cử chỉ cửa sổ nổi"),L("Pinch or Ctrl + wheel to resize, drag to move, double-click to close.","Chụm ngón hoặc Ctrl + cuộn để đổi kích thước, kéo để di chuyển, nhấp đúp để đóng."));
                     }
                     Note(L("Windows input notes","Ghi chú thao tác Windows"),L("Some Precision Touchpad drivers reserve multi-finger gestures for Windows; quarter-turn video rotation is experimental (software decode, disabled in PiP/Cast).","Một số driver Precision Touchpad giữ cử chỉ nhiều ngón cho Windows; xoay video 90° ở chế độ thử nghiệm (giải mã phần mềm, không hỗ trợ trong PiP/Cast)."));
                     break;
@@ -424,7 +426,7 @@ sealed partial class MainWindow
                 prefs.Save();
             }
         }
-        catch { }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"SaveWindowPlacement failed: {ex.Message}"); /* Non-fatal: failing to persist window placement should not interrupt closing or playback. */ }
     }
 
     internal void RestoreWindowPlacement()
