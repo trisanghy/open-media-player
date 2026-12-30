@@ -427,6 +427,9 @@ final class PlayerState: ObservableObject {
     // Keep the latest requested IPTV channel separate from the active decoder.
     var streamSwitchTarget:MediaEntry?
     var streamSwitchTimer:Timer?
+    var outgoingStreamPlayer:VLCMediaPlayer?
+    var outgoingStreamDeadline:TimeInterval=0
+    var outgoingStreamClearTimer:Timer?
     var lastStreamOpenAt = -Double.infinity
     var streamOpeningDeadline:Date?
     var streamStartupTimedOut=false
@@ -575,7 +578,7 @@ final class PlayerState: ObservableObject {
     }
     // Never change the host volume during a scored audit. If the runner
     // leaves this process open after finishing, normal controls resume.
-    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();slideshowVideoMusicPlayer?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
+    deinit { memoryPressureSource?.cancel();streamSwitchTimer?.invalidate();photoFullTimer?.invalidate();photoHistoryTimer?.invalidate();sleepTimer?.invalidate();castScanTimer?.invalidate();castPhotoPlayerStorage?.stop();slideshowVideoMusicPlayer?.stop();castDiscovery.stop();if let url=castPhotoURL{try? FileManager.default.removeItem(at:url)};endObserver.invalidate();slideshowTimer?.invalidate();warmupTask?.cancel();libraryMetadataTask?.cancel();trackTimer?.invalidate();seekFadeTimer?.invalidate();timer?.invalidate();scanTimer?.invalidate(); musicNeighborTask?.cancel(); enrichmentTask?.cancel(); subtitleTask?.cancel(); outgoingStreamClearTimer?.invalidate();outgoingStreamPlayer?.stop(); player.stop(); frameOutput.detach(player); tempSubtitles.forEach{try? FileManager.default.removeItem(at:$0)} }
     // Local music duration is normally constant after opening. Keep a short
     // bounded cache of the two native duration queries, not the playback clock.
     var musicDurationSample:(generation:UUID,uptime:TimeInterval,length:Double)?
