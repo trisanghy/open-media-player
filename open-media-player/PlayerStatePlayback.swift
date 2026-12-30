@@ -475,6 +475,14 @@ extension PlayerState{
         if item.kind == .streams,!casting,
            let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
             media.addOption(":network-caching=2500")
+                if streamRuntimeRetries == 0 {
+                    media.addOption(":adaptive-logic=highest")
+                    if let saved = bestStreamVariants[streamChannelKey(item)], saved.height >= 480 {
+                        media.addOption(":preferred-resolution=\(saved.height)")
+                    }
+                } else {
+                    media.addOption(":adaptive-logic=predictive")
+                }
         }
         if item.kind != .music {
             // libVLC 3 uses the macosx video output for an AppKit NSView drawable.
