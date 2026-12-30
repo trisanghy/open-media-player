@@ -34,7 +34,7 @@ sealed class SavedCollection {
 record Lyric(double Seconds,string Text);
 record Subtitle(int Id,string Name,string Language,string Release,int Downloads,string? GuestDocumentId=null,string? DirectUrl=null);
 enum RepeatMode{Off,All,One}
-static class Library {
+static class Library { static readonly System.Text.RegularExpressions.Regex LrcPrefixRegex = new(@"^\s*(\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])+\s*", System.Text.RegularExpressions.RegexOptions.Compiled); static readonly System.Text.RegularExpressions.Regex LrcOffsetRegex = new(@"\[offset:([+-]?\d+)\]", System.Text.RegularExpressions.RegexOptions.Compiled); static readonly System.Text.RegularExpressions.Regex LrcTagRegex = new(@"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]", System.Text.RegularExpressions.RegexOptions.Compiled);
   public static List<Entry> ExternalFiles(IEnumerable<string> paths){
    var result=new List<Entry>();var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    foreach(var path in paths){try{
@@ -61,7 +61,7 @@ static class Library {
  public const string ExportCredit="Shared via Open Media Player by trisanghy";
  public const string LrcCredit="[by:Open Media Player by trisanghy]";
  public static bool IsExportCredit(string text){
-  string line=System.Text.RegularExpressions.Regex.Replace(text,@"^\s*(\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])+\s*","").Trim();
+  string line=LrcPrefixRegex.Replace(text,"").Trim();
   return line==ExportCredit||line==LrcCredit||line=="Shared via Open Media Player — https://trisanghy.github.io/"||line=="[by:Open Media Player — https://trisanghy.github.io/]"||line=="credit: Open Media Player by trisanghy";
  }
  public static string WithoutExportCredit(string text){
@@ -190,8 +190,8 @@ static class Library {
   if(!u.IsFile)return [];try{var stem=Path.GetFileNameWithoutExtension(u.LocalPath);return Directory.EnumerateFiles(Path.GetDirectoryName(u.LocalPath)!).Where(f=>extensions.Contains(Path.GetExtension(f),StringComparer.OrdinalIgnoreCase)&&(Path.GetFileNameWithoutExtension(f).Equals(stem,StringComparison.OrdinalIgnoreCase)||Path.GetFileNameWithoutExtension(f).StartsWith(stem+".",StringComparison.OrdinalIgnoreCase)||Path.GetFileNameWithoutExtension(f).StartsWith(stem+"-",StringComparison.OrdinalIgnoreCase))).Order().ToArray();}catch{return [];}
  }
  public static List<Lyric> Lrc(string text){
-  var result=new List<Lyric>();double offset=0;var om=Regex.Match(text,@"\[offset:([+-]?\d+)\]");if(om.Success&&double.TryParse(om.Groups[1].Value,out var ms))offset=ms/1000;
-  foreach(var line in text.Split('\n')){var matches=Regex.Matches(line,@"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]");if(matches.Count==0)continue;var last=matches[^1];var value=line[(last.Index+last.Length)..].Trim();foreach(Match m in matches){if(double.TryParse(m.Groups[2].Value,System.Globalization.CultureInfo.InvariantCulture,out var sec)&&sec<60)result.Add(new(Math.Max(0,int.Parse(m.Groups[1].Value)*60+sec+offset),value));}}
+  var result=new List<Lyric>();double offset=0;var om=LrcOffsetRegex.Match(text);if(om.Success&&double.TryParse(om.Groups[1].Value,out var ms))offset=ms/1000;
+  foreach(var line in text.Split('\n')){var matches=LrcTagRegex.Matches(line);if(matches.Count==0)continue;var last=matches[^1];var value=line[(last.Index+last.Length)..].Trim();foreach(Match m in matches){if(double.TryParse(m.Groups[2].Value,System.Globalization.CultureInfo.InvariantCulture,out var sec)&&sec<60)result.Add(new(Math.Max(0,int.Parse(m.Groups[1].Value)*60+sec+offset),value));}}
   return result.OrderBy(x=>x.Seconds).ToList();
  }
  public static (string Title,string? Year) TitleYear(Uri u){var s=Regex.Replace(Path.GetFileNameWithoutExtension(u.LocalPath).Replace('.',' ').Replace('_',' '),@"(?i)\b(480p|720p|1080p|2160p|4k|bluray|brrip|web[- ]?dl|webrip|x264|x265|hevc|h264|h265)\b.*$","").Trim();var m=Regex.Match(s,@"\b(19|20)\d{2}\b");return m.Success&&m.Index>0?(s[..m.Index].Trim(' ','(',')','[',']','-'),m.Value):(s,null);}
