@@ -364,6 +364,7 @@ extension PlayerState{
         if let item=current,item.kind == .streams,!casting,!userPausedPlayback,!pendingVideo{
             if player.isPlaying && (videoOutputReady || backgroundVideoAudioOnly){
                 streamOpeningDeadline=nil;streamStartupTimedOut=false
+                recordBestStreamVariantIfHealthy(item)
             }else if let deadline=streamOpeningDeadline,Date()>=deadline{
                 streamOpeningDeadline=nil
                 if streamStartupRetries<1,videoSurfaceVisible{
