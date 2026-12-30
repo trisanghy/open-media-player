@@ -479,7 +479,7 @@ extension PlayerState{
             media.addOption(":http-forward-cookies")
             media.addOption(":http-user-agent=VLC/3.0.21 LibVLC/3.0.21")
                 if streamRuntimeRetries == 0 {
-                    // Keep highest HLS/DASH variant on healthy playback; retry falls back below.
+                    // Keep highest HLS/DASH variant on healthy playback; retry falls back to predictive.
                     media.addOption(":adaptive-logic=highest")
                     if let saved = bestStreamVariants[streamChannelKey(item)], saved.height >= 480 {
                         media.addOption(":preferred-resolution=\(saved.height)")
