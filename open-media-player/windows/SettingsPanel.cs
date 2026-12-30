@@ -331,8 +331,8 @@ sealed partial class MainWindow
                     Note(I18n.T("Current version"), RunningVersion);
                     Note(L("Build","Bản dựng"), RunningBuild);
                     Note(L("Channel","Kênh"), "Lab · Windows x64");
-                    ActionRow(L("Lab releases","Bản phát hành Lab"),L("Check for updates","Kiểm tra cập nhật"),ShowLabReleasePicker,L("Install verified Lab releases without GitHub login.","Cài bản Lab đã xác minh, không cần đăng nhập GitHub."));
-                    ActionRow(L("Verified CI previews","Bản CI đã xác minh"), L("Choose version","Chọn phiên bản"), ShowVersionPicker);
+                    ActionRow(L("Nightly","Nightly"),L("Check Nightly","Kiểm tra Nightly"),ShowLabReleasePicker,L("Install verified Lab/Nightly releases or CI builds (ZIP).","Cài bản Lab/Nightly đã xác minh hoặc bản CI (ZIP)."));
+                    ActionRow(L("Stable","Stable"),L("Check Stable","Kiểm tra Stable"),ShowStableReleasePicker,L("Install verified Stable releases without GitHub login.","Cài bản Stable đã xác minh, không cần đăng nhập GitHub."));
                     break;
                 case "debug":
                     Group(L("Diagnostics","Chẩn đoán"));
