@@ -279,7 +279,7 @@ internal sealed class LibraryCardControl : Border, ILibraryTileBinding
 
         UpdateVisualState();
 
-        if (MediaThumbnail.TryCached(item, out var cached))
+        if (Width <= 130 && MediaThumbnail.TryCachedMicro(item, out var micro) && micro != null) { thumb.Source = micro; durationPill.Visibility = Visibility.Collapsed; } else if (MediaThumbnail.TryCached(item, out var cached))
         {
             thumb.Source = cached.image;
             ApplyDuration(cached.duration);
@@ -304,7 +304,7 @@ internal sealed class LibraryCardControl : Border, ILibraryTileBinding
             if (!onlySongArt)
             {
                 await host.WaitLibraryScrollIdle(token);
-                var result = await MediaThumbnail.Get(item);
+                var result = Width <= 130 ? await MediaThumbnail.GetMicro(item) : await MediaThumbnail.Get(item);
                 if (token.IsCancellationRequested || boundItem?.Location != item.Location) return;
                 if (result.image != null) thumb.Source = result.image;
                 ApplyDuration(result.duration);
