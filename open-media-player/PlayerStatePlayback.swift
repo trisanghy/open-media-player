@@ -476,6 +476,7 @@ extension PlayerState{
            let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
             media.addOption(":network-caching=2500")
                 if streamRuntimeRetries == 0 {
+                    // Keep highest HLS/DASH variant on healthy playback; retry falls back below.
                     media.addOption(":adaptive-logic=highest")
                     if let saved = bestStreamVariants[streamChannelKey(item)], saved.height >= 480 {
                         media.addOption(":preferred-resolution=\(saved.height)")
