@@ -372,7 +372,7 @@ static void Display(void *opaque,void *picture) {
         return NO;
     }
     @synchronized(self) { self.generation++;self.attached=YES;self.frameCount=0;self.pendingFrame=NO;self.setups=0;self.received=0;self.stale=0;self.busy=0; }
-    self.latestFrame=nil; self.videoLayer.contents=nil;
+    if (!self.preserveFrameAcrossSwitch) { self.latestFrame=nil; self.videoLayer.contents=nil; }
     callbacks(mp,Lock,NULL,Display,(__bridge void *)self);
     formats(mp,Setup,Cleanup);
     NSLog(@"OMP VLC CPU frame renderer attached");
@@ -386,6 +386,6 @@ static void Display(void *opaque,void *picture) {
         @synchronized(self) { self.generation++;self.attached=NO;self.frameCount=0;self.pendingFrame=NO; }
         if (mp && callbacks && formats) { callbacks(mp,NULL,NULL,NULL,NULL);formats(mp,NULL,NULL); }
     }
-    self.latestFrame=nil; self.videoLayer.contents=nil;
+    if (!self.preserveFrameAcrossSwitch) { self.latestFrame=nil; self.videoLayer.contents=nil; }
 }
 @end
