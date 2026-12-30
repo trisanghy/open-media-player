@@ -143,18 +143,12 @@ extension PlayerView{
         }
         // Ignore only out-of-range empty cues. Never discard a sung line silently.
         let rows:[TimedLyric]=plainOnly ? []:unsignedRows.filter{validTime($0,offset)}
-        let synced=OMPLyricExport.lrc(rows,offset:offset)
-        // Retain only an explicitly supplied contributor credit, after the final sung line.
-        // Never add a signature to somebody else's downloaded lyrics automatically.
-        let lastSung=rows.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}.map{$0.seconds}.max()
-        let explicitCredit=sourceRows.filter{$0.text.trimmingCharacters(in:.whitespacesAndNewlines)==OMPLyricExport.credit}
-        let creditedRows:[TimedLyric]
-        if !plainOnly,explicitCredit.count==1,let credit=explicitCredit.first,let lastSung,
-           credit.seconds.isFinite,credit.seconds>lastSung,credit.seconds-offset>=0,credit.seconds-offset<duration {
-            creditedRows=(rows+[credit]).sorted{$0.seconds<$1.seconds}
-        }else{creditedRows=rows}
-        let signedSynced=OMPLyricExport.lrc(creditedRows,offset:offset)
-        let hasContributorCredit=signedSynced != synced
+let lastSung=rows.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}.map{$0.seconds}.max()
+     let rowsWithoutTrailingBlank:[TimedLyric]=lastSung.map{last in rows.filter{!($0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.seconds>last)}} ?? rows
+        let synced=OMPLyricExport.lrc(rowsWithoutTrailingBlank,offset:offset)
+        let creditedRows:[TimedLyric]={guard !plainOnly,let lastSung=lastSung else{return rowsWithoutTrailingBlank};if let credit=sourceRows.first(where:{OMPLyricExport.isCredit($0.text) && $0.seconds.isFinite && $0.seconds>lastSung && $0.seconds-offset>=0 && $0.seconds-offset<=duration+0.5}){return (rows+[TimedLyric(seconds:credit.seconds,text:OMPLyricExport.credit)]).sorted{$0.seconds<$1.seconds}};let lastSungPlayback=lastSung-offset;if duration>lastSungPlayback+1{let nominal=floor((duration-5)*100)/100;let creditAt=max(nominal,lastSungPlayback+0.5);if creditAt<duration{let end=floor((duration-1)*100)/100;var additions=[TimedLyric(seconds:creditAt+offset,text:OMPLyricExport.credit)];if end>creditAt{additions.append(TimedLyric(seconds:end+offset,text:""))};return (rows.filter{!$0.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || $0.seconds<creditAt+offset}+additions).sorted{$0.seconds<$1.seconds}}};return rowsWithoutTrailingBlank}()
+        let signedSynced=OMPLyricExport.lrc(creditedRows,offset:offset);let hasContributorCredit=signedSynced != synced
+        
         guard plain.utf8.count+max(synced.utf8.count,signedSynced.utf8.count)<=480*1024 else{
             invalid(vi ? "Dữ liệu lời vượt quá 480 KB. Hãy kiểm tra và rút gọn tệp.":"Lyrics exceed 480 KB. Check and reduce the file size.");return
         }
