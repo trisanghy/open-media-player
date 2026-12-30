@@ -437,6 +437,39 @@ final class PlayerState: ObservableObject {
     var streamFaultSince:TimeInterval?
     var streamHealthySince:TimeInterval?
     var streamRuntimeRetries=0
+    struct OMPBestStreamVariant: Codable {
+        let url: String
+        let height: Int
+        let updatedAt: Double
+    }
+    lazy var bestStreamVariants: [String: OMPBestStreamVariant] = {
+        guard let data = UserDefaults.standard.data(forKey: "media.streamBestVariant.v1"),
+              let decoded = try? JSONDecoder().decode([String: OMPBestStreamVariant].self, from: data) else { return [:] }
+        return decoded
+    }()
+    func streamChannelKey(_ item: MediaEntry) -> String {
+        item.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    func recordBestStreamVariantIfHealthy(_ item: MediaEntry) {
+        guard item.kind == .streams, !casting, player.isPlaying else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if streamHealthySince == nil { streamHealthySince = now; return }
+        guard let since = streamHealthySince, now - since >= 3.0 else { return }
+        let h = Int(player.videoSize.height)
+        guard h >= 480 else { return }
+        let key = streamChannelKey(item)
+        guard !key.isEmpty else { return }
+        if let existing = bestStreamVariants[key], existing.height > h { return }
+        if let existing = bestStreamVariants[key], existing.height == h, existing.url == item.url.absoluteString { return }
+        bestStreamVariants[key] = OMPBestStreamVariant(url: item.url.absoluteString, height: h, updatedAt: Date().timeIntervalSince1970)
+        let snapshot = bestStreamVariants
+        DispatchQueue.global(qos: .utility).async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: "media.streamBestVariant.v1")
+            }
+        }
+        debugEvent("saved best IPTV variant \(h)p for \(key)")
+    }
     var streamClockPosition:Double?
     var streamClockProgressAt:TimeInterval?
     var streamClockHasAdvanced=false
