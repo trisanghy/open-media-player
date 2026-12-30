@@ -334,7 +334,7 @@ extension PlayerState{
         videoPendingSince=nil;videoRecoveryAttempts=0;disarmStartupZeroClock();disarmStartupNativeLoss()
         if videoStartupFailed{videoStartupFailed=false}
         // Prefer native VLC/VideoToolbox for ordinary local video. Keep the CPU callback path for the smoke harness and bounded recovery.
-        softwareDecode = OMPLaunchFlags.smokeReport != nil || (item.kind == .streams && !casting)
+        softwareDecode = OMPLaunchFlags.smokeReport != nil || (streamSoftwareRecovery && item.kind == .streams && !casting)
         videoOutputDeadline = nil; videoOutputRetryPosition = nil; outputFailureReported=false
         let localVideoSession = !casting && item.kind == .video && item.url.isFileURL
         // Isolate first-open decoder initialization from the native drawable.
@@ -371,7 +371,7 @@ extension PlayerState{
         let sameStreamKindSwitch = !casting && current?.kind == .streams && item.kind == .streams
         frameOutput.preserveFrameAcrossSwitch = sameStreamKindSwitch
         resetPlaybackEngine(replace:localVideoSession || leavingFrameSession || liveStreamSession,
-                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode || (item.kind == .streams && !casting),
+                            forceSoftwareDecoder:startupSoftwareDecoder || softwareDecode,
                             preserveStreamFrame:sameStreamKindSwitch)
         if startupSoftwareDecoder{
             recordStartupElapsed("startup_software_decoder_selected_elapsed_ms")
@@ -475,16 +475,13 @@ extension PlayerState{
         if item.kind == .streams,!casting,
            let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
             // Lower cache and HTTP reconnect keep IPTV channel switching responsive.
-            media.addOption(":network-caching=1200")
+            media.addOption(":network-caching=2000")
             media.addOption(":http-reconnect")
             media.addOption(":http-forward-cookies")
             media.addOption(":http-user-agent=VLC/3.0.21 LibVLC/3.0.21")
-                if streamRuntimeRetries == 0 {
-                    // Keep highest HLS/DASH variant on healthy playback; retry falls back to predictive.
-                    media.addOption(":adaptive-logic=highest")
-                    if let saved = bestStreamVariants[streamChannelKey(item)], saved.height >= 480 {
+                if streamRuntimeRetries == 0,
+                   let saved = bestStreamVariants[streamChannelKey(item)], saved.height >= 480 {
                         media.addOption(":preferred-resolution=\(saved.height)")
-                    }
                 } else {
                     media.addOption(":adaptive-logic=predictive")
                 }
@@ -495,7 +492,7 @@ extension PlayerState{
                 let useCAOpenGLLayer=Self.fieldTraceEnabled && ProcessInfo.processInfo.arguments.contains("--omp-field-vout-caopengllayer")
                 media.addOption(useCAOpenGLLayer ? ":vout=caopengllayer":":vout=macosx")
             }
-            if softwareDecode || (item.kind == .streams && !casting) { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
+            if softwareDecode { media.addOption(":codec=avcodec"); media.addOption(":avcodec-hw=none") }
         }
         return media
     }
