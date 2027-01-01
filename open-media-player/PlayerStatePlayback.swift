@@ -476,9 +476,12 @@ extension PlayerState{
            let scheme=item.url.scheme?.lowercased(),scheme=="http" || scheme=="https"{
             // Lower cache and HTTP reconnect keep IPTV channel switching responsive.
             media.addOption(":network-caching=2000")
+            media.addOption(":live-caching=2000")
             media.addOption(":http-reconnect")
             media.addOption(":http-forward-cookies")
-            media.addOption(":http-user-agent=VLC/3.0.21 LibVLC/3.0.21")
+            let browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            let useBrowserUA = streamRuntimeRetries > 0 || streamStartupRetries > 0
+            media.addOption(useBrowserUA ? ":http-user-agent=\(browserUA)" : ":http-user-agent=VLC/3.0.21 LibVLC/3.0.21")
                 if streamRuntimeRetries == 0,
                    let saved = bestStreamVariants[streamChannelKey(item)], saved.height >= 480 {
                         media.addOption(":preferred-resolution=\(saved.height)")
