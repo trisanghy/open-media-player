@@ -395,7 +395,7 @@ extension PlayerState{
                 streamClockPosition=nil;streamClockProgressAt=nil;streamClockHasAdvanced=false
             }
             let clockStalled=streamClockHasAdvanced && (streamClockProgressAt.map{now-$0>=8} ?? false)
-            let healthy=state == .playing && running && videoOutputReady && !clockStalled
+            let healthy=(state == .playing || state.rawValue == 7) && running && videoOutputReady && !clockStalled
             if healthy{
                 streamFaultSince=nil
                 if streamHealthySince==nil{streamHealthySince=now}
